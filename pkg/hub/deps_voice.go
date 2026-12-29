@@ -916,13 +916,12 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 	if msg.ID != "" {
 		sourceKey = hubvoice.ProactiveSourceKeyMessagePrefix + msg.ID
 	}
-	// Direct delegate replies are authorized answers to the user's own prompt
-	// (verified via AuthorizeUserToAgent + GetMessage +
-	// ResolveAuthorizedParentWithLabelAndQuestion); store.Message carries no
-	// sensitive-classification flag on direct delegate replies, so sensitivity
-	// is positively marked checked only for verified-parent replies with a
-	// canonical message source key.
-	sensitivityChecked := parentVerified && sourceKey != ""
+	// Production has no persisted per-message sensitivity classification on
+	// store.Message yet (producer dependency: ptone/scion#12725). Linkage and
+	// identity alone do not establish a sensitivity decision, so leave
+	// SensitivityChecked false until a trusted sensitivity source or approved
+	// linked-reply policy provides one — keeping unknown-sensitivity replies
+	// ineligible for external grouped rendering while preserving original cards.
 	return &hubvoice.ResolvedReply{
 		ReplyID:       rep.ID,
 		DelegateID:    rep.DelegateID,
@@ -940,7 +939,7 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 			ParentVerified:     parentVerified,
 			ParentLabel:        parentLabel,
 			Sensitive:          false,
-			SensitivityChecked: sensitivityChecked,
+			SensitivityChecked: false,
 			CreatedAt:          rep.CreatedAt,
 			Recapped:           rep.RecappedAt != nil,
 			RecapOutcome:       rep.RecapOutcome,

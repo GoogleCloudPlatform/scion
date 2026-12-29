@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 )
 
 func TestVoiceProactive_VerifyUpdateSourceAccess_FullBodyAndProvenanceGuards(t *testing.T) {
@@ -245,7 +246,11 @@ func TestVoiceProactive_VerifyUpdateSourceAccess_FullBodyAndProvenanceGuards(t *
 	require.Equal(t, hubvoice.ProactiveSourceKeyMessagePrefix+delMsgID, resolved.Incoming.SourceKey, "Hub loader must supply canonical SourceKey")
 	require.False(t, resolved.Incoming.SensitivityChecked, "unlinked delegate reply must not claim linked-recap SensitivityChecked")
 
-	// 5b. Verified-parent linked delegate reply receives trusted SourceKey + positive SensitivityChecked.
+	// 5b. Verified-parent linked delegate replies receive canonical SourceKey
+	// but keep SensitivityChecked == false when no persisted sensitivity
+	// classification exists (linkage/identity alone does not establish a
+	// sensitivity decision), staying ineligible for external grouped rendering
+	// while preserving original cards.
 	parentMsgID := uuid.NewString()
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
 		ID:             parentMsgID,
@@ -259,11 +264,11 @@ func TestVoiceProactive_VerifyUpdateSourceAccess_FullBodyAndProvenanceGuards(t *
 		AgentID:        scout.ID,
 		ConversationID: delConvID,
 		DispatchState:  store.MessageDispatchDispatched,
-		CreatedAt:      time.Now().UTC().Add(-2 * time.Minute),
+		CreatedAt:      time.Now().UTC().Add(-3 * time.Minute),
 	}))
-	linkedMsgID := uuid.NewString()
+	linkedMsgID1 := uuid.NewString()
 	require.NoError(t, s.CreateMessage(ctx, &store.Message{
-		ID:               linkedMsgID,
+		ID:               linkedMsgID1,
 		ProjectID:        proj.ID,
 		Sender:           "agent:scout",
 		SenderID:         scout.ID,
@@ -275,27 +280,94 @@ func TestVoiceProactive_VerifyUpdateSourceAccess_FullBodyAndProvenanceGuards(t *
 		ConversationID:   delConvID,
 		ReplyToMessageID: parentMsgID,
 		DispatchState:    store.MessageDispatchDispatched,
+		CreatedAt:        time.Now().UTC().Add(-2 * time.Minute),
+	}))
+	linkedMsgID2 := uuid.NewString()
+	require.NoError(t, s.CreateMessage(ctx, &store.Message{
+		ID:               linkedMsgID2,
+		ProjectID:        proj.ID,
+		Sender:           "agent:scout",
+		SenderID:         scout.ID,
+		Recipient:        "delegate:" + del.ID,
+		RecipientID:      del.ID,
+		Msg:              "Mint for the patio.",
+		Type:             "instruction",
+		AgentID:          scout.ID,
+		ConversationID:   delConvID,
+		ReplyToMessageID: parentMsgID,
+		DispatchState:    store.MessageDispatchDispatched,
 		CreatedAt:        time.Now().UTC().Add(-1 * time.Minute),
 	}))
-	linkedRep := store.DelegatePendingReply{
+	linkedRep1 := store.DelegatePendingReply{
 		ID:              uuid.NewString(),
 		DelegateID:      del.ID,
 		OwnerUserID:     alice.ID,
 		ConversationID:  delConvID,
-		MessageID:       linkedMsgID,
+		MessageID:       linkedMsgID1,
+		SenderAgentID:   scout.ID,
+		SenderAgentSlug: scout.Slug,
+		ProjectID:       proj.ID,
+		State:           store.DelegateReplyStatePending,
+		CreatedAt:       time.Now().UTC().Add(-2 * time.Minute),
+	}
+	linkedRep2 := store.DelegatePendingReply{
+		ID:              uuid.NewString(),
+		DelegateID:      del.ID,
+		OwnerUserID:     alice.ID,
+		ConversationID:  delConvID,
+		MessageID:       linkedMsgID2,
 		SenderAgentID:   scout.ID,
 		SenderAgentSlug: scout.Slug,
 		ProjectID:       proj.ID,
 		State:           store.DelegateReplyStatePending,
 		CreatedAt:       time.Now().UTC().Add(-1 * time.Minute),
 	}
-	linkedResolved, linkedOK := voiceDeps{srv}.resolveSinglePendingReply(ctx, aliceSnap, del, linkedRep)
-	require.True(t, linkedOK)
-	require.True(t, linkedResolved.Incoming.ParentVerified)
-	require.Equal(t, parentMsgID, linkedResolved.Incoming.ReplyToMessageID)
-	require.Equal(t, hubvoice.ProactiveSourceKeyMessagePrefix+linkedMsgID, linkedResolved.Incoming.SourceKey)
-	require.True(t, linkedResolved.Incoming.SensitivityChecked)
-	require.False(t, linkedResolved.Incoming.Sensitive)
+	linkedResolved1, linkedOK1 := voiceDeps{srv}.resolveSinglePendingReply(ctx, aliceSnap, del, linkedRep1)
+	require.True(t, linkedOK1)
+	require.True(t, linkedResolved1.Incoming.ParentVerified)
+	require.Equal(t, parentMsgID, linkedResolved1.Incoming.ReplyToMessageID)
+	require.Equal(t, hubvoice.ProactiveSourceKeyMessagePrefix+linkedMsgID1, linkedResolved1.Incoming.SourceKey)
+	require.False(t, linkedResolved1.Incoming.SensitivityChecked, "linkage and identity alone must not establish a sensitivity decision")
+	require.False(t, linkedResolved1.Incoming.Sensitive)
+
+	linkedResolved2, linkedOK2 := voiceDeps{srv}.resolveSinglePendingReply(ctx, aliceSnap, del, linkedRep2)
+	require.True(t, linkedOK2)
+	require.True(t, linkedResolved2.Incoming.ParentVerified)
+	require.False(t, linkedResolved2.Incoming.SensitivityChecked)
+
+	// Feeding real-loader verified-parent replies with unknown sensitivity into
+	// Session must make 0 external grouped renderer calls while preserving both
+	// original cards.
+	gen := &replyrender.FakeGenerator{Response: "Scout picked basil for the window and mint for the patio."}
+	renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+	sess := voiceproto.NewSession(voiceproto.NewSimProvider(), voiceproto.NewSimDispatcher(nil), voiceproto.SessionConfig{
+		SessionID:       "vs_hub_loader_unknown_sens",
+		Clock:           time.Now,
+		FeedCorrelation: true,
+	})
+	sess.SetReplyRenderer(renderer, alice.ID, true)
+	sess.BeginTransportConnect()
+	_, err = sess.HandleHello(ctx, voiceproto.SessionHelloMessage{
+		V:            voiceproto.ProtocolVersion,
+		Type:         voiceproto.TypeSessionHello,
+		ClientKind:   voiceproto.ClientKindWeb,
+		Audio:        voiceproto.DefaultAudioFormat(),
+		Capabilities: []string{voiceproto.CapabilityOfferStatusV1, voiceproto.CapabilityCatchupRecapV1, voiceproto.CapabilityReplyRendererV1},
+	})
+	require.NoError(t, err)
+	_ = sess.DrainOutboundOrdered()
+	require.NoError(t, sess.DeliverInitialBacklog(ctx, []voiceproto.IncomingReply{linkedResolved1.Incoming, linkedResolved2.Incoming}))
+	require.Equal(t, int64(0), gen.Calls(), "unknown sensitivity from Hub loader must make 0 external grouped render calls")
+	var preservedCards int
+	for _, it := range sess.DrainOutboundOrdered() {
+		require.Nil(t, it.Frame, "unknown sensitivity must emit 0 audio frames")
+		if card, isCard := it.Message.(voiceproto.ReplyCardMessage); isCard {
+			if card.MessageID == linkedMsgID1 || card.MessageID == linkedMsgID2 {
+				preservedCards++
+			}
+		}
+	}
+	require.Equal(t, 2, preservedCards, "both original cards must be preserved when sensitivity is unknown")
 
 	// 6. Revoking Alice's project access denies both VerifyUpdateSourceAccess and exact follow-up.
 	require.NoError(t, s.DeleteRoleBinding(ctx, aliceBindingID))

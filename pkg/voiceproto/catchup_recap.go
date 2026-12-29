@@ -535,12 +535,28 @@ func (s *Session) accessAllowedWithUnlockLocked(ctx context.Context, senderAgent
 	return allowed
 }
 
+// checkSendersAllowed runs checker against every sender agent ID in senders
+// outside s.mu. Returns true when checker is nil; fails closed on any empty
+// senderAgentID or denied sender when checker is configured.
+func checkSendersAllowed(ctx context.Context, checker func(ctx context.Context, senderAgentID string) bool, senders []string) bool {
+	if checker == nil {
+		return true
+	}
+	for _, sid := range senders {
+		if sid == "" || !checker(ctx, sid) {
+			return false
+		}
+	}
+	return true
+}
+
 // startGroupedCatchupLocked acquires the per-user recap claim (if configured),
-// checks pre-recap access, synthesizes one grouped catch-up recap over an
-// isolated tool-free provider turn, rechecks post-synthesis access and liveness,
-// verifies the transcript fail-closed, and either begins PlaybackKindCatchupRecap
-// or falls back to the Hub's deterministic count-only overview with zero
-// provider audio frames. Caller holds s.mu.
+// checks the Hub playback gate and pre-recap access, summarizes via the shared
+// *replyrender.Renderer, rechecks gate/access/liveness before TTS and after
+// synthesis (including on error paths), verifies the transcript fail-closed,
+// and either begins PlaybackKindCatchupRecap or falls back to the Hub's
+// deterministic count-only overview with zero provider audio frames.
+// Caller holds s.mu.
 func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 	if !s.catchupRecapV1 || !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
 		return
@@ -551,17 +567,25 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 	}
 
 	candidates := s.eligibleCatchupRecapRecordsLocked()
-	if len(candidates) < 2 {
+	if len(candidates) < replyrender.MinLinkedRecapItems {
 		return
 	}
 
 	candidateIDs := make([]string, len(candidates))
+	candidateSenders := make([]string, 0, len(candidates))
+	seenCandSender := make(map[string]struct{}, len(candidates))
 	for i, rec := range candidates {
 		candidateIDs[i] = rec.MessageID
+		if rec.SenderAgentID != "" {
+			if _, seen := seenCandSender[rec.SenderAgentID]; !seen {
+				seenCandSender[rec.SenderAgentID] = struct{}{}
+				candidateSenders = append(candidateSenders, rec.SenderAgentID)
+			}
+		}
 	}
 
-	// Reserve synthesis slot and release s.mu while acquiring claim + checking
-	// persisted store state + running pre-recap access checks.
+	// Reserve synthesis slot and release s.mu while checking the Hub playback
+	// lease gate, acquiring claim, and running pre-recap access checks.
 	startEpoch := s.epoch
 	startFence := s.outputFence
 	s.nextSynthID++
@@ -572,10 +596,24 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 	s.activeRecapSynthIDs = slices.Clone(candidateIDs)
 	claimer := s.recapClaimer
 	checker := s.accessChecker
+	gate := s.playbackGate
 	provider := s.provider
 	format := s.audioFormat
 
 	s.mu.Unlock()
+
+	// Honor the Hub playback lease gate before claiming or rendering: preserve
+	// original cards with zero renderer/TTS calls, zero fallback, and zero credit.
+	if gate != nil && !gate(synthCtx) {
+		s.mu.Lock()
+		cancelSynth()
+		if s.activeSynthID == mySynthID {
+			s.activeSynthID = 0
+			s.inFlightSynthCancel = nil
+			s.activeRecapSynthIDs = nil
+		}
+		return
+	}
 
 	var releaseClaim func()
 	liveIDsAfterClaim := candidateIDs
@@ -583,15 +621,26 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		var claimed bool
 		liveIDsAfterClaim, releaseClaim, claimed = claimer(synthCtx, candidateIDs)
 		if !claimed {
+			claimFailGateOK := gate == nil || gate(synthCtx)
+			claimFailAccessOK := checkSendersAllowed(synthCtx, checker, candidateSenders)
 			s.mu.Lock()
 			cancelSynth()
-			if s.activeSynthID == mySynthID {
+			stale := s.activeSynthID != mySynthID
+			if !stale {
 				s.activeSynthID = 0
 				s.inFlightSynthCancel = nil
 				s.activeRecapSynthIDs = nil
 			}
+			if stale || !claimFailGateOK || !claimFailAccessOK || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
+				return
+			}
+			liveOnClaimLoss := s.filterLiveRecapIDsLocked(candidateIDs)
+			if len(liveOnClaimLoss) < replyrender.MinLinkedRecapItems {
+				s.maybeStartNextPendingReplyLocked(ctx)
+				return
+			}
 			// Another tab holds the recap claim: keep source cards silent.
-			for _, id := range candidateIDs {
+			for _, id := range liveOnClaimLoss {
 				if rec, ok := s.replies[id]; ok {
 					rec.RecapAttempted = true
 				}
@@ -599,7 +648,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 			// Single-speaker ownership stays with the other tab, but this tab
 			// still tells the user why it is quiet instead of leaving a bare cue.
 			s.nextCaptionSeq++
-			s.emitRecapStatusCaptionLocked(fmt.Sprintf("recap_%04d", s.nextCaptionSeq), RecapStatusCountOnly, candidateIDs, RecapClaimedElsewhereText, false)
+			s.emitRecapStatusCaptionLocked(fmt.Sprintf("recap_%04d", s.nextCaptionSeq), RecapStatusCountOnly, liveOnClaimLoss, RecapClaimedElsewhereText, false)
 			s.maybeStartNextPendingReplyLocked(ctx)
 			return
 		}
@@ -658,8 +707,9 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 			for _, sid := range uniqueSenders {
 				allowedSenders[sid] = checker(synthCtx, sid)
 			}
+			preGateOK := gate == nil || gate(synthCtx)
 			s.mu.Lock()
-			if s.activeSynthID != mySynthID || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
+			if s.activeSynthID != mySynthID || !preGateOK || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
 				cancelSynth()
 				if s.activeSynthID == mySynthID {
 					s.activeSynthID = 0
@@ -691,7 +741,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		return
 	}
 
-	linkedReq, req, includedIDs, _ := s.buildLinkedRecapRequestLocked(liveRecords)
+	linkedReq, req, includedIDs, includedSenders := s.buildLinkedRecapRequestLocked(liveRecords)
 	s.activeRecapSynthIDs = slices.Clone(includedIDs)
 	s.nextCaptionSeq++
 	recapID := fmt.Sprintf("recap_%04d", s.nextCaptionSeq)
@@ -730,23 +780,33 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		return
 	}
 
-	// Stage 1: Summarize via shared *replyrender.Renderer outside s.mu.
+	// Stage 1: Summarize via shared *replyrender.Renderer outside s.mu, then
+	// unconditionally recheck the playback gate and sender access before
+	// emitting any success or error-path fallback output.
 	rendererUserID := s.replyRendererUserID
 	s.mu.Unlock()
 
 	renderRes := linkedRenderer.RenderLinkedRecap(synthCtx, rendererUserID, linkedReq)
+	postRenderGateOK := gate == nil || gate(synthCtx)
+	postRenderAccessOK := checkSendersAllowed(synthCtx, checker, includedSenders)
 
 	s.mu.Lock()
-	// Recheck epoch, output fence, and synth ownership before emitting any
-	// caption (including renderer-error fallback) or releasing any claim.
-	if s.activeSynthID != mySynthID || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
+	// Recheck epoch, output fence, synth ownership, playback gate, and access
+	// before emitting any caption (including renderer-error fallback) or
+	// releasing any claim.
+	staleAfterRender := s.activeSynthID != mySynthID
+	if staleAfterRender || !postRenderGateOK || !postRenderAccessOK || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
 		cancelSynth()
-		if s.activeSynthID == mySynthID {
+		if !staleAfterRender {
 			s.activeSynthID = 0
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
 		s.releaseOwnRecapClaimLocked(mySynthID)
+		if !staleAfterRender && !postRenderAccessOK && postRenderGateOK && s.canEmitAudioLocked() && s.epoch == startEpoch && s.outputFence == startFence && s.activePlayback == nil {
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_access_revoked")
+			s.maybeStartNextPendingReplyLocked(ctx)
+		}
 		return
 	}
 
@@ -760,6 +820,12 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 			s.activeRecapSynthIDs = nil
 		}
 		s.releaseOwnRecapClaimLocked(mySynthID)
+		// Revalidate exact local eligible membership before emitting count-only.
+		if len(s.filterLiveRecapIDsLocked(includedIDs)) != len(includedIDs) {
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_item_stale")
+			s.maybeStartNextPendingReplyLocked(ctx)
+			return
+		}
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_render_"+string(renderRes.Outcome))
 		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, includedIDs, formatCountOnlyOverview(req.Groups, len(includedIDs)), false)
 		s.maybeStartNextPendingReplyLocked(ctx)
@@ -783,44 +849,37 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 	}
 	s.activeRecapSynthIDs = slices.Clone(boundIDs)
 
-	// Stage 2: Recheck sender access before TTS, then synthesize the validated
-	// summary via verified TranscriptSynthesizer outside s.mu, followed by a
-	// post-synthesis per-agent access recheck.
+	// Stage 2: Recheck playback gate and sender access before TTS, then
+	// synthesize the validated summary via verified TranscriptSynthesizer
+	// outside s.mu, followed by unconditional post-synthesis gate and access
+	// rechecks (even on synthErr != nil so revoked senders never leak into
+	// error-path count captions).
 	recapCtx := WithSynthesisPurpose(synthCtx, SynthesisPurposeCatchupRecap)
 	s.mu.Unlock()
 
-	if checker != nil {
-		for _, sid := range boundSenders {
-			if !checker(synthCtx, sid) {
-				s.mu.Lock()
-				cancelSynth()
-				stale := s.activeSynthID != mySynthID
-				if !stale {
-					s.activeSynthID = 0
-					s.inFlightSynthCancel = nil
-					s.activeRecapSynthIDs = nil
-				}
-				s.releaseOwnRecapClaimLocked(mySynthID)
-				if !stale && s.canEmitAudioLocked() && s.epoch == startEpoch && s.outputFence == startFence && s.activePlayback == nil {
-					s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", "recap_access_revoked")
-					s.maybeStartNextPendingReplyLocked(ctx)
-				}
-				return
-			}
+	if (gate != nil && !gate(synthCtx)) || !checkSendersAllowed(synthCtx, checker, boundSenders) {
+		s.mu.Lock()
+		cancelSynth()
+		stale := s.activeSynthID != mySynthID
+		if !stale {
+			s.activeSynthID = 0
+			s.inFlightSynthCancel = nil
+			s.activeRecapSynthIDs = nil
 		}
+		s.releaseOwnRecapClaimLocked(mySynthID)
+		if !stale && s.canEmitAudioLocked() && s.epoch == startEpoch && s.outputFence == startFence && s.activePlayback == nil {
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", "recap_access_revoked")
+			s.maybeStartNextPendingReplyLocked(ctx)
+		}
+		return
 	}
 
 	frames, transcript, synthErr := ts.SynthesizeSpeechWithTranscript(recapCtx, recapID, renderRes.Spoken, format, 4)
 
-	postAccessOK := true
-	if synthErr == nil && checker != nil {
-		for _, sid := range boundSenders {
-			if !checker(synthCtx, sid) {
-				postAccessOK = false
-				break
-			}
-		}
-	}
+	// Unconditionally recheck playback gate and sender access after synthesis
+	// (including when synthErr != nil) before emitting any audio or fallback.
+	postGateOK := gate == nil || gate(synthCtx)
+	postAccessOK := checkSendersAllowed(synthCtx, checker, boundSenders)
 
 	s.mu.Lock()
 	cancelSynth()
@@ -831,7 +890,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		s.activeRecapSynthIDs = nil
 	}
 
-	if stale || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
+	if stale || !postGateOK || !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
 		s.releaseOwnRecapClaimLocked(mySynthID)
 		return
 	}

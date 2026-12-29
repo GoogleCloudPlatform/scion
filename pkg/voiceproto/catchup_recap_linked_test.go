@@ -736,3 +736,147 @@ func TestLinkedRecap_UnconfiguredCountOnlyControl_AndZeroRealtimeFallback(t *tes
 		})
 	}
 }
+
+func TestLinkedRecap_PlaybackGateDenialAndErrorPathRevocationFailClosed(t *testing.T) {
+	base := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	approved := "The garden planner picked basil for the window, mint for the patio, and thyme for the border."
+
+	for _, mode := range []string{
+		"gate_deny_before_render",
+		"gate_deny_before_tts",
+		"gate_deny_before_release",
+		"revoke_during_render_failure",
+		"revoke_during_tts_failure",
+		"revoke_during_claim_failure",
+		"authorized_render_error_count_only_control",
+		"positive_control",
+	} {
+		t.Run(mode, func(t *testing.T) {
+			var accessAllowed atomic.Bool
+			accessAllowed.Store(true)
+			var gateAllowed atomic.Bool
+			gateAllowed.Store(mode != "gate_deny_before_render")
+			var claimReleased atomic.Int32
+
+			gen := &replyrender.FakeGenerator{Response: approved}
+			real := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+			renderer := &customLinkedRecapRenderer{
+				renderFn: func(ctx context.Context, userID string, req replyrender.LinkedRecapRequest) replyrender.LinkedRecapResult {
+					switch mode {
+					case "revoke_during_render_failure":
+						accessAllowed.Store(false)
+						return replyrender.LinkedRecapResult{Outcome: replyrender.OutcomeFallbackProviderErr}
+					case "authorized_render_error_count_only_control":
+						return replyrender.LinkedRecapResult{Outcome: replyrender.OutcomeFallbackProviderErr}
+					case "gate_deny_before_tts":
+						res := real.RenderLinkedRecap(ctx, userID, req)
+						gateAllowed.Store(false)
+						return res
+					default:
+						return real.RenderLinkedRecap(ctx, userID, req)
+					}
+				},
+			}
+
+			prov := newLinkedRecapTestProvider()
+			switch mode {
+			case "revoke_during_tts_failure":
+				prov.ttsHook = func(context.Context) { accessAllowed.Store(false) }
+				prov.ttsErr = errors.New("synthetic tts error")
+			case "gate_deny_before_release":
+				prov.ttsHook = func(context.Context) { gateAllowed.Store(false) }
+			}
+
+			s := newLinkedRecapSession(t, prov, renderer)
+			s.SetPlaybackGate(func(context.Context) bool { return gateAllowed.Load() })
+			s.SetAccessChecker(func(context.Context, string) bool { return accessAllowed.Load() })
+			if mode == "revoke_during_claim_failure" {
+				s.SetRecapClaimer(func(_ context.Context, _ []string) ([]string, func(), bool) {
+					accessAllowed.Store(false)
+					return nil, nil, false
+				})
+			} else {
+				s.SetRecapClaimer(func(_ context.Context, ids []string) ([]string, func(), bool) {
+					return ids, func() { claimReleased.Add(1) }, true
+				})
+			}
+
+			backlog := linkedGardenBacklog(base)
+			if err := s.DeliverInitialBacklog(context.Background(), backlog); err != nil {
+				t.Fatalf("DeliverInitialBacklog: %v", err)
+			}
+
+			var (
+				cards  int
+				frames int
+				starts int
+				caps   []CaptionUpdateMessage
+			)
+			for _, it := range s.DrainOutboundOrdered() {
+				if it.Frame != nil {
+					frames++
+					continue
+				}
+				switch m := it.Message.(type) {
+				case ReplyCardMessage:
+					cards++
+				case PlaybackStartMessage:
+					starts++
+				case CaptionUpdateMessage:
+					caps = append(caps, m)
+				}
+			}
+
+			rtCalls, ttsCalls := prov.counts()
+			if rtCalls != 0 {
+				t.Fatalf("FORBIDDEN: expected 0 Realtime calls, got %d", rtCalls)
+			}
+			if cards != 3 {
+				t.Fatalf("expected all 3 original cards preserved, got %d", cards)
+			}
+
+			switch mode {
+			case "positive_control":
+				if gen.Calls() != 1 || ttsCalls != 1 || starts != 1 || frames != 4 || len(caps) != 1 || caps[0].RecapStatus != RecapStatusPlaying {
+					t.Fatalf("positive control failed: render=%d tts=%d starts=%d frames=%d caps=%+v", gen.Calls(), ttsCalls, starts, frames, caps)
+				}
+			case "authorized_render_error_count_only_control":
+				if ttsCalls != 0 || starts != 0 || frames != 0 || len(caps) != 1 || caps[0].RecapStatus != RecapStatusCountOnly {
+					t.Fatalf("authorized count-only control failed: tts=%d starts=%d frames=%d caps=%+v", ttsCalls, starts, frames, caps)
+				}
+				if claimReleased.Load() != 1 {
+					t.Fatalf("expected claim released once, got %d", claimReleased.Load())
+				}
+			case "gate_deny_before_render":
+				if gen.Calls() != 0 || ttsCalls != 0 || starts != 0 || frames != 0 || len(caps) != 0 {
+					t.Fatalf("gate_deny_before_render leaked output/calls: render=%d tts=%d starts=%d frames=%d caps=%+v", gen.Calls(), ttsCalls, starts, frames, caps)
+				}
+			case "gate_deny_before_tts":
+				if ttsCalls != 0 || starts != 0 || frames != 0 || len(caps) != 0 {
+					t.Fatalf("gate_deny_before_tts leaked output/TTS: tts=%d starts=%d frames=%d caps=%+v", ttsCalls, starts, frames, caps)
+				}
+				if claimReleased.Load() != 1 {
+					t.Fatalf("expected claim released once, got %d", claimReleased.Load())
+				}
+			case "gate_deny_before_release":
+				if starts != 0 || frames != 0 || len(caps) != 0 {
+					t.Fatalf("gate_deny_before_release leaked output: starts=%d frames=%d caps=%+v", starts, frames, caps)
+				}
+				if claimReleased.Load() != 1 {
+					t.Fatalf("expected claim released once, got %d", claimReleased.Load())
+				}
+			case "revoke_during_render_failure", "revoke_during_tts_failure":
+				if starts != 0 || frames != 0 || len(caps) != 0 {
+					t.Fatalf("%s leaked output/caption: starts=%d frames=%d caps=%+v", mode, starts, frames, caps)
+				}
+				if claimReleased.Load() != 1 {
+					t.Fatalf("expected claim released once on %s, got %d", mode, claimReleased.Load())
+				}
+			case "revoke_during_claim_failure":
+				if gen.Calls() != 0 || ttsCalls != 0 || starts != 0 || frames != 0 || len(caps) != 0 {
+					t.Fatalf("revoke_during_claim_failure leaked output: render=%d tts=%d starts=%d frames=%d caps=%+v", gen.Calls(), ttsCalls, starts, frames, caps)
+				}
+			}
+		})
+	}
+}
