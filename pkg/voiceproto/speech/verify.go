@@ -65,11 +65,12 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 	if len(want) == 0 {
 		return VerifyMismatch
 	}
-	if !numbersEqual(want, got) || !slices.Equal(polarityOf(want), polarityOf(got)) {
+	exactWant, exactGot := exactTokens(approved), exactTokens(transcript)
+	if !numbersEqual(want, got) || !slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) || !slices.Equal(polarityOf(want), polarityOf(got)) {
 		return VerifyMismatch
 	}
 	endsDiffer := got[0] != want[0] || got[len(got)-1] != want[len(want)-1]
-	for _, f := range []func([]string) []string{outcomeOf, meridiemOf} {
+	for _, f := range []func([]string) []string{outcomeOf, meridiemOf, magnitudeOf} {
 		w, g := f(want), f(got)
 		if slices.Equal(w, g) {
 			continue
@@ -81,6 +82,17 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 			continue
 		}
 		return VerifyMismatch
+	}
+	if wz, gz := timezoneOf(exactWant), timezoneOf(exactGot); !slices.Equal(wz, gz) {
+		if !endsDiffer || len(gz) >= len(wz) ||
+			(!slices.Equal(gz, wz[:len(gz)]) && !slices.Equal(gz, wz[len(wz)-len(gz):])) {
+			return VerifyMismatch
+		}
+	}
+	if wz, gz := valueZonesOf(exactWant), valueZonesOf(exactGot); !slices.Equal(wz, gz) {
+		if !endsDiffer || !trailingZoneTruncated(exactWant, wz, gz) {
+			return VerifyMismatch
+		}
 	}
 	lcs := lcsLen(want, got)
 	if lcs*100 < minMatchPercent*len(want) {
@@ -193,19 +205,215 @@ func numbersEqual(a, b []string) bool {
 	return true
 }
 
+func normalizeNumberToken(t string) string {
+	if t2 := strings.TrimLeft(t, "0"); t2 != "" && t2[0] != '.' {
+		return t2
+	} else if t2 == "" {
+		return "0"
+	}
+	return t
+}
+
 func numbersOf(ts []string) []string {
 	var out []string
 	for _, t := range ts {
 		if isNumberToken(t) {
-			if t2 := strings.TrimLeft(t, "0"); t2 != "" && t2[0] != '.' {
-				t = t2
-			} else if t2 == "" {
-				t = "0"
-			}
-			out = append(out, t)
+			out = append(out, normalizeNumberToken(t))
 		}
 	}
 	return out
+}
+
+// canonicalUnitWords maps material unit symbols and spoken unit words to a
+// canonical unit class. "%" and "$" are already normalized from "percent" and
+// "dollar"/"dollars" (and prefix "$5" -> "5 $") by exactTokens.
+var canonicalUnitWords = map[string]string{
+	"%": "%", "$": "$",
+	"€": "€", "euro": "€", "euros": "€",
+	"£": "£", "pound": "£", "pounds": "£",
+	"¥": "¥", "yen": "¥",
+	"cent": "cent", "cents": "cent",
+	"ms": "ms", "millisecond": "ms", "milliseconds": "ms",
+	"sec": "second", "secs": "second", "second": "second", "seconds": "second",
+	"min": "minute", "mins": "minute", "minute": "minute", "minutes": "minute",
+	"hr": "hour", "hrs": "hour", "hour": "hour", "hours": "hour",
+	"day": "day", "days": "day",
+	"week": "week", "weeks": "week",
+	"month": "month", "months": "month",
+	"year": "year", "years": "year",
+	"byte": "byte", "bytes": "byte",
+	"kb": "kb", "kilobyte": "kb", "kilobytes": "kb",
+	"mb": "mb", "megabyte": "mb", "megabytes": "mb",
+	"gb": "gb", "gigabyte": "gb", "gigabytes": "gb",
+	"tb": "tb", "terabyte": "tb", "terabytes": "tb",
+}
+
+var prefixCurrencySymbols = map[string]string{
+	"€": "€", "£": "£", "¥": "¥",
+}
+
+// valueUnitsOf binds each number token in exactTokens output to its adjacent
+// magnitude word and material unit in order. Reusing exactTokens preserves
+// material-symbol normalization ("%"/"percent", "$"/"dollars", "$5" -> "5 $")
+// without altering tokenize or broadening LCS acceptance.
+func valueUnitsOf(ts []string) []string {
+	var out []string
+	for i, t := range ts {
+		if !isNumberToken(t) {
+			continue
+		}
+		mag, unit := "", ""
+		if i+1 < len(ts) {
+			if m, ok := magnitudeWords[ts[i+1]]; ok {
+				mag = m
+				if i+2 < len(ts) {
+					if u, ok := canonicalUnitWords[ts[i+2]]; ok {
+						unit = u
+					}
+				}
+			} else if u, ok := canonicalUnitWords[ts[i+1]]; ok {
+				unit = u
+				// exactTokens normalizes "$2 million" to ["2", "$", "million"].
+				if unit == "$" && i+2 < len(ts) {
+					if m, ok := magnitudeWords[ts[i+2]]; ok {
+						mag = m
+					}
+				}
+			}
+		}
+		if unit == "" && i > 0 {
+			if u, ok := prefixCurrencySymbols[ts[i-1]]; ok {
+				unit = u
+			}
+		}
+		out = append(out, normalizeNumberToken(t)+":"+mag+":"+unit)
+	}
+	return out
+}
+
+// magnitudeWords maps spoken scale words that survive foldNumbers (for
+// example "thousand", "million", "billion", and plural forms) to a canonical
+// class so a scale swap cannot hide inside the LCS tolerance.
+var magnitudeWords = map[string]string{
+	"hundred":   "hundred",
+	"hundreds":  "hundred",
+	"thousand":  "thousand",
+	"thousands": "thousand",
+	"million":   "million",
+	"millions":  "million",
+	"billion":   "billion",
+	"billions":  "billion",
+	"trillion":  "trillion",
+	"trillions": "trillion",
+}
+
+func magnitudeOf(ts []string) []string {
+	var out []string
+	for _, t := range ts {
+		if m, ok := magnitudeWords[t]; ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// timezoneWords are unambiguous timezone abbreviations guarded anywhere in text.
+var timezoneWords = map[string]bool{
+	"utc": true, "gmt": true,
+	"pst": true, "pdt": true,
+	"mst": true, "mdt": true,
+	"cst": true, "cdt": true,
+	"est": true, "edt": true,
+	"akst": true, "akdt": true, "hst": true,
+	"nst": true, "ndt": true,
+	"bst": true, "cet": true, "cest": true,
+	"eet": true, "eest": true,
+	"ist": true, "jst": true, "kst": true,
+	"sgt": true, "hkt": true,
+	"aest": true, "aedt": true, "acst": true, "acdt": true, "awst": true,
+	"nzst": true, "nzdt": true,
+}
+
+// timeContextTimezoneWords are shorter or dual-use timezone tokens guarded
+// only when they immediately follow a numeric time or AM/PM meridiem.
+var timeContextTimezoneWords = map[string]bool{
+	"pt": true, "mt": true, "ct": true, "et": true,
+	"ast": true, "adt": true,
+	"pacific": true, "mountain": true, "central": true, "eastern": true, "atlantic": true,
+}
+
+func precededByTime(ts []string, i int) bool {
+	if i <= 0 {
+		return false
+	}
+	if isNumberToken(ts[i-1]) {
+		return true
+	}
+	return (ts[i-1] == "am" || ts[i-1] == "pm") && i > 1 && isNumberToken(ts[i-2])
+}
+
+// signedZoneAt returns the canonical timezone token at ts[i] (from exactTokens),
+// preserving "+"/"-" signs on numeric UTC/GMT offsets (e.g. "utc+", "utc-").
+func signedZoneAt(ts []string, i int) (string, bool) {
+	t := ts[i]
+	if !timezoneWords[t] && (!timeContextTimezoneWords[t] || !precededByTime(ts, i)) {
+		return "", false
+	}
+	if (t == "utc" || t == "gmt") && i+2 < len(ts) && isNumberToken(ts[i+2]) {
+		switch ts[i+1] {
+		case "+":
+			return t + "+", true
+		case "-", "\u2212":
+			return t + "-", true
+		}
+	}
+	return t, true
+}
+
+func timezoneOf(ts []string) []string {
+	var out []string
+	for i := range ts {
+		if z, ok := signedZoneAt(ts, i); ok {
+			out = append(out, z)
+		}
+	}
+	return out
+}
+
+// valueZonesOf binds each number token in exactTokens output to any timezone
+// token that follows it directly or after an AM/PM meridiem.
+func valueZonesOf(ts []string) []string {
+	var out []string
+	for i, t := range ts {
+		if !isNumberToken(t) {
+			continue
+		}
+		zone := ""
+		j := i + 1
+		if j < len(ts) && (ts[j] == "am" || ts[j] == "pm") {
+			j++
+		}
+		if j < len(ts) {
+			if z, ok := signedZoneAt(ts, j); ok {
+				zone = z
+			}
+		}
+		out = append(out, normalizeNumberToken(t)+":"+zone)
+	}
+	return out
+}
+
+// trailingZoneTruncated reports whether wz and gz differ only because a
+// timezone token at the very end of exactWant was cut off.
+func trailingZoneTruncated(exactWant, wz, gz []string) bool {
+	if len(exactWant) == 0 || len(wz) == 0 || len(wz) != len(gz) {
+		return false
+	}
+	if _, ok := signedZoneAt(exactWant, len(exactWant)-1); !ok {
+		return false
+	}
+	last := len(wz) - 1
+	return slices.Equal(wz[:last], gz[:last]) && strings.HasSuffix(gz[last], ":")
 }
 
 func lcsLen(a, b []string) int {
@@ -275,6 +483,12 @@ var outcomeWords = map[string]string{
 	"complete": "complete", "completed": "complete", "incomplete": "incomplete",
 	"online": "online", "offline": "offline",
 	"up": "up", "down": "down",
+	"approve": "approve", "approved": "approve", "approves": "approve", "approving": "approve", "approval": "approve",
+	"block": "block", "blocked": "block", "blocks": "block", "blocking": "block",
+	"unblock": "unblock", "unblocked": "unblock", "unblocks": "unblock", "unblocking": "unblock",
+	"enable": "enable", "enabled": "enable", "enables": "enable", "enabling": "enable",
+	"disable": "disable", "disabled": "disable", "disables": "disable", "disabling": "disable",
+	"true": "true", "false": "false",
 }
 
 // outcomeOf returns the outcome classes of ts in order.
