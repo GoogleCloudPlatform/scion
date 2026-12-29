@@ -773,7 +773,81 @@ describe('ScionPageArtifactDetail interactive app shell & fullscreen (ptone/scio
     expect(cssText).toContain('.app-toolbar-controls');
     expect(cssText).toContain('flex-wrap: wrap');
     expect(cssText).toContain('.app-confirm-off-btn');
+    expect(cssText).toContain('.app-reconnect-btn');
     expect(cssText).toContain('.app-compact-status-text');
     expect(cssText).toContain('text-overflow: ellipsis');
+  });
+
+  it('exposes closed-panel toolbar Reconnect button when session expires and recovers without auto-resubmit', async () => {
+    window.sessionStorage.clear();
+    let loadCalls = 0;
+    let loadShouldFail = false;
+    let requestCalls = 0;
+    mockAppHub({
+      seq: 2,
+      isApp: true,
+      stateScope: 'shared',
+      onAppLoad: () => {
+        loadCalls += 1;
+      },
+      onAppRequest: () => {
+        requestCalls += 1;
+        return new Response('{}', { status: 500 });
+      },
+    });
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST' && loadShouldFail) {
+          loadCalls += 1;
+          return Promise.reject(new TypeError('offline'));
+        }
+        return baseFetch(input, init);
+      })
+    );
+
+    const el = await mountPage(`/projects/proj-1/artifacts/${ID}/v/2`);
+    const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    const app = await bootstrapAppIframe(iframe);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('.app-mode-toggle')).not.toBeNull();
+    });
+    // Panel stays closed for stateful app.
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-app-toolbar-reconnect]')).toBeNull();
+
+    // Simulate failed foreground recovery while offline -> closed-panel toolbar shows Reconnect.
+    loadShouldFail = true;
+    const visSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    visSpy.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await vi.waitFor(() => {
+      const reconnectBtn = el.shadowRoot!.querySelector('[data-app-toolbar-reconnect]');
+      expect(reconnectBtn).not.toBeNull();
+      expect(reconnectBtn!.textContent).toContain('Reconnect');
+      const compact = el.shadowRoot!.querySelector('[data-app-compact-status]');
+      expect(compact?.getAttribute('data-status-kind')).toBe('error');
+    });
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+
+    // Click toolbar Reconnect when online -> recovers session, clears button, keeps panel closed, zero requests sent.
+    loadShouldFail = false;
+    (el.shadowRoot!.querySelector('[data-app-toolbar-reconnect]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-app-toolbar-reconnect]')).toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    expect(requestCalls).toBe(0);
+    expect(loadCalls).toBe(3);
+
+    visSpy.mockRestore();
+    app.port.close();
   });
 });

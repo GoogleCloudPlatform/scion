@@ -36,6 +36,7 @@ import {
   AUTO_CONFIRM_PAUSED_BURST_REASON,
   PROMPT_FREE_RATE_LIMIT_MESSAGE,
   ArtifactAppController,
+  TRANSIENT_SUCCESS_FEEDBACK_MS,
   clearAllAutoConfirmStorage,
   type ArtifactAppStateSnapshot,
 } from './app-controller.js';
@@ -2920,6 +2921,735 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     expect(requestBodies[0].mountId).toBe(initialMountId);
 
     h.ctrl.destroy();
+  });
+
+  it('auto-clears transient Done badge after timeout while keeping Confirm: Off and closed panel, and clears immediately when another action starts', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const flushPort = async (): Promise<void> => {
+      await new Promise<void>((r) => setImmediate(r));
+      await new Promise<void>((r) => setImmediate(r));
+    };
+    try {
+      let postCount = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = reqUrl(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.endsWith('/app/load') && method === 'POST') {
+            return Promise.resolve(
+              makeJsonResponse({
+                seq: 1,
+                ownerDisplayName: 'Todo Agent',
+                ownerAvailability: 'available',
+                digest: 'digest-transient',
+                actions: [EXPLAIN_ACTION],
+                enabled: true,
+                binding: 'binding-transient',
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                stateScope: 'shared',
+                state: { count: postCount },
+                stateRevision: postCount + 1,
+              })
+            );
+          }
+          if (url.endsWith('/app/requests') && method === 'POST') {
+            postCount += 1;
+            return Promise.resolve(
+              makeJsonResponse(
+                {
+                  id: `req-transient-${postCount}`,
+                  seq: 1,
+                  action: EXPLAIN_ACTION.name,
+                  state: 'completed',
+                  revision: 2,
+                  deadline: new Date(Date.now() + 60_000).toISOString(),
+                },
+                200
+              )
+            );
+          }
+          return Promise.resolve(makeJsonResponse({}, 404));
+        })
+      );
+
+      const mountP = mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+      await flushPort();
+      await vi.advanceTimersByTimeAsync(25);
+      const h = await mountP;
+      h.ctrl.openPanel();
+      h.ctrl.setAutoConfirm(true);
+      h.ctrl.closePanel();
+      expect(h.getSnap().panelOpen).toBe(false);
+      expect(h.getSnap().autoConfirm).toBe(true);
+
+      // Request 1 succeeds -> green Done badge visible while panel stays closed.
+      h.propose('corr-done-1');
+      await flushPort();
+      expect(postCount).toBe(1);
+      expect(h.getSnap().panelOpen).toBe(false);
+      expect(h.getSnap().autoConfirm).toBe(true);
+      expect(h.getSnap().completedFeedbackVisible).toBe(true);
+      expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+        variant: 'success',
+        label: `${EXPLAIN_ACTION.label} · Done`,
+      });
+
+      // After TRANSIENT_SUCCESS_FEEDBACK_MS -> Done clears, Confirm: Off and closed panel preserved.
+      await vi.advanceTimersByTimeAsync(TRANSIENT_SUCCESS_FEEDBACK_MS);
+      expect(h.getSnap().completedFeedbackVisible).toBe(false);
+      expect(describeCompactAppFeedback(h.getSnap())).toBeNull();
+      expect(h.getSnap().autoConfirm).toBe(true);
+      expect(h.getSnap().panelOpen).toBe(false);
+      // activeRequest remains available when panel is opened later.
+      expect(h.getSnap().activeRequest?.state).toBe('completed');
+
+      // Request 2 succeeds -> starting another action before timeout clears Done immediately.
+      h.propose('corr-done-2');
+      await flushPort();
+      expect(postCount).toBe(2);
+      expect(h.getSnap().completedFeedbackVisible).toBe(true);
+      expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+        variant: 'success',
+        label: `${EXPLAIN_ACTION.label} · Done`,
+      });
+
+      // Even a blocked/declined next action clears stale Done immediately (before 4s elapses).
+      h.ctrl.setReviewGestureBlocking(true, 'review_arm');
+      h.propose('corr-blocked-3');
+      await flushPort();
+      expect(h.getSnap().completedFeedbackVisible).toBe(false);
+      expect(describeCompactAppFeedback(h.getSnap())).toBeNull();
+
+      h.ctrl.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never auto-clears failure or rate_limited compact badges after timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const flushPort = async (): Promise<void> => {
+      await new Promise<void>((r) => setImmediate(r));
+      await new Promise<void>((r) => setImmediate(r));
+    };
+    try {
+      let mode: 'failed' | 'rate_limited' = 'failed';
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = reqUrl(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.endsWith('/app/load') && method === 'POST') {
+            return Promise.resolve(
+              makeJsonResponse({
+                seq: 1,
+                ownerDisplayName: 'Todo Agent',
+                ownerAvailability: 'available',
+                digest: 'digest-fail-persist',
+                actions: [EXPLAIN_ACTION],
+                enabled: true,
+                binding: 'binding-fail-persist',
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                stateScope: 'shared',
+                state: { count: 1 },
+                stateRevision: 1,
+              })
+            );
+          }
+          if (url.endsWith('/app/requests') && method === 'POST') {
+            if (mode === 'rate_limited') {
+              return Promise.resolve(makeJsonResponse({ code: 'rate_limited' }, 429));
+            }
+            return Promise.resolve(
+              makeJsonResponse(
+                {
+                  id: 'req-fail-persist',
+                  seq: 1,
+                  state: 'queued',
+                  revision: 1,
+                  deadline: new Date(Date.now() + 60_000).toISOString(),
+                },
+                202
+              )
+            );
+          }
+          if (url.includes('/app/requests/req-fail-persist/wait')) {
+            return Promise.resolve(
+              makeJsonResponse({
+                id: 'req-fail-persist',
+                seq: 1,
+                action: EXPLAIN_ACTION.name,
+                state: 'failed',
+                revision: 2,
+                error: 'cannot_answer',
+              })
+            );
+          }
+          return Promise.resolve(makeJsonResponse({}, 404));
+        })
+      );
+
+      const mountP = mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+      await flushPort();
+      await vi.advanceTimersByTimeAsync(25);
+      const h = await mountP;
+      h.ctrl.openPanel();
+      h.ctrl.setAutoConfirm(true);
+      h.ctrl.closePanel();
+
+      // Failed request badge persists well past TRANSIENT_SUCCESS_FEEDBACK_MS.
+      h.propose('corr-fail-1');
+      await flushPort();
+      expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+        variant: 'error',
+        label: `${EXPLAIN_ACTION.label} · Failed`,
+      });
+      await vi.advanceTimersByTimeAsync(TRANSIENT_SUCCESS_FEEDBACK_MS * 3);
+      expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+        variant: 'error',
+        label: `${EXPLAIN_ACTION.label} · Failed`,
+      });
+
+      // rate_limited (429) error badge also never auto-clears.
+      mode = 'rate_limited';
+      h.propose('corr-rate-2');
+      await flushPort();
+      const rateFeedback = describeCompactAppFeedback(h.getSnap());
+      expect(rateFeedback?.variant).toBe('error');
+      await vi.advanceTimersByTimeAsync(TRANSIENT_SUCCESS_FEEDBACK_MS * 3);
+      expect(describeCompactAppFeedback(h.getSnap())).toEqual(rateFeedback);
+
+      h.ctrl.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('timer order A (expiry timer fires first): suppresses Done, emits binding_expired (not app_disabled), keeps closed-panel Reconnect reachable, and never auto-resubmits', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const flushPort = async (): Promise<void> => {
+      await new Promise<void>((r) => setImmediate(r));
+      await new Promise<void>((r) => setImmediate(r));
+    };
+    try {
+      let loadCount = 0;
+      let loadShouldFail = false;
+      let postCount = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = reqUrl(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.endsWith('/app/load') && method === 'POST') {
+            loadCount += 1;
+            if (loadShouldFail) {
+              return Promise.reject(new TypeError('offline'));
+            }
+            return Promise.resolve(
+              makeJsonResponse({
+                seq: 1,
+                ownerDisplayName: 'Todo Agent',
+                ownerAvailability: 'available',
+                digest: 'digest-order-a',
+                actions: [EXPLAIN_ACTION],
+                enabled: true,
+                binding: `binding-a-${loadCount}`,
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                stateScope: 'shared',
+                state: { items: loadCount },
+                stateRevision: loadCount,
+              })
+            );
+          }
+          if (url.endsWith('/app/requests') && method === 'POST') {
+            postCount += 1;
+            return Promise.resolve(
+              makeJsonResponse(
+                {
+                  id: `req-a-${postCount}`,
+                  seq: 1,
+                  action: EXPLAIN_ACTION.name,
+                  state: 'completed',
+                  revision: 2,
+                  deadline: new Date(Date.now() + 60_000).toISOString(),
+                },
+                200
+              )
+            );
+          }
+          return Promise.resolve(makeJsonResponse({}, 404));
+        })
+      );
+
+      const mountP = mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+      await flushPort();
+      await vi.advanceTimersByTimeAsync(25);
+      const h = await mountP;
+      h.ctrl.openPanel();
+      h.ctrl.setAutoConfirm(true);
+      h.ctrl.closePanel();
+
+      // Request 1 succeeds -> Done visible.
+      h.propose('corr-a-1');
+      await flushPort();
+      expect(postCount).toBe(1);
+      expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+        variant: 'success',
+        label: `${EXPLAIN_ACTION.label} · Done`,
+      });
+
+      // Advance past 5-minute TTL so bindingExpiryTimer fires first (while offline).
+      loadShouldFail = true;
+      await vi.advanceTimersByTimeAsync(301_000);
+      expect(h.getSnap().bindingExpired).toBe(true);
+      expect(h.getSnap().appEnabled).toBe(false);
+      expect(h.getSnap().autoConfirm).toBe(false);
+      expect(h.getSnap().panelOpen).toBe(false);
+      expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+        variant: 'error',
+        actionLabel: 'Reconnect',
+        actionKind: 'reconnect',
+      });
+      expect(describeCompactAppFeedback(h.getSnap())?.detail).toMatch(/no action was sent/i);
+
+      // Request 2 proposed while expired -> frame receives binding_expired (NOT app_disabled); Hub never receives request 2.
+      h.propose('corr-a-2');
+      await flushPort();
+      expect(postCount).toBe(1);
+      const failMsg = h.frameMessages.find(
+        (m) => m.type === 'failed' && m.correlationId === 'corr-a-2'
+      );
+      expect(failMsg).toBeDefined();
+      expect((failMsg!.payload as Record<string, unknown>).reason).toBe('binding_expired');
+      // Closed-panel Reconnect stays reachable after failed recovery and stale Done remains suppressed.
+      expect(h.getSnap().panelOpen).toBe(false);
+      expect(h.getSnap().bindingExpired).toBe(true);
+      expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+        variant: 'error',
+        actionLabel: 'Reconnect',
+        actionKind: 'reconnect',
+      });
+
+      // Network recovers -> user clicks Reconnect (refreshBinding) -> renews binding + pushes saved state, ZERO auto-resubmit.
+      loadShouldFail = false;
+      await h.ctrl.refreshBinding();
+      await flushPort();
+      expect(h.getSnap().bindingExpired).toBe(false);
+      expect(h.getSnap().appEnabled).toBe(true);
+      expect(h.getSnap().autoConfirm).toBe(false);
+      expect(h.getSnap().panelOpen).toBe(false);
+      expect(postCount).toBe(1);
+      const stateMsgs = h.frameMessages.filter((m) => m.type === 'state');
+      expect(stateMsgs[stateMsgs.length - 1].payload).toEqual({
+        revision: loadCount,
+        state: { items: loadCount },
+      });
+
+      h.ctrl.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('timer order B (proposal rejected by clock before expiry timer fires): emits binding_expired (not app_disabled), suppresses Done, and never auto-resubmits', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const flushPort = async (): Promise<void> => {
+      await new Promise<void>((r) => setImmediate(r));
+      await new Promise<void>((r) => setImmediate(r));
+    };
+    try {
+      let loadCount = 0;
+      let postCount = 0;
+      const baseNow = Date.now();
+      vi.setSystemTime(baseNow);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = reqUrl(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.endsWith('/app/load') && method === 'POST') {
+            loadCount += 1;
+            return Promise.resolve(
+              makeJsonResponse({
+                seq: 1,
+                ownerDisplayName: 'Todo Agent',
+                ownerAvailability: 'available',
+                digest: 'digest-order-b',
+                actions: [EXPLAIN_ACTION],
+                enabled: true,
+                binding: `binding-b-${loadCount}`,
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                stateScope: 'shared',
+                state: { items: loadCount },
+                stateRevision: loadCount,
+              })
+            );
+          }
+          if (url.endsWith('/app/requests') && method === 'POST') {
+            postCount += 1;
+            return Promise.resolve(
+              makeJsonResponse(
+                {
+                  id: `req-b-${postCount}`,
+                  seq: 1,
+                  action: EXPLAIN_ACTION.name,
+                  state: 'completed',
+                  revision: 2,
+                  deadline: new Date(Date.now() + 60_000).toISOString(),
+                },
+                200
+              )
+            );
+          }
+          return Promise.resolve(makeJsonResponse({}, 404));
+        })
+      );
+
+      const mountP = mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+      await flushPort();
+      await vi.advanceTimersByTimeAsync(25);
+      const h = await mountP;
+      h.ctrl.openPanel();
+      h.ctrl.setAutoConfirm(true);
+      h.ctrl.closePanel();
+
+      // Request 1 succeeds -> Done visible.
+      h.propose('corr-b-1');
+      await flushPort();
+      expect(postCount).toBe(1);
+      expect(h.getSnap().completedFeedbackVisible).toBe(true);
+
+      // Jump wall clock past 5-minute TTL WITHOUT firing bindingExpiryTimer (simulating throttled timer).
+      vi.setSystemTime(baseNow + 301_000);
+      expect(h.getSnap().bindingExpired).toBe(false);
+
+      // Request 2 arrives -> rejected by clock with binding_expired (NOT app_disabled), Done cleared immediately.
+      h.propose('corr-b-2');
+      await flushPort();
+      expect(h.getSnap().completedFeedbackVisible).toBe(false);
+      expect(h.getSnap().autoConfirm).toBe(false);
+      const failMsg = h.frameMessages.find(
+        (m) => m.type === 'failed' && m.correlationId === 'corr-b-2'
+      );
+      expect(failMsg).toBeDefined();
+      expect((failMsg!.payload as Record<string, unknown>).reason).toBe('binding_expired');
+
+      // Single-flight recovery runs and succeeds, refreshing saved state, while request 2 is NEVER auto-resubmitted.
+      expect(loadCount).toBe(2);
+      expect(postCount).toBe(1);
+      expect(h.getSnap().bindingExpired).toBe(false);
+      expect(h.getSnap().appEnabled).toBe(true);
+      expect(h.getSnap().autoConfirm).toBe(false);
+      const stateMsgs = h.frameMessages.filter((m) => m.type === 'state');
+      expect(stateMsgs[stateMsgs.length - 1].payload).toEqual({
+        revision: 2,
+        state: { items: 2 },
+      });
+
+      h.ctrl.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers session and saved state via single-flight /app/load on visibilitychange and pageshow foreground return', async () => {
+    let loadCount = 0;
+    let resolvePendingLoad: ((res: Response) => void) | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = reqUrl(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url.endsWith('/app/load') && method === 'POST') {
+          loadCount += 1;
+          const payload = {
+            seq: 1,
+            ownerDisplayName: 'Todo Agent',
+            ownerAvailability: 'available',
+            digest: 'digest-fg',
+            actions: [EXPLAIN_ACTION],
+            enabled: true,
+            binding: `binding-fg-${loadCount}`,
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            stateScope: 'shared',
+            state: { synced: loadCount },
+            stateRevision: loadCount,
+          };
+          if (loadCount === 2) {
+            return new Promise<Response>((resolve) => {
+              resolvePendingLoad = resolve;
+            });
+          }
+          return Promise.resolve(makeJsonResponse(payload));
+        }
+        return Promise.resolve(makeJsonResponse({}, 404));
+      })
+    );
+
+    const h = await mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+    expect(loadCount).toBe(1);
+
+    // Hide then show + bfcache pageshow back-to-back -> single-flight (only 1 recovery /app/load).
+    const visSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    visSpy.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    const pageShow = new Event('pageshow') as PageTransitionEvent;
+    Object.defineProperty(pageShow, 'persisted', { value: true });
+    window.dispatchEvent(pageShow);
+
+    expect(loadCount).toBe(2);
+    expect(h.getSnap().sessionRecovering).toBe(true);
+    expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+      variant: 'progress',
+      label: 'Reconnecting…',
+    });
+
+    resolvePendingLoad!(
+      makeJsonResponse({
+        seq: 1,
+        ownerDisplayName: 'Todo Agent',
+        ownerAvailability: 'available',
+        digest: 'digest-fg',
+        actions: [EXPLAIN_ACTION],
+        enabled: true,
+        binding: 'binding-fg-2',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        stateScope: 'shared',
+        state: { synced: 2 },
+        stateRevision: 2,
+      })
+    );
+    await flush();
+
+    expect(h.getSnap().sessionRecovering).toBe(false);
+    expect(h.getSnap().bindingExpired).toBe(false);
+    const stateMsgs = h.frameMessages.filter((m) => m.type === 'state');
+    expect(stateMsgs[stateMsgs.length - 1].payload).toEqual({
+      revision: 2,
+      state: { synced: 2 },
+    });
+
+    // Subsequent pageshow after first recovery settles triggers a fresh recovery.
+    window.dispatchEvent(pageShow);
+    await flush();
+    expect(loadCount).toBe(3);
+
+    visSpy.mockRestore();
+    h.ctrl.destroy();
+  });
+
+  it('does not offer Reconnect when recovery /app/load succeeds with enabled: false (disabled or superseded version)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const flushPort = async (): Promise<void> => {
+      await new Promise<void>((r) => setImmediate(r));
+      await new Promise<void>((r) => setImmediate(r));
+    };
+    try {
+      let loadCount = 0;
+      let postCount = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = reqUrl(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.endsWith('/app/load') && method === 'POST') {
+            loadCount += 1;
+            if (loadCount === 1) {
+              return Promise.resolve(
+                makeJsonResponse({
+                  seq: 1,
+                  currentSeq: 1,
+                  ownerDisplayName: 'Todo Agent',
+                  ownerAvailability: 'available',
+                  digest: 'digest-superseded',
+                  actions: [EXPLAIN_ACTION],
+                  enabled: true,
+                  binding: 'binding-superseded-1',
+                  expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                  stateScope: 'shared',
+                  state: { items: 1 },
+                  stateRevision: 1,
+                })
+              );
+            }
+            // Successful /app/load returning enabled: false (version superseded by v2).
+            return Promise.resolve(
+              makeJsonResponse({
+                seq: 1,
+                currentSeq: 2,
+                ownerDisplayName: 'Todo Agent',
+                ownerAvailability: 'available',
+                digest: 'digest-superseded',
+                actions: [EXPLAIN_ACTION],
+                enabled: false,
+              })
+            );
+          }
+          if (url.endsWith('/app/requests') && method === 'POST') {
+            postCount += 1;
+            return Promise.resolve(
+              makeJsonResponse(
+                {
+                  id: `req-sup-${postCount}`,
+                  seq: 1,
+                  action: EXPLAIN_ACTION.name,
+                  state: 'completed',
+                  revision: 2,
+                  deadline: new Date(Date.now() + 60_000).toISOString(),
+                },
+                200
+              )
+            );
+          }
+          return Promise.resolve(makeJsonResponse({}, 404));
+        })
+      );
+
+      const mountP = mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+      await flushPort();
+      await vi.advanceTimersByTimeAsync(25);
+      const h = await mountP;
+      h.ctrl.openPanel();
+      h.ctrl.setAutoConfirm(true);
+      h.ctrl.closePanel();
+
+      // Request 1 succeeds -> Done visible.
+      h.propose('corr-sup-1');
+      await flushPort();
+      expect(postCount).toBe(1);
+      expect(describeCompactAppFeedback(h.getSnap())).toMatchObject({
+        variant: 'success',
+        label: `${EXPLAIN_ACTION.label} · Done`,
+      });
+
+      // Session expires -> foreground return triggers /app/load which succeeds with enabled: false.
+      await vi.advanceTimersByTimeAsync(301_000);
+      expect(h.getSnap().bindingExpired).toBe(true);
+      expect(describeCompactAppFeedback(h.getSnap())?.actionLabel).toBe('Reconnect');
+
+      const visSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      visSpy.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushPort();
+
+      // Genuinely disabled/superseded version must NOT keep offering Reconnect or stale Done.
+      expect(loadCount).toBe(2);
+      expect(h.getSnap().appEnabled).toBe(false);
+      expect(h.getSnap().bindingExpired).toBe(false);
+      expect(h.getSnap().observedCurrentSeq).toBe(2);
+      expect(describeCompactAppFeedback(h.getSnap())).toBeNull();
+
+      // Subsequent proposal on a genuinely disabled version emits app_disabled (not binding_expired).
+      h.propose('corr-sup-2');
+      await flushPort();
+      expect(postCount).toBe(1);
+      const failMsg = h.frameMessages.find(
+        (m) => m.type === 'failed' && m.correlationId === 'corr-sup-2'
+      );
+      expect(failMsg).toBeDefined();
+      expect((failMsg!.payload as Record<string, unknown>).reason).toBe('app_disabled');
+
+      visSpy.mockRestore();
+      h.ctrl.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cleans up transient success timer and foreground resume listeners on invalidate() and destroy()', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const flushPort = async (): Promise<void> => {
+      await new Promise<void>((r) => setImmediate(r));
+      await new Promise<void>((r) => setImmediate(r));
+    };
+    try {
+      let loadCount = 0;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = reqUrl(input);
+          const method = (init?.method ?? 'GET').toUpperCase();
+          if (url.endsWith('/app/load') && method === 'POST') {
+            loadCount += 1;
+            return Promise.resolve(
+              makeJsonResponse({
+                seq: 1,
+                ownerDisplayName: 'Todo Agent',
+                ownerAvailability: 'available',
+                digest: 'digest-teardown',
+                actions: [EXPLAIN_ACTION],
+                enabled: true,
+                binding: `binding-teardown-${loadCount}`,
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                stateScope: 'shared',
+                state: { items: loadCount },
+                stateRevision: loadCount,
+              })
+            );
+          }
+          if (url.endsWith('/app/requests') && method === 'POST') {
+            return Promise.resolve(
+              makeJsonResponse(
+                {
+                  id: 'req-teardown-1',
+                  seq: 1,
+                  action: EXPLAIN_ACTION.name,
+                  state: 'completed',
+                  revision: 2,
+                  deadline: new Date(Date.now() + 60_000).toISOString(),
+                },
+                200
+              )
+            );
+          }
+          return Promise.resolve(makeJsonResponse({}, 404));
+        })
+      );
+
+      const docRemoveSpy = vi.spyOn(document, 'removeEventListener');
+      const winRemoveSpy = vi.spyOn(window, 'removeEventListener');
+
+      const mountP = mountReadyController({ viewerId: 'user-ada', artifactId: 'art-1', seq: 1 });
+      await flushPort();
+      await vi.advanceTimersByTimeAsync(25);
+      const h = await mountP;
+      h.ctrl.openPanel();
+      h.ctrl.setAutoConfirm(true);
+      h.ctrl.closePanel();
+
+      // Complete an action so the 4s transient Done timer is active alongside bindingExpiryTimer.
+      h.propose('corr-teardown-1');
+      await flushPort();
+      expect(h.getSnap().completedFeedbackVisible).toBe(true);
+      expect(vi.getTimerCount()).toBeGreaterThanOrEqual(2);
+
+      // destroy() (via invalidate()) must clear both the transient Done timer and ResumeRefresh listeners.
+      h.ctrl.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(docRemoveSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+      expect(winRemoveSpy).toHaveBeenCalledWith('pageshow', expect.any(Function));
+
+      // Dispatching foreground return events after destroy() must not trigger /app/load.
+      const loadsAfterDestroy = loadCount;
+      const visSpy = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      visSpy.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      const pageShow = new Event('pageshow') as PageTransitionEvent;
+      Object.defineProperty(pageShow, 'persisted', { value: true });
+      window.dispatchEvent(pageShow);
+      await vi.advanceTimersByTimeAsync(TRANSIENT_SUCCESS_FEEDBACK_MS * 2);
+      expect(loadCount).toBe(loadsAfterDestroy);
+
+      visSpy.mockRestore();
+      docRemoveSpy.mockRestore();
+      winRemoveSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
