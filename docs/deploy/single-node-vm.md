@@ -772,6 +772,12 @@ server:
     hub_name: "my-hub"
     admin_emails:
       - "you@example.com"
+  broker:
+    instances:
+      - key: local-docker
+        name: Local Docker
+        runtime_target:
+          type: docker
   maintenance:
     deployment_tier: "binary"
     release_channel: "nightly"
@@ -803,6 +809,10 @@ Key settings:
   it to the hub name you deploy with; when unset, the VM host name is
   used.
 - `admin_emails` — email(s) auto-promoted to super-admin on login.
+- `broker.instances` — configures the co-located flat Runtime Broker instance
+  (`key: local-docker`, `name: Local Docker`, `runtime_target.type: docker`)
+  so the Hub records a `docker` runtime target on its embedded Runtime Broker
+  and honours `default_gcp_identity_mode: passthrough`.
 - `storage.local_path` — all workspace data stored on the VM's local disk.
 - `secrets.backend: local` — secrets are read from `hub.env` on disk, not from
   GCP Secret Manager.

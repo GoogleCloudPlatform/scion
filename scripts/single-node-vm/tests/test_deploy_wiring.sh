@@ -2300,6 +2300,14 @@ test_deploy_create_tier_on_settings_writes_parse_as_yaml() {
       "${mode}-mode write: no authorized_domains unless the config sets them"
     assert_eq "admin@example.com" "$(_json_get "$json" server.hub.admin_emails.0)" \
       "${mode}-mode write: the admin stays in admin_emails"
+    assert_eq "local-docker" "$(_json_get "$json" server.broker.instances.0.key)" \
+      "${mode}-mode write: server.broker.instances[0].key"
+    assert_eq "Local Docker" "$(_json_get "$json" server.broker.instances.0.name)" \
+      "${mode}-mode write: server.broker.instances[0].name"
+    assert_eq "docker" "$(_json_get "$json" server.broker.instances.0.runtime_target.type)" \
+      "${mode}-mode write: server.broker.instances[0].runtime_target.type"
+    assert_eq "<missing>" "$(_json_get "$json" server.broker.instances.1)" \
+      "${mode}-mode write: only the co-located local-docker flat broker instance is emitted"
     assert_eq "nfs" "$(_json_get "$json" server.shared_dir_storage.backend)" \
       "${mode}-mode write: server.shared_dir_storage.backend"
     assert_eq "10.128.0.9" "$(_json_get "$json" server.shared_dir_storage.nfs.shares.0.server)" \
@@ -2324,6 +2332,9 @@ default_harness_config
 image_registry
 schema_version
 server.auth.mode
+server.broker.instances[0].key
+server.broker.instances[0].name
+server.broker.instances[0].runtime_target.type
 server.hub.admin_emails[0]
 server.hub.hub_name
 server.maintenance.deployment_tier
@@ -2367,6 +2378,14 @@ server.storage.local_path"
     assert_eq "$HUB" "$(_json_get "$json" server.hub.hub_name)" "tier-off ${mode}-mode write: server.hub.hub_name"
     assert_eq "admin@example.com" "$(_json_get "$json" server.hub.admin_emails.0)" \
       "tier-off ${mode}-mode write: server.hub.admin_emails"
+    assert_eq "local-docker" "$(_json_get "$json" server.broker.instances.0.key)" \
+      "tier-off ${mode}-mode write: server.broker.instances[0].key"
+    assert_eq "Local Docker" "$(_json_get "$json" server.broker.instances.0.name)" \
+      "tier-off ${mode}-mode write: server.broker.instances[0].name"
+    assert_eq "docker" "$(_json_get "$json" server.broker.instances.0.runtime_target.type)" \
+      "tier-off ${mode}-mode write: server.broker.instances[0].runtime_target.type"
+    assert_eq "<missing>" "$(_json_get "$json" server.broker.instances.1)" \
+      "tier-off ${mode}-mode write: only the co-located local-docker flat broker instance is emitted"
     assert_eq "binary" "$(_json_get "$json" server.maintenance.deployment_tier)" \
       "tier-off ${mode}-mode write: server.maintenance.deployment_tier"
     assert_eq "nightly" "$(_json_get "$json" server.maintenance.release_channel)" \

@@ -916,19 +916,21 @@ default single-node deployment.
 
 Both `settings.yaml` heredocs `deploy.sh` writes (the Phase 3 bootstrap one and
 the Phase 5 proxy/IAP one) set the top-level key
-`default_gcp_identity_mode: passthrough`. Combined with the VM service
-account's `roles/aiplatform.user` grant (§6.3a's prerequisite, added when the
-VM is created) and the `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` hub
-env vars from §6.3a, this means **agents created interactively, via the API,
+`default_gcp_identity_mode: passthrough` and configure the co-located flat
+Runtime Broker instance under `server.broker.instances` (`key: local-docker`,
+`name: Local Docker`, `runtime_target.type: docker`). Combined with the VM
+service account's `roles/aiplatform.user` grant (§6.3a's prerequisite, added
+when the VM is created) and the `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION`
+hub env vars from §6.3a, this means **agents created interactively, via the API,
 or dispatched by a schedule all default to inheriting the VM's service
 account and can call Vertex AI with no manual credential setup.**
 
-`passthrough` is only honoured on the hub's own embedded (co-located) broker,
-and only when the agent's resolved runtime profile is a local container
-runtime that shares the broker host's metadata server (docker/podman-style)
-— which is what a single-node VM's default runtime is. A kubernetes-type
-runtime profile on the embedded broker, or any runtime profile the hub
-cannot resolve, falls back to `block`, the same as an agent dispatched to
+`passthrough` is only honoured on a co-located flat Runtime Broker instance
+whose `runtime_target.type` is a local container runtime that shares the broker
+host's metadata server (`docker` or `podman`) — which `deploy.sh` configures
+via `server.broker.instances` (`runtime_target.type: docker`). A `kubernetes`
+runtime target on a co-located broker, or a legacy embedded broker with no
+`runtime_target`, falls back to `block`, the same as an agent dispatched to
 any other broker.
 
 **Scheduled dispatches consult the hub default too.** Agents started by a
@@ -937,8 +939,8 @@ an explicit project-level default GCP identity mode still wins, but a
 project with no project-level mode set inherits this hub default exactly as
 an interactively created agent would (GoogleCloudPlatform/scion#1927). No
 extra per-project configuration is needed for scheduled agents on a
-qualifying runtime (see above) to get Vertex access via this passthrough
-default; a schedule dispatching to a kubernetes-type runtime profile needs
+qualifying runtime target (see above) to get Vertex access via this passthrough
+default; a schedule dispatching to a `kubernetes` runtime target needs
 an explicit project-level default GCP identity mode instead, since the hub
 default falls back to `block` for that runtime.
 
