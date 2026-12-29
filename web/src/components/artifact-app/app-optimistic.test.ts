@@ -546,6 +546,60 @@ describe('Optimistic-update helper & worked Tic-Tac-Toe example', () => {
     delete win.scionOptimistic;
   });
 
+  it('rejects submit() immediately with invalid_spec when matchesState is missing or not a function', async () => {
+    const win = window as unknown as Record<string, unknown>;
+    delete win.scionApp;
+    delete win.scionOptimistic;
+
+    const proposeSpy = vi.fn();
+    const fakeApp = {
+      isReady: (): boolean => true,
+      isReviewArmed: (): boolean => false,
+      getState: (): Record<string, string | number | boolean> => makeBaseState(),
+      getStateRevision: (): number => 0,
+      onState: (): (() => void) => () => {},
+      onSettlement: (): (() => void) => () => {},
+      propose: proposeSpy,
+    };
+
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    new Function(OPTIMISTIC_JS)();
+    const createTracker = (
+      win.scionOptimistic as {
+        createTracker: (opts: Record<string, unknown>) => {
+          submit: (spec: Record<string, unknown>) => Promise<{ status: string; reason?: string }>;
+          getPending: (key: string) => unknown;
+          destroy: () => void;
+        };
+      }
+    ).createTracker;
+
+    const tracker = createTracker({ app: fakeApp });
+
+    const missingRes = await tracker.submit({
+      key: 'cell:4',
+      action: 'make_move',
+      input: { cell: 4 },
+      preview: { cell: 4, mark: 'X', coord: 'B2' },
+    });
+    expect(missingRes).toEqual({ status: 'failed', reason: 'invalid_spec' });
+    expect(tracker.getPending('cell:4')).toBeNull();
+
+    const nonFnRes = await tracker.submit({
+      key: 'cell:4',
+      action: 'make_move',
+      input: { cell: 4 },
+      preview: { cell: 4, mark: 'X', coord: 'B2' },
+      matchesState: 'not-a-function',
+    });
+    expect(nonFnRes).toEqual({ status: 'failed', reason: 'invalid_spec' });
+    expect(tracker.getPending('cell:4')).toBeNull();
+    expect(proposeSpy).not.toHaveBeenCalled();
+
+    tracker.destroy();
+    delete win.scionOptimistic;
+  });
+
   it('keeps apps that do not opt into scion-optimistic-helper.js completely unaffected', async () => {
     mounted = await mountBundle({
       html: LEGACY_TTT_HTML,

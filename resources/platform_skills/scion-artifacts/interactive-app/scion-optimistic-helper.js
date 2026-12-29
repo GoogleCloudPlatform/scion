@@ -115,6 +115,32 @@
       }
     }
 
+    function checkAndResolveEntry(entry, state, revision) {
+      var verdict = evaluateEntryAgainstState(entry, state, revision);
+      if (verdict.status === "matched") {
+        removeEntry(entry.key);
+        emitEvent({
+          type: "confirmed",
+          entry: cloneEntry(entry),
+          state: state,
+          revision: revision
+        });
+        return true;
+      }
+      if (verdict.status === "conflict") {
+        removeEntry(entry.key);
+        emitEvent({
+          type: "conflict",
+          entry: cloneEntry(entry),
+          state: state,
+          revision: revision,
+          message: verdict.message
+        });
+        return true;
+      }
+      return false;
+    }
+
     function reconcileState(state, revision) {
       if (destroyed) return;
       latestState = state;
@@ -124,29 +150,10 @@
       var keys = Object.keys(pendingByKey);
       var changed = false;
       for (var i = 0; i < keys.length; i++) {
-        var key = keys[i];
-        var entry = pendingByKey[key];
+        var entry = pendingByKey[keys[i]];
         if (!entry) continue;
-        var verdict = evaluateEntryAgainstState(entry, state, latestRevision);
-        if (verdict.status === "matched") {
-          removeEntry(key);
+        if (checkAndResolveEntry(entry, state, latestRevision)) {
           changed = true;
-          emitEvent({
-            type: "confirmed",
-            entry: cloneEntry(entry),
-            state: state,
-            revision: latestRevision
-          });
-        } else if (verdict.status === "conflict") {
-          removeEntry(key);
-          changed = true;
-          emitEvent({
-            type: "conflict",
-            entry: cloneEntry(entry),
-            state: state,
-            revision: latestRevision,
-            message: verdict.message
-          });
         }
       }
       if (changed) {
@@ -188,27 +195,7 @@
       if (snap.state) {
         latestState = snap.state;
         latestRevision = snap.revision;
-        var verdict = evaluateEntryAgainstState(entry, snap.state, snap.revision);
-        if (verdict.status === "matched") {
-          removeEntry(key);
-          emitEvent({
-            type: "confirmed",
-            entry: cloneEntry(entry),
-            state: snap.state,
-            revision: snap.revision
-          });
-          emitChange();
-          return;
-        }
-        if (verdict.status === "conflict") {
-          removeEntry(key);
-          emitEvent({
-            type: "conflict",
-            entry: cloneEntry(entry),
-            state: snap.state,
-            revision: snap.revision,
-            message: verdict.message
-          });
+        if (checkAndResolveEntry(entry, snap.state, snap.revision)) {
           emitChange();
           return;
         }
@@ -250,25 +237,7 @@
           entry.completed = true;
           // Check whether matching state already arrived; otherwise wait briefly
           // for the follow-up state push before declaring uncertain (without replay).
-          var verdict = evaluateEntryAgainstState(entry, latestState, latestRevision);
-          if (verdict.status === "matched") {
-            removeEntry(key);
-            emitEvent({
-              type: "confirmed",
-              entry: cloneEntry(entry),
-              state: latestState,
-              revision: latestRevision
-            });
-            emitChange();
-          } else if (verdict.status === "conflict") {
-            removeEntry(key);
-            emitEvent({
-              type: "conflict",
-              entry: cloneEntry(entry),
-              state: latestState,
-              revision: latestRevision,
-              message: verdict.message
-            });
+          if (checkAndResolveEntry(entry, latestState, latestRevision)) {
             emitChange();
           } else {
             armTimer(entry, completedGraceMs, "missing_state");
@@ -320,7 +289,13 @@
       if (typeof app.isReviewArmed === "function" && app.isReviewArmed()) {
         return Promise.resolve({ status: "declined", reason: "review_active" });
       }
-      if (!spec || typeof spec.key !== "string" || !spec.key || typeof spec.action !== "string") {
+      if (
+        !spec ||
+        typeof spec.key !== "string" ||
+        !spec.key ||
+        typeof spec.action !== "string" ||
+        typeof spec.matchesState !== "function"
+      ) {
         return Promise.resolve({ status: "failed", reason: "invalid_spec" });
       }
       if (pendingByKey[spec.key]) {
@@ -383,27 +358,7 @@
           if (status === "accepted") {
             // Do NOT clear pending on accepted — wait for matching saved state.
             entry.status = "accepted";
-            var verdict = evaluateEntryAgainstState(entry, latestState, latestRevision);
-            if (verdict.status === "matched") {
-              removeEntry(entry.key);
-              emitEvent({
-                type: "confirmed",
-                entry: cloneEntry(entry),
-                state: latestState,
-                revision: latestRevision
-              });
-              emitChange();
-              return res;
-            }
-            if (verdict.status === "conflict") {
-              removeEntry(entry.key);
-              emitEvent({
-                type: "conflict",
-                entry: cloneEntry(entry),
-                state: latestState,
-                revision: latestRevision,
-                message: verdict.message
-              });
+            if (checkAndResolveEntry(entry, latestState, latestRevision)) {
               emitChange();
               return res;
             }
@@ -416,30 +371,10 @@
           if (status === "completed") {
             entry.status = "completed";
             entry.completed = true;
-            var cVerdict = evaluateEntryAgainstState(entry, latestState, latestRevision);
-            if (cVerdict.status === "matched") {
-              removeEntry(entry.key);
-              emitEvent({
-                type: "confirmed",
-                entry: cloneEntry(entry),
-                state: latestState,
-                revision: latestRevision
-              });
-              emitChange();
-            } else if (cVerdict.status === "conflict") {
-              removeEntry(entry.key);
-              emitEvent({
-                type: "conflict",
-                entry: cloneEntry(entry),
-                state: latestState,
-                revision: latestRevision,
-                message: cVerdict.message
-              });
-              emitChange();
-            } else {
+            if (!checkAndResolveEntry(entry, latestState, latestRevision)) {
               armTimer(entry, completedGraceMs, "missing_state");
-              emitChange();
             }
+            emitChange();
             return res;
           }
 
