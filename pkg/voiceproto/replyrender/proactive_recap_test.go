@@ -836,6 +836,132 @@ func TestRenderer_ProactiveRecap_SignPreservation(t *testing.T) {
 			modelOut: "Scout in the atlas project says staging deploy changed by 12% today. Planner in the beacon project says budget variance stayed at -12% this week.",
 			wantOK:   false,
 		},
+		{
+			name:     "spaced_minus_dropped_fails_closed",
+			item0:    "Staging deploy changed by - 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "spaced_minus_faithful_equivalent",
+			item0:    "Staging deploy changed by - 12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "unicode_minus_narrow_nbsp_dropped_fails_closed",
+			item0:    "Staging deploy changed by \u2212\u202f12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by 12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "unicode_minus_narrow_nbsp_faithful_equivalent",
+			item0:    "Staging deploy changed by \u2212\u202f12% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "spaced_currency_dollar_flip_minus_to_plus_fails_closed",
+			item0:    "Staging deploy changed by - $ 12 today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by + $ 12 today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "spaced_currency_dollar_flip_plus_to_minus_fails_closed",
+			item0:    "Staging deploy changed by + $ 12 today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by - $ 12 today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "spaced_currency_dollar_faithful_equivalent",
+			item0:    "Staging deploy changed by - $ 12 today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -$12 today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "yen_currency_flip_minus_to_plus_fails_closed",
+			item0:    "Staging deploy changed by -¥12 today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by +¥12 today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "yen_currency_flip_plus_to_minus_fails_closed",
+			item0:    "Staging deploy changed by +¥12 today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -¥12 today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "yen_currency_faithful_control",
+			item0:    "Staging deploy changed by -¥12 today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -¥12 today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "nbsp_sign_flip_minus_to_plus_fails_closed",
+			item0:    "Staging deploy changed by -\u00a012% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by +\u00a012% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "nbsp_sign_flip_plus_to_minus_fails_closed",
+			item0:    "Staging deploy changed by +\u00a012% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -\u00a012% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "nbsp_sign_faithful_equivalent",
+			item0:    "Staging deploy changed by -\u00a012% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -12% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "leading_decimal_flip_minus_to_plus_fails_closed",
+			item0:    "Staging deploy changed by -.5% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by +.5% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   false,
+		},
+		{
+			name:     "leading_decimal_faithful_control",
+			item0:    "Staging deploy changed by -.5% today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy changed by -.5% today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "real_range_with_spaces_remains_unsigned",
+			item0:    "Staging deploy takes 5 - 10 minutes today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy takes 5 to 10 minutes today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "real_date_and_identifier_remain_unsigned",
+			item0:    "Release target is 2026-12-29 for pr-1234 today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says release target is 2026-12-29 for pr-1234 today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
+		{
+			name:     "sign_does_not_cross_line_break",
+			item0:    "Staging deploy note -\n12 checks passed today.",
+			item1:    "Budget approval is still pending from finance.",
+			modelOut: "Scout in the atlas project says staging deploy note 12 checks passed today. Planner in the beacon project says budget approval is still pending from finance.",
+			wantOK:   true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -1105,4 +1231,61 @@ func TestRenderer_ProactiveRecap_SectionPartitionItemCapAndConcurrencySaturation
 			t.Fatalf("model calls = %d, want 1 (saturated call must not invoke model)", gen.Calls())
 		}
 	})
+}
+
+func TestExtractSignedNumbers_SpokenCurrencyAndRanges(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want []signedNumber
+	}{
+		{
+			name: "spoken_minus_negative_plus",
+			in:   "delta minus 12%, offset negative $ 4.5, gain plus ¥100",
+			want: []signedNumber{
+				{sign: "-", num: "12"},
+				{sign: "-", num: "4.5"},
+				{sign: "+", num: "100"},
+			},
+		},
+		{
+			name: "symbolic_currency_and_horizontal_whitespace",
+			in:   "by - $ 12, \u2212\u202f12%, -\u00a0€\u00a05, +£\t3, -¥12, -.5%",
+			want: []signedNumber{
+				{sign: "-", num: "12"},
+				{sign: "-", num: "12"},
+				{sign: "-", num: "5"},
+				{sign: "+", num: "3"},
+				{sign: "-", num: "12"},
+				{sign: "-", num: "0.5"},
+			},
+		},
+		{
+			name: "ranges_dates_identifiers_and_linebreak_unsigned",
+			in:   "5 - 10 checks on 2026-12-29 for pr-1234 note -\n12 done",
+			want: []signedNumber{
+				{sign: "", num: "5"},
+				{sign: "", num: "10"},
+				{sign: "", num: "2026"},
+				{sign: "", num: "12"},
+				{sign: "", num: "29"},
+				{sign: "", num: "1234"},
+				{sign: "", num: "12"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := extractSignedNumbers(tc.in)
+			if len(got) != len(tc.want) {
+				t.Fatalf("extractSignedNumbers(%q) = %+v, want %+v", tc.in, got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Errorf("extractSignedNumbers(%q)[%d] = %+v, want %+v", tc.in, i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
 }

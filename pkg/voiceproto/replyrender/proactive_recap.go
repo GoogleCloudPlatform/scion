@@ -131,7 +131,7 @@ var _ ProactiveRecapRenderer = (*Renderer)(nil)
 // realtime fallback, zero automatic full read, zero single-item spoken offer).
 // Caller input is never mutated.
 func (r *Renderer) RenderProactiveRecap(ctx context.Context, userID string, req ProactiveRecapRequest) ProactiveRecapResult {
-	verifyReq, sections, includedIDs := buildProactiveRecapGroups(req.Items)
+	verifyReq, sourceLines, sections, includedIDs := buildProactiveRecapGroups(req.Items)
 	if len(includedIDs) < MinProactiveRecapItems {
 		return ProactiveRecapResult{
 			Outcome: OutcomeBypassedBelowThreshold,
@@ -230,7 +230,7 @@ func (r *Renderer) RenderProactiveRecap(ctx context.Context, userID string, req 
 		}
 	}
 
-	validated, ok := validateProactiveRecap(rawOut, verifyReq)
+	validated, ok := validateProactiveRecap(rawOut, verifyReq, sourceLines)
 	if !ok {
 		return ProactiveRecapResult{
 			Outcome:     OutcomeFallbackUnsafeOutput,
@@ -256,7 +256,7 @@ func (r *Renderer) RenderProactiveRecap(ctx context.Context, userID string, req 
 // canonical (sender, project), marks every section ProjectRequired=true so both
 // sender and project are named, and scrubs item IDs in the model payload while
 // returning real MessageIDs in spoken section order.
-func buildProactiveRecapGroups(items []ProactiveRecapItem) (speech.CatchupRecapRequest, []ProactiveRecapSection, []string) {
+func buildProactiveRecapGroups(items []ProactiveRecapItem) (speech.CatchupRecapRequest, []string, []ProactiveRecapSection, []string) {
 	type sectionKey struct {
 		senderKey  string
 		projectKey string
@@ -265,6 +265,7 @@ func buildProactiveRecapGroups(items []ProactiveRecapItem) (speech.CatchupRecapR
 	seenMsg := make(map[string]struct{}, len(items))
 	secIdx := make(map[sectionKey]int)
 	var groups []speech.CatchupRecapGroup
+	var groupSourceLines [][]string
 	var sections []ProactiveRecapSection
 	eligibleCount := 0
 
@@ -319,6 +320,7 @@ func buildProactiveRecapGroups(items []ProactiveRecapItem) (speech.CatchupRecapR
 				Project:         project,
 				ProjectRequired: true,
 			})
+			groupSourceLines = append(groupSourceLines, nil)
 			sections = append(sections, ProactiveRecapSection{
 				Sender:  sender,
 				Project: project,
@@ -332,15 +334,38 @@ func buildProactiveRecapGroups(items []ProactiveRecapItem) (speech.CatchupRecapR
 			MessageID: ordinalID,
 			Body:      spokenBody,
 		})
+		groupSourceLines[idx] = append(groupSourceLines[idx], sanitizeBodyPreservingLines(cleaned, spokenBody))
 		sections[idx].MessageIDs = append(sections[idx].MessageIDs, msgID)
 	}
 
 	includedIDs := make([]string, 0, eligibleCount)
-	for _, sec := range sections {
+	sourceLines := make([]string, 0, eligibleCount)
+	for i, sec := range sections {
 		includedIDs = append(includedIDs, sec.MessageIDs...)
+		sourceLines = append(sourceLines, groupSourceLines[i]...)
 	}
 
-	return speech.CatchupRecapRequest{Groups: groups}, sections, includedIDs
+	return speech.CatchupRecapRequest{Groups: groups}, sourceLines, sections, includedIDs
+}
+
+// sanitizeBodyPreservingLines preserves line breaks for numeric sign extraction
+// so a trailing '-' or '+' before a newline never attaches to a number on the
+// next line, while still applying speech.Body redaction per line.
+func sanitizeBodyPreservingLines(cleaned, spokenBody string) string {
+	if !strings.ContainsAny(cleaned, "\n\r") || strings.Contains(cleaned, "```") {
+		return spokenBody
+	}
+	rawLines := strings.Split(strings.ReplaceAll(cleaned, "\r\n", "\n"), "\n")
+	outLines := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		redacted, _ := speech.Body(line)
+		outLines = append(outLines, redacted)
+	}
+	return strings.Join(outLines, "\n")
 }
 
 func marshalProactiveRecapPayload(req speech.CatchupRecapRequest) (string, error) {
@@ -351,8 +376,9 @@ func marshalProactiveRecapPayload(req speech.CatchupRecapRequest) (string, error
 	return string(raw), nil
 }
 
-func validateProactiveRecap(raw string, verifyReq speech.CatchupRecapRequest) (string, bool) {
-	out := strings.TrimSpace(reWhitespace.ReplaceAllString(stripControl(raw), " "))
+func validateProactiveRecap(raw string, verifyReq speech.CatchupRecapRequest, sourceLines []string) (string, bool) {
+	rawStripped := stripControl(raw)
+	out := strings.TrimSpace(reWhitespace.ReplaceAllString(rawStripped, " "))
 	if out == "" {
 		return "", false
 	}
@@ -366,7 +392,7 @@ func validateProactiveRecap(raw string, verifyReq speech.CatchupRecapRequest) (s
 	if speech.VerifyCatchupRecapTranscript(verifyReq, out) != speech.VerifyOK {
 		return "", false
 	}
-	if !proactiveRecapSignsPreserved(verifyReq, out) {
+	if !proactiveRecapSignsPreserved(sourceLines, rawStripped) {
 		return "", false
 	}
 	return out, true
@@ -382,23 +408,21 @@ type signedNumber struct {
 // sign in any source item or in the model output must appear with the exact
 // same ordered sequence of signs (rejecting dropped, reversed, invented, moved,
 // or cross-item swapped signs, including Unicode minus '\u2212').
-func proactiveRecapSignsPreserved(req speech.CatchupRecapRequest, out string) bool {
+func proactiveRecapSignsPreserved(sourceLines []string, rawOut string) bool {
 	srcByNum := make(map[string][]string)
 	hasSigned := make(map[string]bool)
 
-	for _, g := range req.Groups {
-		for _, it := range g.Items {
-			for _, sn := range extractSignedNumbers(it.Body) {
-				srcByNum[sn.num] = append(srcByNum[sn.num], sn.sign)
-				if sn.sign != "" {
-					hasSigned[sn.num] = true
-				}
+	for _, body := range sourceLines {
+		for _, sn := range extractSignedNumbers(body) {
+			srcByNum[sn.num] = append(srcByNum[sn.num], sn.sign)
+			if sn.sign != "" {
+				hasSigned[sn.num] = true
 			}
 		}
 	}
 
 	outByNum := make(map[string][]string)
-	for _, sn := range extractSignedNumbers(out) {
+	for _, sn := range extractSignedNumbers(rawOut) {
 		outByNum[sn.num] = append(outByNum[sn.num], sn.sign)
 		if sn.sign != "" {
 			hasSigned[sn.num] = true
@@ -414,9 +438,12 @@ func proactiveRecapSignsPreserved(req speech.CatchupRecapRequest, out string) bo
 }
 
 // extractSignedNumbers extracts canonical numbers and their unary signs
-// ("-", "+", or "") from s, normalizing Unicode minus ('\u2212') and spoken
-// sign words ("minus", "negative", "plus") while ignoring hyphens inside
-// identifiers or ranges (e.g. "gpt-4", "10-12", "2026-12-29").
+// ("-", "+", or "") from s, normalizing Unicode minus ('\u2212'), currency
+// prefixes ($, €, £, ¥), horizontal whitespace (space, tab, NBSP U+00A0,
+// narrow NBSP U+202F) on either side of currency without crossing line breaks,
+// leading-decimal numbers (e.g. -.5 -> 0.5), and spoken sign words ("minus",
+// "negative", "plus"), while preserving ranges (5 - 10, 5-10), ISO dates
+// (2026-12-29), and hyphenated identifiers (pr-1234, gpt-4) as unsigned.
 func extractSignedNumbers(s string) []signedNumber {
 	rs := []rune(strings.ToLower(s))
 	n := len(rs)
@@ -425,12 +452,29 @@ func extractSignedNumbers(s string) []signedNumber {
 	isWordChar := func(r rune) bool {
 		return unicode.IsLetter(r) || unicode.IsDigit(r)
 	}
+	isHorizSpace := func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\u00A0' || r == '\u202F'
+	}
 	isCurrency := func(r rune) bool {
-		return r == '$' || r == '€' || r == '£'
+		return r == '$' || r == '€' || r == '£' || r == '¥'
+	}
+	isNumStart := func(idx int) bool {
+		if idx >= n {
+			return false
+		}
+		if unicode.IsDigit(rs[idx]) {
+			return true
+		}
+		return rs[idx] == '.' && idx+1 < n && unicode.IsDigit(rs[idx+1])
 	}
 	parseNum := func(start int) (string, int) {
 		var b strings.Builder
 		i := start
+		if i < n && rs[i] == '.' {
+			b.WriteRune('0')
+			b.WriteRune('.')
+			i++
+		}
 		for i < n {
 			r := rs[i]
 			if unicode.IsDigit(r) {
@@ -450,6 +494,28 @@ func extractSignedNumbers(s string) []signedNumber {
 			break
 		}
 		return b.String(), i
+	}
+	skipHorizAndCurrency := func(start int) int {
+		k := start
+		for k < n && isHorizSpace(rs[k]) {
+			k++
+		}
+		if k < n && isCurrency(rs[k]) {
+			k++
+			for k < n && isHorizSpace(rs[k]) {
+				k++
+			}
+		}
+		return k
+	}
+	// precededByDigitAcrossHorizSpace reports whether the last non-horizontal-
+	// whitespace rune before idx on the same line is a digit (e.g. "5 - 10").
+	precededByDigitAcrossHorizSpace := func(idx int) bool {
+		j := idx - 1
+		for j >= 0 && isHorizSpace(rs[j]) {
+			j--
+		}
+		return j >= 0 && unicode.IsDigit(rs[j])
 	}
 	matchSignWord := func(start int) (string, int) {
 		if start > 0 && isWordChar(rs[start-1]) {
@@ -478,16 +544,11 @@ func extractSignedNumbers(s string) []signedNumber {
 				continue
 			}
 			k := start + len(w)
-			if !unicode.IsSpace(rs[k]) {
+			if !isHorizSpace(rs[k]) {
 				continue
 			}
-			for k < n && unicode.IsSpace(rs[k]) {
-				k++
-			}
-			if k < n && isCurrency(rs[k]) {
-				k++
-			}
-			if k < n && unicode.IsDigit(rs[k]) {
+			k = skipHorizAndCurrency(k)
+			if isNumStart(k) {
 				return kw.sign, k
 			}
 		}
@@ -504,23 +565,25 @@ func extractSignedNumbers(s string) []signedNumber {
 
 		r := rs[i]
 		if r == '\u2212' || ((r == '-' || r == '+') && (i == 0 || !isWordChar(rs[i-1]))) {
-			k := i + 1
-			if k < n && isCurrency(rs[k]) {
-				k++
-			}
-			if k < n && unicode.IsDigit(rs[k]) {
-				sign := "+"
-				if r == '-' || r == '\u2212' {
-					sign = "-"
+			hasSpaceAfter := i+1 < n && isHorizSpace(rs[i+1])
+			// Preserve spaced numeric ranges like "5 - 10" as unsigned numbers
+			// rather than treating "- 10" as a negative value.
+			if !hasSpaceAfter || !precededByDigitAcrossHorizSpace(i) {
+				k := skipHorizAndCurrency(i + 1)
+				if isNumStart(k) {
+					sign := "+"
+					if r == '-' || r == '\u2212' {
+						sign = "-"
+					}
+					num, next := parseNum(k)
+					out = append(out, signedNumber{sign: sign, num: num})
+					i = next
+					continue
 				}
-				num, next := parseNum(k)
-				out = append(out, signedNumber{sign: sign, num: num})
-				i = next
-				continue
 			}
 		}
 
-		if unicode.IsDigit(r) && (i == 0 || !unicode.IsLetter(rs[i-1])) {
+		if isNumStart(i) && (i == 0 || !unicode.IsLetter(rs[i-1])) {
 			num, next := parseNum(i)
 			out = append(out, signedNumber{sign: "", num: num})
 			i = next
