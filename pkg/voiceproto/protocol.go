@@ -113,6 +113,7 @@ const (
 	TypeMemoryInvalidated MessageType = "memory.invalidated"
 	TypeProactiveCard     MessageType = "proactive.card"
 	TypeProactiveDigest   MessageType = "proactive.digest"
+	TypeAppReadinessAck   MessageType = "app.readiness.ack"
 )
 
 // ClientKind identifies the connecting client surface.
@@ -1468,6 +1469,7 @@ type AppReadinessMessage struct {
 	V          int         `json:"v"`
 	Type       MessageType `json:"type"`
 	Epoch      uint64      `json:"epoch"`
+	Seq        uint64      `json:"seq,omitempty"`
 	Visible    *bool       `json:"visible"`
 	AudioReady *bool       `json:"audio_ready"`
 	MicState   MicState    `json:"mic_state"`
@@ -1496,6 +1498,33 @@ func (m AppReadinessMessage) Validate() error {
 	case MicStateOff, MicStateOnDevice, MicStateSending:
 	default:
 		return fmt.Errorf("invalid mic_state %q", m.MicState)
+	}
+	return nil
+}
+
+// AppReadinessAckMessage acknowledges an explicit app.readiness barrier
+// carrying seq > 0 under CapabilityAppReadinessV1. Ready reports whether the
+// session's foreground readiness is active and fresh on the Hub.
+type AppReadinessAckMessage struct {
+	V     int         `json:"v"`
+	Type  MessageType `json:"type"`
+	Epoch uint64      `json:"epoch"`
+	Seq   uint64      `json:"seq"`
+	Ready bool        `json:"ready"`
+}
+
+func (m AppReadinessAckMessage) MessageType() MessageType { return TypeAppReadinessAck }
+func (m AppReadinessAckMessage) Version() int             { return m.V }
+
+func (m AppReadinessAckMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeAppReadinessAck); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.Seq == 0 {
+		return errors.New("seq must be >= 1")
 	}
 	return nil
 }

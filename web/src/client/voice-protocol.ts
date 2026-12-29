@@ -591,6 +591,7 @@ export interface AppReadinessMessage {
   v: 1;
   type: 'app.readiness';
   epoch: number;
+  seq?: number;
   visible: boolean;
   audio_ready: boolean;
   mic_state: VoiceMicState;
@@ -1221,6 +1222,14 @@ export interface ProactiveDigestMessage {
   prompt: string;
 }
 
+export interface AppReadinessAckMessage {
+  v: 1;
+  type: 'app.readiness.ack';
+  epoch: number;
+  seq: number;
+  ready: boolean;
+}
+
 export type ServerVoiceMessage =
   | AnswerSourceMessage
   | SessionReadyMessage
@@ -1232,6 +1241,7 @@ export type ServerVoiceMessage =
   | ReplyStateChangedMessage
   | ProactiveCardMessage
   | ProactiveDigestMessage
+  | AppReadinessAckMessage
   | PlaybackStartMessage
   | PlaybackEndMessage
   | PlaybackLeaseMessage
@@ -1629,10 +1639,14 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       if (msg.epoch < 1) {
         throw new Error('Invalid app.readiness epoch');
       }
+      if (msg.seq !== undefined && (!Number.isSafeInteger(msg.seq) || msg.seq < 1)) {
+        throw new Error('Invalid app.readiness seq');
+      }
       const out: AppReadinessMessage = {
         v: VOICE_PROTOCOL_VERSION,
         type: 'app.readiness',
         epoch: msg.epoch,
+        ...(msg.seq !== undefined ? { seq: msg.seq } : {}),
         visible: msg.visible === true,
         audio_ready: msg.audio_ready === true,
         mic_state: msg.mic_state,
@@ -1739,6 +1753,7 @@ const KNOWN_SERVER_TYPES = new Set<string>([
   'memory.invalidated',
   'proactive.card',
   'proactive.digest',
+  'app.readiness.ack',
 ]);
 
 const VALID_MEMORY_STATUS_STATES = new Set<string>([
@@ -2377,6 +2392,22 @@ export function decodeServerMessage(
           !m.invalidated_entry_ids.every((id) => typeof id === 'string'))
       ) {
         throw new Error('memory.invalidated invalid invalidated_entry_ids');
+      }
+      return m;
+    }
+    case 'app.readiness.ack': {
+      allowKeys(obj, ['v', 'type', 'epoch', 'seq', 'ready'], 'app.readiness.ack');
+      const m = obj as unknown as AppReadinessAckMessage;
+      if (
+        typeof m.epoch !== 'number' ||
+        !Number.isSafeInteger(m.epoch) ||
+        m.epoch < 1 ||
+        typeof m.seq !== 'number' ||
+        !Number.isSafeInteger(m.seq) ||
+        m.seq < 1 ||
+        typeof m.ready !== 'boolean'
+      ) {
+        throw new Error('app.readiness.ack missing or invalid required fields');
       }
       return m;
     }

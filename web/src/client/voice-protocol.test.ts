@@ -1611,6 +1611,59 @@ describe('voice-protocol app.readiness', () => {
     ).toThrow();
   });
 
+  it('encodes optional seq on app.readiness and decodes app.readiness.ack strictly', () => {
+    const wire = encodeClientMessage({
+      v: 1,
+      type: 'app.readiness',
+      epoch: 4,
+      seq: 2,
+      visible: true,
+      audio_ready: true,
+      mic_state: 'mic_off',
+    });
+    expect(JSON.parse(wire)).toEqual({
+      v: 1,
+      type: 'app.readiness',
+      epoch: 4,
+      seq: 2,
+      visible: true,
+      audio_ready: true,
+      mic_state: 'mic_off',
+    });
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'app.readiness',
+        epoch: 4,
+        seq: 0,
+        visible: true,
+        audio_ready: true,
+        mic_state: 'mic_off',
+      })
+    ).toThrow();
+
+    const ack = decodeServerMessage(
+      JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 4, seq: 2, ready: true })
+    );
+    expect(ack).toEqual({ v: 1, type: 'app.readiness.ack', epoch: 4, seq: 2, ready: true });
+
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 0, seq: 2, ready: true })
+      )
+    ).toThrow();
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 4, seq: 0, ready: true })
+      )
+    ).toThrow();
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 4, seq: 2, ready: true, extra: 1 })
+      )
+    ).toThrow();
+  });
+
   it('keeps app_readiness_v1 in hello only as a known capability', () => {
     const hello = JSON.parse(
       encodeClientMessage({

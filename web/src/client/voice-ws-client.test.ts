@@ -1611,4 +1611,69 @@ describe('VoiceWSClient', () => {
     expect(client.proactiveCatchupRecapGranted).toBe(false);
     client.close('client_exit');
   });
+
+  it('sendAppReadinessWithAck correlates (epoch, seq) acks and fails closed on 4401 close', async () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new VoiceWSClient(
+      {},
+      {
+        wsFactory: (u, p) => {
+          const s = new FakeWebSocket(u, p);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+        getCapabilities: () => ['proactive', 'app_readiness_v1'],
+      }
+    );
+
+    const pReady = client.connect();
+    sockets[0].protocol = 'scion.voice.v1.ext';
+    sockets[0].triggerOpen();
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_ack_1',
+        epoch: 2,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['proactive', 'app_readiness_v1'],
+      })
+    );
+    await pReady;
+
+    const p1 = client.sendAppReadinessWithAck(true, true, 'mic_off');
+    const sent1 = JSON.parse(sockets[0].sent[sockets[0].sent.length - 1] as string) as {
+      type: string;
+      epoch: number;
+      seq: number;
+    };
+    expect(sent1.type).toBe('app.readiness');
+    expect(sent1.epoch).toBe(2);
+    expect(sent1.seq).toBe(1);
+
+    // Mismatched seq does not settle p1; matching (epoch, seq) settles true.
+    sockets[0].triggerMessage(
+      JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 2, seq: 99, ready: false })
+    );
+    sockets[0].triggerMessage(
+      JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 2, seq: 1, ready: true })
+    );
+    expect(await p1).toBe(true);
+
+    // ready: false settles false.
+    const p2 = client.sendAppReadinessWithAck(true, true, 'mic_off');
+    sockets[0].triggerMessage(
+      JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 2, seq: 2, ready: false })
+    );
+    expect(await p2).toBe(false);
+
+    // 4401 close settles any in-flight ack promise false immediately.
+    const p3 = client.sendAppReadinessWithAck(true, true, 'mic_off');
+    sockets[0].triggerClose(4401, 'unauthorized');
+    expect(await p3).toBe(false);
+  });
 });

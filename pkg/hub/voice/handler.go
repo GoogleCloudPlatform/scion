@@ -2229,7 +2229,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
-				_ = rec.Session.HandleAppReadiness(m)
+				readinessErr := rec.Session.HandleAppReadiness(m)
 				if leaseCtrl != nil && leaseCtrl.Enabled() && m.Visible != nil && !*m.Visible {
 					if gen, released := leaseCtrl.Release(connCtx); released {
 						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
@@ -2239,6 +2239,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						}
 						emitLeaseStatus(rec, false, gen, "released")
 					}
+				}
+				if m.Seq > 0 && readinessErr == nil {
+					fg := rec.Session.ProactiveForegroundSnapshot()
+					_ = writeText(voiceproto.AppReadinessAckMessage{
+						V:     voiceproto.ProtocolVersion,
+						Type:  voiceproto.TypeAppReadinessAck,
+						Epoch: rec.Session.Epoch(),
+						Seq:   m.Seq,
+						Ready: fg.Visible && fg.AudioReady && !fg.LastReadiness.IsZero(),
+					})
 				}
 
 			case voiceproto.SessionCancelMessage:

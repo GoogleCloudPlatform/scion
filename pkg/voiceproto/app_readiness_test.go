@@ -122,3 +122,35 @@ func TestHandleAppReadiness_IneligibleSignalsDoNotRenew(t *testing.T) {
 		}
 	}
 }
+
+func TestAppReadinessMessage_OptionalSeqAndAck(t *testing.T) {
+	withSeq := `{"v":1,"type":"app.readiness","epoch":3,"seq":7,"visible":true,"audio_ready":true,"mic_state":"mic_off"}`
+	msg, err := UnmarshalMessage([]byte(withSeq))
+	if err != nil {
+		t.Fatalf("decode app.readiness with seq: %v", err)
+	}
+	r := msg.(AppReadinessMessage)
+	if r.Seq != 7 || !r.Positive() {
+		t.Fatalf("unexpected decoded readiness: %+v", r)
+	}
+
+	ackRaw := `{"v":1,"type":"app.readiness.ack","epoch":3,"seq":7,"ready":true}`
+	ackMsg, err := UnmarshalMessage([]byte(ackRaw))
+	if err != nil {
+		t.Fatalf("decode app.readiness.ack: %v", err)
+	}
+	ack := ackMsg.(AppReadinessAckMessage)
+	if ack.Epoch != 3 || ack.Seq != 7 || !ack.Ready {
+		t.Fatalf("unexpected decoded ack: %+v", ack)
+	}
+
+	for name, raw := range map[string]string{
+		"zero epoch":    `{"v":1,"type":"app.readiness.ack","epoch":0,"seq":1,"ready":true}`,
+		"zero seq":      `{"v":1,"type":"app.readiness.ack","epoch":1,"seq":0,"ready":true}`,
+		"unknown field": `{"v":1,"type":"app.readiness.ack","epoch":1,"seq":1,"ready":true,"extra":1}`,
+	} {
+		if _, err := UnmarshalMessage([]byte(raw)); err == nil {
+			t.Errorf("%s: expected decode error", name)
+		}
+	}
+}
