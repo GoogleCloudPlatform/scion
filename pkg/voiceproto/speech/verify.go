@@ -68,7 +68,7 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 	if len(want) == 0 {
 		return VerifyMismatch
 	}
-	exactWant, exactGot := exactTokens(approved), exactTokens(transcript)
+	exactWant, exactGot := wantText.exactTokens(approved), gotText.exactTokens(transcript)
 	if !numbersEqual(want, got) ||
 		!numericSignsMatch(want, got, wantText.signKeys, gotText.signKeys) ||
 		!slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) ||
@@ -115,12 +115,13 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 		return VerifyPartial
 	}
 	if !ownerRepoBindingsMatch(wantText.spans, gotText.spans, want, got) ||
-		!editsAllowedWithNeg(
+		!editsAllowedWithKeys(
 			want, got,
 			wantText.spanKeys, gotText.spanKeys,
 			wantText.homographKeys, gotText.homographKeys,
 			wantText.signKeys, gotText.signKeys,
 			wantText.negKeys, gotText.negKeys,
+			wantText.meridiemKeys, gotText.meridiemKeys,
 		) {
 		return VerifyMismatch
 	}
@@ -149,7 +150,16 @@ type tokenizedText struct {
 	homographKeys []string
 	signKeys      []string
 	negKeys       []string
+	meridiemKeys  []string
 	spans         []ownerRepoSpan
+	exactText     string
+}
+
+func (t tokenizedText) exactTokens(orig string) []string {
+	if t.exactText != "" {
+		return exactTokens(t.exactText)
+	}
+	return exactTokens(orig)
 }
 
 // tokenizeWithKeys runs one unified raw-token, key-extraction, and number-
@@ -206,6 +216,8 @@ func tokenizeWithKeys(s string) tokenizedText {
 	var homKeys []string
 	var signKeys []string
 	var negKeys []string
+	var meridiemKeys []string
+	var meridiemEdits []meridiemRuneEdit
 	var spans []ownerRepoSpan
 
 	var pendingRaw []string
@@ -219,12 +231,14 @@ func tokenizeWithKeys(s string) tokenizedText {
 			return
 		}
 		pendingSpan := make([]string, len(pendingRaw))
-		fToks, fSpan, fHom, fSign, fNeg := foldTokensWithKeysInternal(pendingRaw, pendingSpan, pendingHom, pendingSign, pendingNeg, rs, pendingStart, pendingEnd, true)
+		fToks, fSpan, fHom, fSign, fNeg, fMerid, fEdits := foldTokensWithKeysInternal(pendingRaw, pendingSpan, pendingHom, pendingSign, pendingNeg, rs, pendingStart, pendingEnd, true)
 		toks = append(toks, fToks...)
 		spanKeys = append(spanKeys, fSpan...)
 		homKeys = append(homKeys, fHom...)
 		signKeys = append(signKeys, fSign...)
 		negKeys = append(negKeys, fNeg...)
+		meridiemKeys = append(meridiemKeys, fMerid...)
+		meridiemEdits = append(meridiemEdits, fEdits...)
 		pendingRaw = pendingRaw[:0]
 		pendingHom = pendingHom[:0]
 		pendingSign = pendingSign[:0]
@@ -251,6 +265,7 @@ func tokenizeWithKeys(s string) tokenizedText {
 			homKeys = append(homKeys, fHom...)
 			signKeys = append(signKeys, fSign...)
 			negKeys = append(negKeys, fNeg...)
+			meridiemKeys = append(meridiemKeys, make([]string, len(fToks))...)
 			if len(fToks) > 0 {
 				spans = append(spans, ownerRepoSpan{key: f.spanKey, tokens: fToks})
 			}
@@ -282,13 +297,20 @@ func tokenizeWithKeys(s string) tokenizedText {
 	}
 	flushPending()
 
+	exactText := ""
+	if len(meridiemEdits) > 0 {
+		exactText = applyMeridiemRuneEdits(rs, meridiemEdits)
+	}
+
 	return tokenizedText{
 		tokens:        toks,
 		spanKeys:      spanKeys,
 		homographKeys: homKeys,
 		signKeys:      signKeys,
 		negKeys:       negKeys,
+		meridiemKeys:  meridiemKeys,
 		spans:         spans,
+		exactText:     exactText,
 	}
 }
 
@@ -933,37 +955,225 @@ func foldNumbers(in []string) []string {
 	return toks
 }
 
+const (
+	// Hour-only standalone 12-hour clock time ("3pm", "3 PM", "three p m"):
+	meridiemKeyHourOnly       = "h"
+	meridiemKeyHourOnlyPeriod = "m"
+	// Hour+minutes standalone 12-hour clock time ("3:10pm", "3:10 PM", "three ten p m"):
+	meridiemKeyHourMinHour   = "hm_h"
+	meridiemKeyHourMinMin    = "hm_m"
+	meridiemKeyHourMinPeriod = "hm_p"
+)
+
+type standaloneTimeKind uint8
+
+const (
+	timeNone standaloneTimeKind = iota
+	timeHourNumeric
+	timeHourSpoken
+	timeHourMinNumeric
+	timeHourMinSpoken
+)
+
+type meridiemRuneEdit struct {
+	start       int
+	end         int
+	replacement string
+}
+
+func applyMeridiemRuneEdits(rs []rune, edits []meridiemRuneEdit) string {
+	var b strings.Builder
+	pos := 0
+	for _, e := range edits {
+		if e.start < pos || e.end < e.start || e.end > len(rs) {
+			continue
+		}
+		b.WriteString(string(rs[pos:e.start]))
+		b.WriteString(e.replacement)
+		pos = e.end
+	}
+	b.WriteString(string(rs[pos:]))
+	return b.String()
+}
+
+// hasStandaloneTimeLeftBoundary reports whether a clock time starting at
+// rs[start] has a standalone left boundary before punctuation loss: start of
+// text, whitespace, or an unsigned opening delimiter prefix (rejecting unary
+// signs like -3pm/+3pm/−3pm, signed wrappers like -(3pm), and identifier
+// prefixes like req-3pm, #3pm, @3pm, org/3pm, v1.3pm, 8080:3pm).
+func hasStandaloneTimeLeftBoundary(rs []rune, start int) bool {
+	if start <= 0 {
+		return true
+	}
+	prev := rs[start-1]
+	if unicode.IsSpace(prev) {
+		return true
+	}
+	if isOpeningDelimiter(prev) {
+		return hasOnlyOpeningDelimitersBefore(rs, start) && !hasAmbiguousWrapperBefore(rs, start)
+	}
+	return false
+}
+
+// hasStandaloneTimeRightBoundary reports whether the trailing suffix of the
+// whitespace-delimited field after a meridiem (rs[end:] up to the next
+// whitespace or end of text) consists exclusively of ordinary sentence or
+// closing punctuation (rejecting 3pm_v2, 3pm:8080, 3pm.com, 3pm-4pm, 3pm/4pm,
+// 3pm%, 3pm$).
+func hasStandaloneTimeRightBoundary(rs []rune, end int) bool {
+	return hasStandalonePercentRightBoundary(rs, end)
+}
+
+func parseASCIIBoundedInt(rs []rune, start, end, minLen, maxLen, minVal, maxVal int) (int, bool) {
+	n := end - start
+	if start < 0 || end > len(rs) || n < minLen || n > maxLen {
+		return 0, false
+	}
+	val := 0
+	for i := start; i < end; i++ {
+		r := rs[i]
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+		val = val*10 + int(r-'0')
+	}
+	return val, val >= minVal && val <= maxVal
+}
+
+func isValidClockHourSpan(rs []rune, start, end int) bool {
+	_, ok := parseASCIIBoundedInt(rs, start, end, 1, 2, 1, 12)
+	return ok
+}
+
+func isValidClockMinuteSpan(rs []rune, start, end int) bool {
+	_, ok := parseASCIIBoundedInt(rs, start, end, 2, 2, 0, 59)
+	return ok
+}
+
+// parseStandaloneMeridiemSuffix checks whether rs[start:end] (with an optional
+// required trailing '.' at rs[end] for "a.m." / "p.m.") is a clean, uncorrupted
+// meridiem spelling ("am", "pm", "a.m.", "p.m.") followed by a standalone right
+// boundary.
+func parseStandaloneMeridiemSuffix(rs []rune, start, end int) (period string, meridiemEnd int, ok bool) {
+	if start < 0 || end <= start || end > len(rs) {
+		return "", 0, false
+	}
+	switch end - start {
+	case 2:
+		if rs[start] == 'a' && rs[start+1] == 'm' {
+			period = "am"
+			meridiemEnd = end
+		} else if rs[start] == 'p' && rs[start+1] == 'm' {
+			period = "pm"
+			meridiemEnd = end
+		} else {
+			return "", 0, false
+		}
+	case 3:
+		if rs[start+1] != '.' || rs[start+2] != 'm' || end >= len(rs) || rs[end] != '.' {
+			return "", 0, false
+		}
+		switch rs[start] {
+		case 'a':
+			period = "am"
+		case 'p':
+			period = "pm"
+		default:
+			return "", 0, false
+		}
+		meridiemEnd = end + 1
+	default:
+		return "", 0, false
+	}
+	if !hasStandaloneTimeRightBoundary(rs, meridiemEnd) {
+		return "", 0, false
+	}
+	return period, meridiemEnd, true
+}
+
+// parseJoinedMeridiemToken splits a raw joined token such as "3pm", "09am",
+// "15pm", "3p.m.", or "15a.m." into its leading 1-2 ASCII digits and canonical
+// period ("am" or "pm") when the meridiem suffix and right boundary are valid.
+func parseJoinedMeridiemToken(rs []rune, start, end int) (digits, period string, digitEnd, meridiemEnd int, ok bool) {
+	if start < 0 || end <= start || end > len(rs) {
+		return "", "", 0, 0, false
+	}
+	dEnd := start
+	for dEnd < end && rs[dEnd] >= '0' && rs[dEnd] <= '9' {
+		dEnd++
+	}
+	dLen := dEnd - start
+	if dLen < 1 || dLen > 2 || dEnd >= end {
+		return "", "", 0, 0, false
+	}
+	period, meridiemEnd, ok = parseStandaloneMeridiemSuffix(rs, dEnd, end)
+	if !ok {
+		return "", "", 0, 0, false
+	}
+	return string(rs[start:dEnd]), period, dEnd, meridiemEnd, true
+}
+
+// parseSpacedMeridiemPair checks whether two consecutive raw tokens form a
+// standalone spaced-letter meridiem ("a m", "p m", "a. m.", "p. m.") separated
+// by horizontal whitespace only (no line breaks or other punctuation) and
+// followed by a standalone right boundary.
+func parseSpacedMeridiemPair(rs []rune, startA, endA, startB, endB int, tokA, tokB string) (period string, meridiemEnd int, ok bool) {
+	if (tokA != "a" && tokA != "p") || tokB != "m" {
+		return "", 0, false
+	}
+	if !hasContiguousRawSpelling(rs, startA, endA, tokA) || !hasContiguousRawSpelling(rs, startB, endB, "m") {
+		return "", 0, false
+	}
+	if isHorizontalSpaceRange(rs, endA, startB) {
+		meridiemEnd = endB
+	} else if endA < startB && rs[endA] == '.' &&
+		isHorizontalSpaceRange(rs, endA+1, startB) &&
+		endB < len(rs) && rs[endB] == '.' {
+		meridiemEnd = endB + 1
+	} else {
+		return "", 0, false
+	}
+	if !hasStandaloneTimeRightBoundary(rs, meridiemEnd) {
+		return "", 0, false
+	}
+	return tokA + "m", meridiemEnd, true
+}
+
 // foldTokensWithKeys folds spoken number words into digit tokens and folds
 // parallel per-token key slices in lockstep so every returned slice matches
 // len(tokens) by construction. Any nil key slice is skipped; any non-nil key
 // slice whose length differs from len(raw) fails closed by returning nil.
 func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outSpanKeys, outHomKeys, outSignKeys []string) {
-	tokens, outSpanKeys, outHomKeys, outSignKeys, _ = foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, nil, nil, nil, nil, false)
+	tokens, outSpanKeys, outHomKeys, outSignKeys, _, _, _ = foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, nil, nil, nil, nil, false)
 	return tokens, outSpanKeys, outHomKeys, outSignKeys
 }
 
 func foldTokensWithNegKeys(raw, spanKeys, homKeys, signKeys, negKeys []string) (tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys []string) {
-	return foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys, nil, nil, nil, false)
+	tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys, _, _ = foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys, nil, nil, nil, false)
+	return tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys
 }
 
 // foldTokensWithKeysInternal implements foldTokensWithKeys/foldTokensWithNegKeys
 // and, when foldPercent is true (used only for non-span runs inside
 // tokenizeWithKeys), binds standalone percentage eligibility on BOTH symbol
-// ("%") and spoken ("percent") sides against the raw rune slice before
-// punctuation loss while preserving 1:1 key-slice alignment across span,
-// homograph, sign, and negative-form keys. Non-standalone symbol "%" is emitted
-// as "%raw" so it never collides with standalone "%" or spoken "percent".
-func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []string, rs []rune, tokStart, tokEnd []int, foldPercent bool) (tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys []string) {
+// ("%") and spoken ("percent") sides and standalone 12-hour meridiem spacing/
+// joining ("3pm" <-> "3 PM" <-> "three p m", "9am" <-> "9 AM" <-> "nine a m",
+// "3:15pm" <-> "3:15 PM" <-> "three fifteen p m") against the raw rune slice
+// before punctuation loss while preserving 1:1 key-slice alignment across span,
+// homograph, sign, negative-form, and meridiem keys. Non-standalone symbol "%"
+// is emitted as "%raw" so it never collides with standalone "%" or spoken
+// "percent".
+func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []string, rs []rune, tokStart, tokEnd []int, foldPercent bool) (tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys, outMeridKeys []string, meridEdits []meridiemRuneEdit) {
 	if (spanKeys != nil && len(spanKeys) != len(raw)) ||
 		(homKeys != nil && len(homKeys) != len(raw)) ||
 		(signKeys != nil && len(signKeys) != len(raw)) ||
 		(negKeys != nil && len(negKeys) != len(raw)) ||
 		(tokStart != nil && len(tokStart) != len(raw)) ||
 		(tokEnd != nil && len(tokEnd) != len(raw)) {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil
 	}
 	if foldPercent && (rs == nil || tokStart == nil || tokEnd == nil) {
-		return nil, nil, nil, nil, nil
+		return nil, nil, nil, nil, nil, nil, nil
 	}
 	tokens = make([]string, 0, len(raw))
 	if spanKeys != nil {
@@ -978,13 +1188,16 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 	if negKeys != nil {
 		outNegKeys = make([]string, 0, len(raw))
 	}
+	if foldPercent {
+		outMeridKeys = make([]string, 0, len(raw))
+	}
 	keyAt := func(ks []string, i int) string {
 		if ks == nil {
 			return ""
 		}
 		return ks[i]
 	}
-	appendKeys := func(kSpan, kHom, kSign, kNeg string) {
+	appendKeys := func(kSpan, kHom, kSign, kNeg, kMerid string) {
 		if spanKeys != nil {
 			outSpanKeys = append(outSpanKeys, kSpan)
 		}
@@ -997,6 +1210,9 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 		if negKeys != nil {
 			outNegKeys = append(outNegKeys, kNeg)
 		}
+		if foldPercent {
+			outMeridKeys = append(outMeridKeys, kMerid)
+		}
 	}
 	canFoldAcross := func(i int) bool {
 		return spanKeys == nil || spanKeys[i] == spanKeys[i+1]
@@ -1004,6 +1220,37 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 	lastStandaloneNum := false
 	lastNumEnd := -1
 	lastSpanKey := ""
+	prevTimeKind := timeNone
+	prevTimeHourIdx := -1
+	prevTimeMinIdx := -1
+	prevTimeEnd := -1
+	prevTimeSpanKey := ""
+	resetTime := func() {
+		prevTimeKind = timeNone
+		prevTimeHourIdx = -1
+		prevTimeMinIdx = -1
+		prevTimeEnd = -1
+		prevTimeSpanKey = ""
+	}
+	confirmPrevTime := func() string {
+		switch prevTimeKind {
+		case timeHourNumeric, timeHourSpoken:
+			if prevTimeHourIdx >= 0 && prevTimeHourIdx < len(outMeridKeys) {
+				outMeridKeys[prevTimeHourIdx] = meridiemKeyHourOnly
+			}
+			return meridiemKeyHourOnlyPeriod
+		case timeHourMinNumeric, timeHourMinSpoken:
+			if prevTimeHourIdx >= 0 && prevTimeHourIdx < len(outMeridKeys) {
+				outMeridKeys[prevTimeHourIdx] = meridiemKeyHourMinHour
+			}
+			if prevTimeMinIdx >= 0 && prevTimeMinIdx < len(outMeridKeys) {
+				outMeridKeys[prevTimeMinIdx] = meridiemKeyHourMinMin
+			}
+			return meridiemKeyHourMinPeriod
+		default:
+			return ""
+		}
+	}
 	for i := 0; i < len(raw); i++ {
 		w := raw[i]
 		kSpan := keyAt(spanKeys, i)
@@ -1042,21 +1289,34 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 				}
 			}
 			tokens = append(tokens, strconv.Itoa(n))
-			appendKeys(kSpan, kHom, kSign, kNeg)
+			appendKeys(kSpan, kHom, kSign, kNeg, "")
 			lastStandaloneNum = foldPercent && rawOK && hasStandaloneLeftBoundary(rs, numStart)
 			lastNumEnd = numEnd
 			lastSpanKey = kSpan
+			if foldPercent && prevTimeKind == timeHourSpoken &&
+				(spanKeys == nil || kSpan == prevTimeSpanKey) &&
+				rawOK && n >= 20 && n <= 59 &&
+				isHorizontalSpaceRange(rs, prevTimeEnd, numStart) {
+				prevTimeKind = timeHourMinSpoken
+				prevTimeMinIdx = len(tokens) - 1
+				prevTimeEnd = numEnd
+				prevTimeSpanKey = kSpan
+			} else {
+				resetTime()
+			}
 			continue
 		}
 		if n, ok := onesWords[w]; ok {
 			numStart, numEnd := -1, -1
 			rawOK := true
+			hadHundred := false
 			if tokStart != nil {
 				numStart, numEnd = tokStart[i], tokEnd[i]
 				rawOK = hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], w)
 			}
 			if i+1 < len(raw) && canFoldAcross(i) && raw[i+1] == "hundred" {
 				n *= 100
+				hadHundred = true
 				if kSpan == "" {
 					kSpan = keyAt(spanKeys, i+1)
 				}
@@ -1078,10 +1338,31 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 				i++
 			}
 			tokens = append(tokens, strconv.Itoa(n))
-			appendKeys(kSpan, kHom, kSign, kNeg)
+			appendKeys(kSpan, kHom, kSign, kNeg, "")
 			lastStandaloneNum = foldPercent && rawOK && hasStandaloneLeftBoundary(rs, numStart)
 			lastNumEnd = numEnd
 			lastSpanKey = kSpan
+			if foldPercent && !hadHundred && rawOK {
+				if prevTimeKind == timeHourSpoken &&
+					(spanKeys == nil || kSpan == prevTimeSpanKey) &&
+					n >= 10 && n <= 19 &&
+					isHorizontalSpaceRange(rs, prevTimeEnd, numStart) {
+					prevTimeKind = timeHourMinSpoken
+					prevTimeMinIdx = len(tokens) - 1
+					prevTimeEnd = numEnd
+					prevTimeSpanKey = kSpan
+				} else if n >= 1 && n <= 12 && hasStandaloneTimeLeftBoundary(rs, numStart) {
+					prevTimeKind = timeHourSpoken
+					prevTimeHourIdx = len(tokens) - 1
+					prevTimeMinIdx = -1
+					prevTimeEnd = numEnd
+					prevTimeSpanKey = kSpan
+				} else {
+					resetTime()
+				}
+			} else {
+				resetTime()
+			}
 			continue
 		}
 		if foldPercent && w == "%" {
@@ -1093,10 +1374,11 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 			} else {
 				tokens = append(tokens, "%raw")
 			}
-			appendKeys(kSpan, kHom, kSign, kNeg)
+			appendKeys(kSpan, kHom, kSign, kNeg, "")
 			lastStandaloneNum = false
 			lastNumEnd = -1
 			lastSpanKey = kSpan
+			resetTime()
 			continue
 		}
 		if foldPercent && w == "percent" {
@@ -1109,14 +1391,84 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 			} else {
 				tokens = append(tokens, "percent")
 			}
-			appendKeys(kSpan, kHom, kSign, kNeg)
+			appendKeys(kSpan, kHom, kSign, kNeg, "")
 			lastStandaloneNum = false
 			lastNumEnd = -1
 			lastSpanKey = kSpan
+			resetTime()
 			continue
 		}
+		if foldPercent {
+			if digits, period, dEnd, mEnd, ok := parseJoinedMeridiemToken(rs, tokStart[i], tokEnd[i]); ok {
+				joinedHourOK := isValidClockHourSpan(rs, tokStart[i], dEnd) && hasStandaloneTimeLeftBoundary(rs, tokStart[i])
+				joinedMinOK := prevTimeKind == timeHourNumeric &&
+					(spanKeys == nil || kSpan == prevTimeSpanKey) &&
+					tokStart[i] == prevTimeEnd+1 && rs[prevTimeEnd] == ':' &&
+					isValidClockMinuteSpan(rs, tokStart[i], dEnd)
+				if joinedHourOK || joinedMinOK {
+					digitKey := meridiemKeyHourOnly
+					periodKey := meridiemKeyHourOnlyPeriod
+					if joinedMinOK {
+						if prevTimeHourIdx >= 0 && prevTimeHourIdx < len(outMeridKeys) {
+							outMeridKeys[prevTimeHourIdx] = meridiemKeyHourMinHour
+						}
+						digitKey = meridiemKeyHourMinMin
+						periodKey = meridiemKeyHourMinPeriod
+					}
+					tokens = append(tokens, digits)
+					appendKeys(kSpan, "", "", kNeg, digitKey)
+					tokens = append(tokens, period)
+					appendKeys(kSpan, "", "", kNeg, periodKey)
+					meridEdits = append(meridEdits, meridiemRuneEdit{
+						start:       tokStart[i],
+						end:         mEnd,
+						replacement: digits + " " + period,
+					})
+					lastStandaloneNum = false
+					lastNumEnd = -1
+					lastSpanKey = kSpan
+					resetTime()
+					continue
+				}
+			}
+			if (w == "am" || w == "pm") && prevTimeKind != timeNone &&
+				(spanKeys == nil || kSpan == prevTimeSpanKey) &&
+				isHorizontalSpaceRange(rs, prevTimeEnd, tokStart[i]) {
+				if period, _, ok := parseStandaloneMeridiemSuffix(rs, tokStart[i], tokEnd[i]); ok && period == w {
+					periodKey := confirmPrevTime()
+					tokens = append(tokens, w)
+					appendKeys(kSpan, kHom, kSign, kNeg, periodKey)
+					lastStandaloneNum = false
+					lastNumEnd = -1
+					lastSpanKey = kSpan
+					resetTime()
+					continue
+				}
+			}
+			if (w == "a" || w == "p") && i+1 < len(raw) && raw[i+1] == "m" && canFoldAcross(i) &&
+				prevTimeKind != timeNone &&
+				(spanKeys == nil || kSpan == prevTimeSpanKey) &&
+				isHorizontalSpaceRange(rs, prevTimeEnd, tokStart[i]) {
+				if period, mEnd, ok := parseSpacedMeridiemPair(rs, tokStart[i], tokEnd[i], tokStart[i+1], tokEnd[i+1], w, raw[i+1]); ok {
+					periodKey := confirmPrevTime()
+					tokens = append(tokens, period)
+					appendKeys(kSpan, "", "", kNeg, periodKey)
+					meridEdits = append(meridEdits, meridiemRuneEdit{
+						start:       tokStart[i],
+						end:         mEnd,
+						replacement: period,
+					})
+					i++
+					lastStandaloneNum = false
+					lastNumEnd = -1
+					lastSpanKey = kSpan
+					resetTime()
+					continue
+				}
+			}
+		}
 		tokens = append(tokens, w)
-		appendKeys(kSpan, kHom, kSign, kNeg)
+		appendKeys(kSpan, kHom, kSign, kNeg, "")
 		if foldPercent && isPureNumberToken(w) && hasValidRawNumericSpan(rs, tokStart[i], tokEnd[i]) && hasStandaloneLeftBoundary(rs, tokStart[i]) {
 			lastStandaloneNum = true
 			lastNumEnd = tokEnd[i]
@@ -1124,9 +1476,30 @@ func foldTokensWithKeysInternal(raw, spanKeys, homKeys, signKeys, negKeys []stri
 			lastStandaloneNum = false
 			lastNumEnd = -1
 		}
+		if foldPercent && isPureNumberToken(w) {
+			if prevTimeKind == timeHourNumeric &&
+				(spanKeys == nil || kSpan == prevTimeSpanKey) &&
+				tokStart[i] == prevTimeEnd+1 && rs[prevTimeEnd] == ':' &&
+				isValidClockMinuteSpan(rs, tokStart[i], tokEnd[i]) {
+				prevTimeKind = timeHourMinNumeric
+				prevTimeMinIdx = len(tokens) - 1
+				prevTimeEnd = tokEnd[i]
+				prevTimeSpanKey = kSpan
+			} else if isValidClockHourSpan(rs, tokStart[i], tokEnd[i]) && hasStandaloneTimeLeftBoundary(rs, tokStart[i]) {
+				prevTimeKind = timeHourNumeric
+				prevTimeHourIdx = len(tokens) - 1
+				prevTimeMinIdx = -1
+				prevTimeEnd = tokEnd[i]
+				prevTimeSpanKey = kSpan
+			} else {
+				resetTime()
+			}
+		} else {
+			resetTime()
+		}
 		lastSpanKey = kSpan
 	}
-	return tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys
+	return tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys, outMeridKeys, meridEdits
 }
 
 func isNumberToken(t string) bool {
@@ -1688,10 +2061,22 @@ func editsAllowed(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHo
 }
 
 func editsAllowedWithNeg(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys, wantSignKeys, gotSignKeys, wantNegKeys, gotNegKeys []string) bool {
+	return editsAllowedWithKeys(
+		want, got,
+		wantSpanKeys, gotSpanKeys,
+		wantHomographKeys, gotHomographKeys,
+		wantSignKeys, gotSignKeys,
+		wantNegKeys, gotNegKeys,
+		make([]string, len(want)), make([]string, len(got)),
+	)
+}
+
+func editsAllowedWithKeys(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys, wantSignKeys, gotSignKeys, wantNegKeys, gotNegKeys, wantMeridiemKeys, gotMeridiemKeys []string) bool {
 	if len(wantSpanKeys) != len(want) || len(gotSpanKeys) != len(got) ||
 		len(wantHomographKeys) != len(want) || len(gotHomographKeys) != len(got) ||
 		len(wantSignKeys) != len(want) || len(gotSignKeys) != len(got) ||
-		len(wantNegKeys) != len(want) || len(gotNegKeys) != len(got) {
+		len(wantNegKeys) != len(want) || len(gotNegKeys) != len(got) ||
+		len(wantMeridiemKeys) != len(want) || len(gotMeridiemKeys) != len(got) {
 		return false
 	}
 	n, m := len(want), len(got)
@@ -1709,6 +2094,7 @@ func editsAllowedWithNeg(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys
 				wantHomographKeys[i-1] == gotHomographKeys[j-1] &&
 				wantSignKeys[i-1] == gotSignKeys[j-1] &&
 				negKeysCompatible(wantNegKeys[i-1], gotNegKeys[j-1]) &&
+				wantMeridiemKeys[i-1] == gotMeridiemKeys[j-1] &&
 				(want[i-1] == got[j-1] || isApprovedSubstitution(want, i-1, got, j-1)) {
 				ok = true
 			} else if prev[j] && isApprovedSingleTokenEdit(want, i-1) {
