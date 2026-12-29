@@ -138,6 +138,113 @@ func TestBuildStartContext_AppSnapshotHydratedFromLocalStorage(t *testing.T) {
 	}
 }
 
+// TestBuildStartContext_AppSnapshotHydratedFromLocalStorage_ResolvesColocatedHubID
+// verifies that hydrateAppSnapshot resolves the co-located Hub ID lazily when
+// hubConn.VerifiedHubID starts empty, locating hub-namespaced snapshots stored
+// under hubs/<hubID>/apps/snapshots/<digest>.json.
+func TestBuildStartContext_AppSnapshotHydratedFromLocalStorage_ResolvesColocatedHubID(t *testing.T) {
+	clearSCIONEnv(t)
+
+	const hubID = "hub-123"
+
+	src := t.TempDir()
+	write := func(rel, content string, mode os.FileMode) {
+		t.Helper()
+		full := filepath.Join(src, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("scion-project.yaml", "apiVersion: scion.dev/v1alpha2\nkind: ProjectTemplateBundle\nmetadata:\n  name: hello-app\n  version: 0.1.0\napplication:\n  mountName: hello-app\n", 0o644)
+	write("bin/hello", "#!/bin/sh\necho hello\n", 0o755)
+	bundle, idx, err := projectbundle.ReadSourceDir(src, projectbundle.DefaultSourceLimits())
+	if err != nil {
+		t.Fatalf("ReadSourceDir: %v", err)
+	}
+	defer func() { _ = bundle.Close() }()
+
+	storageRoot := t.TempDir()
+	stor, err := storage.NewLocal(storage.Config{LocalPath: storageRoot})
+	if err != nil {
+		t.Fatalf("NewLocal: %v", err)
+	}
+	built, err := appsnapshot.BuildAndStore(context.Background(), stor, hubID, bundle, idx)
+	if err != nil {
+		t.Fatalf("BuildAndStore: %v", err)
+	}
+	expectedManifest := filepath.Join(storageRoot, "hubs", hubID, "apps", "snapshots", built.Digest+".json")
+	if _, err := os.Stat(expectedManifest); err != nil {
+		t.Fatalf("expected hub-namespaced manifest at %s: %v", expectedManifest, err)
+	}
+
+	cfg := DefaultServerConfig()
+	cfg.StateDir = t.TempDir()
+	cfg.ColocatedHubID = hubID
+	cacheDir, err := os.MkdirTemp("", "appcache-wiring-hubid-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(cacheDir, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+		_ = os.RemoveAll(cacheDir)
+	})
+	cfg.AppCacheDir = cacheDir
+	srv, _ := newTestServerForStartContextMultiProfile(t, cfg, "docker", dispatchRuntimeOtherProfile, "kubernetes")
+	hubConn := &HubConnection{
+		Name:          "hub-1",
+		IsColocated:   true,
+		LocalStorage:  stor,
+		Hydrator:      newTestHydrator(t),
+		VerifiedHubID: "",
+	}
+	srv.hubMu.Lock()
+	srv.hubConnections["hub-1"] = hubConn
+	srv.hubMu.Unlock()
+
+	r := httptest.NewRequest("POST", "/api/v1/agents", nil)
+	r.Header.Set("X-Scion-Hub-Connection", "hub-1")
+	sc, err := srv.buildStartContext(context.Background(), startContextInputs{
+		Name:        "agent-app",
+		AgentID:     "agent-app-id",
+		Config:      &CreateAgentConfig{},
+		HTTPRequest: r,
+		Operation:   opCreate,
+		AppSnapshot: &api.AppSnapshotMount{
+			Name:       "hello-app",
+			Version:    "0.1.0",
+			MountName:  "hello-app",
+			Digest:     built.Digest,
+			PathOnPATH: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("buildStartContext: %v", err)
+	}
+	if sc.Opts.AppSnapshot == nil || sc.Opts.AppSnapshot.Digest != built.Digest {
+		t.Fatalf("Opts.AppSnapshot = %+v, want digest %s", sc.Opts.AppSnapshot, built.Digest)
+	}
+	if sc.Opts.AppSnapshotHostDir == "" {
+		t.Fatal("Opts.AppSnapshotHostDir is empty")
+	}
+	if _, err := os.Stat(filepath.Join(sc.Opts.AppSnapshotHostDir, "bin", "hello")); err != nil {
+		t.Fatalf("hydrated snapshot is missing bin/hello: %v", err)
+	}
+	hubConn.mu.RLock()
+	gotHubID := hubConn.VerifiedHubID
+	hubConn.mu.RUnlock()
+	if gotHubID != hubID {
+		t.Fatalf("hubConn.VerifiedHubID = %q, want %q", gotHubID, hubID)
+	}
+}
+
 // TestAppSnapshot_ReachesStartContextFromEveryHandler posts an appSnapshot to
 // the create, start and restart handlers of a broker with no blob source and
 // asserts each one tries to hydrate that snapshot (and so fails closed before
