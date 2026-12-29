@@ -214,7 +214,7 @@ func TestSessionStartStall_ClaudeHookEndToEnd(t *testing.T) {
 	require.NoError(t, s.UpdateAgentStatus(ctx, watched.ID, store.AgentStatusUpdate{
 		Heartbeat: true,
 		LiveWork: &store.LiveWork{
-			Kind:          store.LiveWorkKindForeground,
+			Kind:          "process",
 			SuppressStall: true,
 		},
 	}))
