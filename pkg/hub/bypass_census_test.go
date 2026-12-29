@@ -112,6 +112,9 @@ func TestBypassCensus(t *testing.T) {
 
 		// ─── Session revocation (admin-only endpoint) ────────────────────
 		{file: "handlers_users_core.go", lineSubstr: "requireAdmin(w, r)", description: "revokeUserSessions: admin-only endpoint for session invalidation"},
+
+		// ─── Artifact build-pack Hub catalog narrowing (ptone/scion#13238) ─
+		{file: "deps_artifactpacks.go", lineSubstr: "principal.IsUnscopedLocalPlatformAdmin(user)", description: "requireArtifactPackHubAdmin: narrowing check after Decide(hub.config.{read,update}) succeeds so custom roles carrying hub.config.* without effective Hub/platform admin authority cannot administer Hub-wide build packs (narrows access, grants none)"},
 	}
 
 	// Build the allow map: file -> list of allowed substrings with counts

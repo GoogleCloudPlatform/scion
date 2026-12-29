@@ -1747,6 +1747,36 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Classification: RouteHubAdmin,
 		Permission:     "hub.config.update", Resource: "hub", Action: "update",
 	},
+	"GET /api/v1/admin/artifact-build-packs": {
+		Pattern: "GET /api/v1/admin/artifact-build-packs", RouteID: "admin.artifactBuildPacks.list",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		SessionOnly: authzop.ReasonCatalogAdministration,
+	},
+	"POST /api/v1/admin/artifact-build-packs/validate": {
+		Pattern: "POST /api/v1/admin/artifact-build-packs/validate", RouteID: "admin.artifactBuildPacks.validate",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCatalogAdministration,
+	},
+	"POST /api/v1/admin/artifact-build-packs/install": {
+		Pattern: "POST /api/v1/admin/artifact-build-packs/install", RouteID: "admin.artifactBuildPacks.install",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCatalogAdministration,
+	},
+	"POST /api/v1/admin/artifact-build-packs/{id}/{version}/retire": {
+		Pattern: "POST /api/v1/admin/artifact-build-packs/{id}/{version}/retire", RouteID: "admin.artifactBuildPacks.retire",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.update", Resource: "hub", Action: "update",
+		SessionOnly: authzop.ReasonCatalogAdministration,
+	},
+	"GET /api/v1/admin/artifact-build-packs/{id}/{version}/export": {
+		Pattern: "GET /api/v1/admin/artifact-build-packs/{id}/{version}/export", RouteID: "admin.artifactBuildPacks.export",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.config.read", Resource: "hub", Action: "read",
+		SessionOnly: authzop.ReasonCatalogAdministration,
+	},
 
 	// -------------------------------------------------------------------------
 	// Hub admin: Role management (PR-C1). The route guard checks role.read

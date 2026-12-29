@@ -84,9 +84,11 @@ type ProjectEdges struct {
 	JiraLink *JiraProjectLink `json:"jira_link,omitempty"`
 	// VoiceMemoryEntries holds the value of the voice_memory_entries edge.
 	VoiceMemoryEntries []*VoiceMemoryEntry `json:"voice_memory_entries,omitempty"`
+	// ArtifactBuildPackVersions holds the value of the artifact_build_pack_versions edge.
+	ArtifactBuildPackVersions []*ArtifactBuildPackVersion `json:"artifact_build_pack_versions,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [5]bool
+	loadedTypes [6]bool
 }
 
 // AgentsOrErr returns the Agents value or an error if the edge
@@ -138,6 +140,15 @@ func (e ProjectEdges) VoiceMemoryEntriesOrErr() ([]*VoiceMemoryEntry, error) {
 		return e.VoiceMemoryEntries, nil
 	}
 	return nil, &NotLoadedError{edge: "voice_memory_entries"}
+}
+
+// ArtifactBuildPackVersionsOrErr returns the ArtifactBuildPackVersions value or an error if the edge
+// was not loaded in eager-loading.
+func (e ProjectEdges) ArtifactBuildPackVersionsOrErr() ([]*ArtifactBuildPackVersion, error) {
+	if e.loadedTypes[5] {
+		return e.ArtifactBuildPackVersions, nil
+	}
+	return nil, &NotLoadedError{edge: "artifact_build_pack_versions"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -357,6 +368,11 @@ func (_m *Project) QueryJiraLink() *JiraProjectLinkQuery {
 // QueryVoiceMemoryEntries queries the "voice_memory_entries" edge of the Project entity.
 func (_m *Project) QueryVoiceMemoryEntries() *VoiceMemoryEntryQuery {
 	return NewProjectClient(_m.config).QueryVoiceMemoryEntries(_m)
+}
+
+// QueryArtifactBuildPackVersions queries the "artifact_build_pack_versions" edge of the Project entity.
+func (_m *Project) QueryArtifactBuildPackVersions() *ArtifactBuildPackVersionQuery {
+	return NewProjectClient(_m.config).QueryArtifactBuildPackVersions(_m)
 }
 
 // Update returns a builder for updating this Project.

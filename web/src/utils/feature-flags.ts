@@ -373,6 +373,19 @@ export const ARTIFACTS_REVIEW_MENTIONS_FLAG = 'hub.artifacts_review_mentions';
 export const ARTIFACTS_REVIEW_REQUESTS_FLAG = 'hub.artifacts_review_requests';
 
 /**
+ * HTML artifact build packs (hub.artifact_build_packs, ptone/scion#13231):
+ * enables the Hub-wide and project-private portable build-pack catalog admin
+ * surfaces. Presentation only: the hub enforces the experiment on every
+ * build-pack route (404 while off). Default OFF.
+ */
+export const ARTIFACT_BUILD_PACKS_FLAG = 'hub.artifact_build_packs';
+
+/** Whether HTML artifact build-pack catalog admin UI is enabled in this session. */
+export function artifactBuildPacksEnabled(): boolean {
+  return isFeatureEnabled(ARTIFACT_BUILD_PACKS_FLAG);
+}
+
+/**
  * Manage access dialog (ptone/scion#7107): one Manage access button and
  * dialog on the artifact page instead of Share, Grant review access and
  * Retention…. Presentation only: every change goes through the existing

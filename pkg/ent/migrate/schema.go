@@ -1049,6 +1049,54 @@ var (
 			},
 		},
 	}
+	// ArtifactBuildPackVersionsColumns holds the columns for the "artifact_build_pack_versions" table.
+	ArtifactBuildPackVersionsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "scope_key", Type: field.TypeString, Size: 64},
+		{Name: "pack_id", Type: field.TypeString, Size: 64},
+		{Name: "version", Type: field.TypeString, Size: 32},
+		{Name: "title", Type: field.TypeString, Size: 480},
+		{Name: "kind", Type: field.TypeString, Size: 16},
+		{Name: "entry", Type: field.TypeString, Size: 240},
+		{Name: "digest", Type: field.TypeString, Size: 64},
+		{Name: "canonical_descriptor", Type: field.TypeString, Size: 2147483647},
+		{Name: "archive_bytes", Type: field.TypeBytes, Size: 8388608},
+		{Name: "installed_by", Type: field.TypeString, Nullable: true},
+		{Name: "installed_at", Type: field.TypeTime},
+		{Name: "retired_at", Type: field.TypeTime, Nullable: true},
+		{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+	}
+	// ArtifactBuildPackVersionsTable holds the schema information for the "artifact_build_pack_versions" table.
+	ArtifactBuildPackVersionsTable = &schema.Table{
+		Name:       "artifact_build_pack_versions",
+		Columns:    ArtifactBuildPackVersionsColumns,
+		PrimaryKey: []*schema.Column{ArtifactBuildPackVersionsColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "artifact_build_pack_versions_projects_artifact_build_pack_versions",
+				Columns:    []*schema.Column{ArtifactBuildPackVersionsColumns[13]},
+				RefColumns: []*schema.Column{ProjectsColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				Name:    "artifactbuildpackversion_scope_key_pack_id_version",
+				Unique:  true,
+				Columns: []*schema.Column{ArtifactBuildPackVersionsColumns[1], ArtifactBuildPackVersionsColumns[2], ArtifactBuildPackVersionsColumns[3]},
+			},
+			{
+				Name:    "artifactbuildpackversion_scope_key_retired_at",
+				Unique:  false,
+				Columns: []*schema.Column{ArtifactBuildPackVersionsColumns[1], ArtifactBuildPackVersionsColumns[12]},
+			},
+			{
+				Name:    "artifactbuildpackversion_project_id",
+				Unique:  false,
+				Columns: []*schema.Column{ArtifactBuildPackVersionsColumns[13]},
+			},
+		},
+	}
 	// AvatarPacksColumns holds the columns for the "avatar_packs" table.
 	AvatarPacksColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -7504,6 +7552,7 @@ var (
 		AllowListTable,
 		APIKeysTable,
 		AppSnapshotsTable,
+		ArtifactBuildPackVersionsTable,
 		AvatarPacksTable,
 		BrokerDispatchTable,
 		BrokerJoinTokensTable,
@@ -7716,6 +7765,10 @@ func init() {
 	}
 	AppSnapshotsTable.Annotation = &entsql.Annotation{
 		Table: "app_snapshots",
+	}
+	ArtifactBuildPackVersionsTable.ForeignKeys[0].RefTable = ProjectsTable
+	ArtifactBuildPackVersionsTable.Annotation = &entsql.Annotation{
+		Table: "artifact_build_pack_versions",
 	}
 	BrokerDispatchTable.Annotation = &entsql.Annotation{
 		Table: "broker_dispatch",

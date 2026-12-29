@@ -119,6 +119,14 @@ type ArtifactService interface {
 	// req.Notify, the result says whether the user was told.
 	PutGrant(ctx context.Context, id string, req *ArtifactGrantRequest) (*ArtifactGrantResult, error)
 
+	// ListBuildPacks lists active Hub-wide and project-private HTML artifact
+	// build packs visible to the caller in projectID.
+	ListBuildPacks(ctx context.Context, projectID string, opts *ListArtifactBuildPacksOptions) (*ArtifactBuildPackListResponse, error)
+
+	// DownloadBuildPackSource downloads the raw .scion-build-pack.tgz bytes and
+	// server-reported SHA-256 digest for an active build pack version.
+	DownloadBuildPackSource(ctx context.Context, projectID, scope, packID, version string) ([]byte, string, error)
+
 	// DeleteGrant removes a grant (DELETE /api/v1/artifacts/{id}/grants/{grantId}).
 	DeleteGrant(ctx context.Context, id, grantID string) error
 

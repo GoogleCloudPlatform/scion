@@ -666,6 +666,11 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/admin-branding.js'),
   },
   {
+    pattern: /^\/admin\/artifact-build-packs$/,
+    tag: 'scion-page-admin-artifact-build-packs',
+    load: () => import('../components/pages/admin-artifact-build-packs.js'),
+  },
+  {
     pattern: /^\/admin\/voice$/,
     tag: 'scion-page-admin-voice',
     load: () => import('../components/pages/admin-voice.js'),
@@ -1044,6 +1049,7 @@ const ADMIN_ROUTES = new Set([
   'scion-page-admin-access-settings',
   'scion-page-admin-operations-settings',
   'scion-page-admin-branding',
+  'scion-page-admin-artifact-build-packs',
   'scion-page-admin-voice',
   'scion-page-admin-federation',
   'scion-page-admin-integrations',

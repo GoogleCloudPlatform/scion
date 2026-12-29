@@ -273,6 +273,18 @@ func (f AppSnapshotFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value,
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AppSnapshotMutation", m)
 }
 
+// The ArtifactBuildPackVersionFunc type is an adapter to allow the use of ordinary
+// function as ArtifactBuildPackVersion mutator.
+type ArtifactBuildPackVersionFunc func(context.Context, *ent.ArtifactBuildPackVersionMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ArtifactBuildPackVersionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ArtifactBuildPackVersionMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ArtifactBuildPackVersionMutation", m)
+}
+
 // The AvatarPackFunc type is an adapter to allow the use of ordinary
 // function as AvatarPack mutator.
 type AvatarPackFunc func(context.Context, *ent.AvatarPackMutation) (ent.Value, error)

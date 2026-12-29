@@ -76,6 +76,7 @@ area        appbinding projecttransfer
 area        artifactapps
 area        artifacthtml
 area        artifactmentions
+area        artifactpacks
 area        avatars
 area        authz/accessconstraint
 area        clireleases maintenance

@@ -53,6 +53,8 @@ const (
 	projectSubRouteApp               projectSubRouteKind = "app"
 	projectSubRoutePresence          projectSubRouteKind = "presence"
 	projectSubRouteDesktops          projectSubRouteKind = "desktops"
+	projectSubRouteAdmin             projectSubRouteKind = "admin"
+	projectSubRouteArtifactBuildPack projectSubRouteKind = "artifact-build-packs"
 )
 
 // projectSubRouteTable lists every first path segment after
@@ -114,6 +116,8 @@ var projectSubRouteTable = map[string]projectSubRouteKind{
 	"app":                      projectSubRouteApp,
 	"presence":                 projectSubRoutePresence,
 	"desktops":                 projectSubRouteDesktops,
+	"admin":                    projectSubRouteAdmin,
+	"artifact-build-packs":     projectSubRouteArtifactBuildPack,
 }
 
 // projectSubRouteListed reports whether subPath (the path after

@@ -131,6 +131,8 @@ func (Project) Edges() []ent.Edge {
 			Annotations(entsql.OnDelete(entsql.Cascade)),
 		edge.To("voice_memory_entries", VoiceMemoryEntry.Type).
 			Annotations(entsql.OnDelete(entsql.Cascade)),
+		edge.To("artifact_build_pack_versions", ArtifactBuildPackVersion.Type).
+			Annotations(entsql.OnDelete(entsql.Cascade)),
 	}
 }
 

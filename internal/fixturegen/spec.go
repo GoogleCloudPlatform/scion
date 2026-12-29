@@ -1415,6 +1415,20 @@ func Spec() []TableFixture {
 			},
 		}},
 
+		// ---- Artifact build packs ----
+		{Table: "artifact_build_pack_versions", Rows: []row{
+			{
+				"id": "ab900000-0000-0000-0000-000000000001", "scope_key": "hub",
+				"project_id": nil, "pack_id": "fixture-build-pack",
+				"version": "1.0.0", "title": "Fixture Build Pack",
+				"kind": "html", "entry": "index.html",
+				"digest":               "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+				"canonical_descriptor": `{"entry":"index.html","id":"fixture-build-pack","kind":"html","schemaVersion":1,"title":"Fixture Build Pack","version":"1.0.0"}`,
+				"archive_bytes":        []byte{0x1f, 0x8b, 0x08, 0x00},
+				"installed_by":         userID, "installed_at": baseTime, "retired_at": nil,
+			},
+		}},
+
 		// ---- Avatar packs ----
 		{Table: "avatar_packs", Rows: []row{
 			{

@@ -185,6 +185,7 @@ export function buildFixture() {
           'hub.agent_edit_held': false,
           'hub.agent_secrets': true,
           'hub.artifact_archive': false,
+          'hub.artifact_build_packs': false,
           'hub.artifacts_apps': false,
           'hub.artifacts_html_reviews': false,
           'hub.artifacts_live_refresh': false,

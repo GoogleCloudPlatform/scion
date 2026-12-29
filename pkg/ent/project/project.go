@@ -70,6 +70,8 @@ const (
 	EdgeJiraLink = "jira_link"
 	// EdgeVoiceMemoryEntries holds the string denoting the voice_memory_entries edge name in mutations.
 	EdgeVoiceMemoryEntries = "voice_memory_entries"
+	// EdgeArtifactBuildPackVersions holds the string denoting the artifact_build_pack_versions edge name in mutations.
+	EdgeArtifactBuildPackVersions = "artifact_build_pack_versions"
 	// Table holds the table name of the project in the database.
 	Table = "projects"
 	// AgentsTable is the table that holds the agents relation/edge.
@@ -107,6 +109,13 @@ const (
 	VoiceMemoryEntriesInverseTable = "voice_memory_entries"
 	// VoiceMemoryEntriesColumn is the table column denoting the voice_memory_entries relation/edge.
 	VoiceMemoryEntriesColumn = "project_id"
+	// ArtifactBuildPackVersionsTable is the table that holds the artifact_build_pack_versions relation/edge.
+	ArtifactBuildPackVersionsTable = "artifact_build_pack_versions"
+	// ArtifactBuildPackVersionsInverseTable is the table name for the ArtifactBuildPackVersion entity.
+	// It exists in this package in order to avoid circular dependency with the "artifactbuildpackversion" package.
+	ArtifactBuildPackVersionsInverseTable = "artifact_build_pack_versions"
+	// ArtifactBuildPackVersionsColumn is the table column denoting the artifact_build_pack_versions relation/edge.
+	ArtifactBuildPackVersionsColumn = "project_id"
 )
 
 // Columns holds all SQL columns for project fields.
@@ -343,6 +352,20 @@ func ByVoiceMemoryEntries(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOptio
 		sqlgraph.OrderByNeighborTerms(s, newVoiceMemoryEntriesStep(), append([]sql.OrderTerm{term}, terms...)...)
 	}
 }
+
+// ByArtifactBuildPackVersionsCount orders the results by artifact_build_pack_versions count.
+func ByArtifactBuildPackVersionsCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newArtifactBuildPackVersionsStep(), opts...)
+	}
+}
+
+// ByArtifactBuildPackVersions orders the results by artifact_build_pack_versions terms.
+func ByArtifactBuildPackVersions(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newArtifactBuildPackVersionsStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
 func newAgentsStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
@@ -376,5 +399,12 @@ func newVoiceMemoryEntriesStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(VoiceMemoryEntriesInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, VoiceMemoryEntriesTable, VoiceMemoryEntriesColumn),
+	)
+}
+func newArtifactBuildPackVersionsStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(ArtifactBuildPackVersionsInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, ArtifactBuildPackVersionsTable, ArtifactBuildPackVersionsColumn),
 	)
 }

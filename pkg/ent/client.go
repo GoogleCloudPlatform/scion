@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/allowlistentry"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/apikey"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/appsnapshot"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/artifactbuildpackversion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/avatarpack"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerdispatch"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/brokerjointoken"
@@ -246,6 +247,8 @@ type Client struct {
 	ApiKey *ApiKeyClient
 	// AppSnapshot is the client for interacting with the AppSnapshot builders.
 	AppSnapshot *AppSnapshotClient
+	// ArtifactBuildPackVersion is the client for interacting with the ArtifactBuildPackVersion builders.
+	ArtifactBuildPackVersion *ArtifactBuildPackVersionClient
 	// AvatarPack is the client for interacting with the AvatarPack builders.
 	AvatarPack *AvatarPackClient
 	// BrokerDispatch is the client for interacting with the BrokerDispatch builders.
@@ -593,6 +596,7 @@ func (c *Client) init() {
 	c.AllowListEntry = NewAllowListEntryClient(c.config)
 	c.ApiKey = NewApiKeyClient(c.config)
 	c.AppSnapshot = NewAppSnapshotClient(c.config)
+	c.ArtifactBuildPackVersion = NewArtifactBuildPackVersionClient(c.config)
 	c.AvatarPack = NewAvatarPackClient(c.config)
 	c.BrokerDispatch = NewBrokerDispatchClient(c.config)
 	c.BrokerJoinToken = NewBrokerJoinTokenClient(c.config)
@@ -864,6 +868,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		AllowListEntry:                NewAllowListEntryClient(cfg),
 		ApiKey:                        NewApiKeyClient(cfg),
 		AppSnapshot:                   NewAppSnapshotClient(cfg),
+		ArtifactBuildPackVersion:      NewArtifactBuildPackVersionClient(cfg),
 		AvatarPack:                    NewAvatarPackClient(cfg),
 		BrokerDispatch:                NewBrokerDispatchClient(cfg),
 		BrokerJoinToken:               NewBrokerJoinTokenClient(cfg),
@@ -1062,6 +1067,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		AllowListEntry:                NewAllowListEntryClient(cfg),
 		ApiKey:                        NewApiKeyClient(cfg),
 		AppSnapshot:                   NewAppSnapshotClient(cfg),
+		ArtifactBuildPackVersion:      NewArtifactBuildPackVersionClient(cfg),
 		AvatarPack:                    NewAvatarPackClient(cfg),
 		BrokerDispatch:                NewBrokerDispatchClient(cfg),
 		BrokerJoinToken:               NewBrokerJoinTokenClient(cfg),
@@ -1254,10 +1260,10 @@ func (c *Client) Use(hooks ...Hook) {
 		c.AgentLifecycleCursor, c.AgentLifecycleOutbox, c.AgentReadinessStreak,
 		c.AgentRecovery, c.AgentReincarnation, c.AgentServiceAccountAssignment,
 		c.AgentSessionMetrics, c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey,
-		c.AppSnapshot, c.AvatarPack, c.BrokerDispatch, c.BrokerJoinToken,
-		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
-		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
-		c.ChatTriggerProjectSource, c.CommandRequest, c.CommandRun,
+		c.AppSnapshot, c.ArtifactBuildPackVersion, c.AvatarPack, c.BrokerDispatch,
+		c.BrokerJoinToken, c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting,
+		c.BrokerTargetInventory, c.ChatLinkCode, c.ChatRetentionCursor,
+		c.ChatRetentionRun, c.ChatTriggerProjectSource, c.CommandRequest, c.CommandRun,
 		c.ConduitPrincipalEpoch, c.ConduitSession, c.Conversation,
 		c.ConversationParticipant, c.Decision, c.DecisionAnswer, c.DecisionFacetEntry,
 		c.DecisionKeyCounter, c.DecisionRetentionRun, c.DelegatePendingReply,
@@ -1314,10 +1320,10 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.AgentLifecycleCursor, c.AgentLifecycleOutbox, c.AgentReadinessStreak,
 		c.AgentRecovery, c.AgentReincarnation, c.AgentServiceAccountAssignment,
 		c.AgentSessionMetrics, c.AgentSuspendScreen, c.AllowListEntry, c.ApiKey,
-		c.AppSnapshot, c.AvatarPack, c.BrokerDispatch, c.BrokerJoinToken,
-		c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting, c.BrokerTargetInventory,
-		c.ChatLinkCode, c.ChatRetentionCursor, c.ChatRetentionRun,
-		c.ChatTriggerProjectSource, c.CommandRequest, c.CommandRun,
+		c.AppSnapshot, c.ArtifactBuildPackVersion, c.AvatarPack, c.BrokerDispatch,
+		c.BrokerJoinToken, c.BrokerReportedRun, c.BrokerSecret, c.BrokerSetting,
+		c.BrokerTargetInventory, c.ChatLinkCode, c.ChatRetentionCursor,
+		c.ChatRetentionRun, c.ChatTriggerProjectSource, c.CommandRequest, c.CommandRun,
 		c.ConduitPrincipalEpoch, c.ConduitSession, c.Conversation,
 		c.ConversationParticipant, c.Decision, c.DecisionAnswer, c.DecisionFacetEntry,
 		c.DecisionKeyCounter, c.DecisionRetentionRun, c.DelegatePendingReply,
@@ -1411,6 +1417,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ApiKey.mutate(ctx, m)
 	case *AppSnapshotMutation:
 		return c.AppSnapshot.mutate(ctx, m)
+	case *ArtifactBuildPackVersionMutation:
+		return c.ArtifactBuildPackVersion.mutate(ctx, m)
 	case *AvatarPackMutation:
 		return c.AvatarPack.mutate(ctx, m)
 	case *BrokerDispatchMutation:
@@ -4829,6 +4837,155 @@ func (c *AppSnapshotClient) mutate(ctx context.Context, m *AppSnapshotMutation) 
 		return (&AppSnapshotDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown AppSnapshot mutation op: %q", m.Op())
+	}
+}
+
+// ArtifactBuildPackVersionClient is a client for the ArtifactBuildPackVersion schema.
+type ArtifactBuildPackVersionClient struct {
+	config
+}
+
+// NewArtifactBuildPackVersionClient returns a client for the ArtifactBuildPackVersion from the given config.
+func NewArtifactBuildPackVersionClient(c config) *ArtifactBuildPackVersionClient {
+	return &ArtifactBuildPackVersionClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `artifactbuildpackversion.Hooks(f(g(h())))`.
+func (c *ArtifactBuildPackVersionClient) Use(hooks ...Hook) {
+	c.hooks.ArtifactBuildPackVersion = append(c.hooks.ArtifactBuildPackVersion, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `artifactbuildpackversion.Intercept(f(g(h())))`.
+func (c *ArtifactBuildPackVersionClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ArtifactBuildPackVersion = append(c.inters.ArtifactBuildPackVersion, interceptors...)
+}
+
+// Create returns a builder for creating a ArtifactBuildPackVersion entity.
+func (c *ArtifactBuildPackVersionClient) Create() *ArtifactBuildPackVersionCreate {
+	mutation := newArtifactBuildPackVersionMutation(c.config, OpCreate)
+	return &ArtifactBuildPackVersionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ArtifactBuildPackVersion entities.
+func (c *ArtifactBuildPackVersionClient) CreateBulk(builders ...*ArtifactBuildPackVersionCreate) *ArtifactBuildPackVersionCreateBulk {
+	return &ArtifactBuildPackVersionCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ArtifactBuildPackVersionClient) MapCreateBulk(slice any, setFunc func(*ArtifactBuildPackVersionCreate, int)) *ArtifactBuildPackVersionCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ArtifactBuildPackVersionCreateBulk{err: fmt.Errorf("calling to ArtifactBuildPackVersionClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ArtifactBuildPackVersionCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ArtifactBuildPackVersionCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ArtifactBuildPackVersion.
+func (c *ArtifactBuildPackVersionClient) Update() *ArtifactBuildPackVersionUpdate {
+	mutation := newArtifactBuildPackVersionMutation(c.config, OpUpdate)
+	return &ArtifactBuildPackVersionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ArtifactBuildPackVersionClient) UpdateOne(_m *ArtifactBuildPackVersion) *ArtifactBuildPackVersionUpdateOne {
+	mutation := newArtifactBuildPackVersionMutation(c.config, OpUpdateOne, withArtifactBuildPackVersion(_m))
+	return &ArtifactBuildPackVersionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ArtifactBuildPackVersionClient) UpdateOneID(id uuid.UUID) *ArtifactBuildPackVersionUpdateOne {
+	mutation := newArtifactBuildPackVersionMutation(c.config, OpUpdateOne, withArtifactBuildPackVersionID(id))
+	return &ArtifactBuildPackVersionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ArtifactBuildPackVersion.
+func (c *ArtifactBuildPackVersionClient) Delete() *ArtifactBuildPackVersionDelete {
+	mutation := newArtifactBuildPackVersionMutation(c.config, OpDelete)
+	return &ArtifactBuildPackVersionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ArtifactBuildPackVersionClient) DeleteOne(_m *ArtifactBuildPackVersion) *ArtifactBuildPackVersionDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ArtifactBuildPackVersionClient) DeleteOneID(id uuid.UUID) *ArtifactBuildPackVersionDeleteOne {
+	builder := c.Delete().Where(artifactbuildpackversion.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ArtifactBuildPackVersionDeleteOne{builder}
+}
+
+// Query returns a query builder for ArtifactBuildPackVersion.
+func (c *ArtifactBuildPackVersionClient) Query() *ArtifactBuildPackVersionQuery {
+	return &ArtifactBuildPackVersionQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeArtifactBuildPackVersion},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ArtifactBuildPackVersion entity by its id.
+func (c *ArtifactBuildPackVersionClient) Get(ctx context.Context, id uuid.UUID) (*ArtifactBuildPackVersion, error) {
+	return c.Query().Where(artifactbuildpackversion.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ArtifactBuildPackVersionClient) GetX(ctx context.Context, id uuid.UUID) *ArtifactBuildPackVersion {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryProject queries the project edge of a ArtifactBuildPackVersion.
+func (c *ArtifactBuildPackVersionClient) QueryProject(_m *ArtifactBuildPackVersion) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(artifactbuildpackversion.Table, artifactbuildpackversion.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, artifactbuildpackversion.ProjectTable, artifactbuildpackversion.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *ArtifactBuildPackVersionClient) Hooks() []Hook {
+	return c.hooks.ArtifactBuildPackVersion
+}
+
+// Interceptors returns the client interceptors.
+func (c *ArtifactBuildPackVersionClient) Interceptors() []Interceptor {
+	return c.inters.ArtifactBuildPackVersion
+}
+
+func (c *ArtifactBuildPackVersionClient) mutate(ctx context.Context, m *ArtifactBuildPackVersionMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ArtifactBuildPackVersionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ArtifactBuildPackVersionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ArtifactBuildPackVersionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ArtifactBuildPackVersionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ArtifactBuildPackVersion mutation op: %q", m.Op())
 	}
 }
 
@@ -16161,6 +16318,22 @@ func (c *ProjectClient) QueryVoiceMemoryEntries(_m *Project) *VoiceMemoryEntryQu
 	return query
 }
 
+// QueryArtifactBuildPackVersions queries the artifact_build_pack_versions edge of a Project.
+func (c *ProjectClient) QueryArtifactBuildPackVersions(_m *Project) *ArtifactBuildPackVersionQuery {
+	query := (&ArtifactBuildPackVersionClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(artifactbuildpackversion.Table, artifactbuildpackversion.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.ArtifactBuildPackVersionsTable, project.ArtifactBuildPackVersionsColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // Hooks returns the client hooks.
 func (c *ProjectClient) Hooks() []Hook {
 	return c.hooks.Project
@@ -26633,38 +26806,38 @@ type (
 		AgentDeliveryHold, AgentHold, AgentIdentityKey, AgentLifecycleCursor,
 		AgentLifecycleOutbox, AgentReadinessStreak, AgentRecovery, AgentReincarnation,
 		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
-		AllowListEntry, ApiKey, AppSnapshot, AvatarPack, BrokerDispatch,
-		BrokerJoinToken, BrokerReportedRun, BrokerSecret, BrokerSetting,
-		BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor, ChatRetentionRun,
-		ChatTriggerProjectSource, CommandRequest, CommandRun, ConduitPrincipalEpoch,
-		ConduitSession, Conversation, ConversationParticipant, Decision,
-		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
-		DelegatePendingReply, DelegationAdoption, DelegationEdge, Desktop,
-		DesktopCreateIntent, DesktopGuestBinding, DesktopParticipant, DurableQueueItem,
-		EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
-		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
-		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
-		HubSetting, IdentityLinkChallenge, IntegrationConfig, IntegrationUpdate,
-		InviteCode, JiraProjectBinding, JiraProjectLink, JiraServiceAccount,
-		LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase, LimitDefinition,
-		MCPAuthAttempt, MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest,
-		MCPOAuthClient, MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
-		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
-		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
-		Notification, NotificationSubscription, PendingSecret, PendingSecretHeldRef,
-		PersonalDelegate, PolicyBinding, PricingAlias, PricingConfigRevision,
-		PricingOverride, Project, ProjectAppBinding, ProjectContributor,
-		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
-		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
-		QuotaAgentOrigin, QuotaPoolObservation, QuotaUsageDaily, QuotaWeightHead,
-		QuotaWeightRevision, RelayInstance, RoleBinding, RoleDefinition, RuleProposal,
-		RunAttribution, RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule,
-		ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
-		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
+		AllowListEntry, ApiKey, AppSnapshot, ArtifactBuildPackVersion, AvatarPack,
+		BrokerDispatch, BrokerJoinToken, BrokerReportedRun, BrokerSecret,
+		BrokerSetting, BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor,
+		ChatRetentionRun, ChatTriggerProjectSource, CommandRequest, CommandRun,
+		ConduitPrincipalEpoch, ConduitSession, Conversation, ConversationParticipant,
+		Decision, DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter,
+		DecisionRetentionRun, DelegatePendingReply, DelegationAdoption, DelegationEdge,
+		Desktop, DesktopCreateIntent, DesktopGuestBinding, DesktopParticipant,
+		DurableQueueItem, EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity,
+		GCPServiceAccount, GitHubResolutionCache, GithubInstallation, Group,
+		GroupMembership, HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy,
+		HubInstance, HubSetting, IdentityLinkChallenge, IntegrationConfig,
+		IntegrationUpdate, InviteCode, JiraProjectBinding, JiraProjectLink,
+		JiraServiceAccount, LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase,
+		LimitDefinition, MCPAuthAttempt, MCPOAuthAccessToken, MCPOAuthAuthCode,
+		MCPOAuthAuthRequest, MCPOAuthClient, MCPOAuthGrant, MCPOAuthRefreshToken,
+		MaintenanceOperation, MaintenanceOperationRun, MembershipLossCheck, Message,
+		MessageAddressee, MessagePolicy, MessagePolicyDecision, MeterHealth,
+		MutationAudit, NonceCache, Notification, NotificationSubscription,
+		PendingSecret, PendingSecretHeldRef, PersonalDelegate, PolicyBinding,
+		PricingAlias, PricingConfigRevision, PricingOverride, Project,
+		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
+		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
+		ProjectWorkspaceMigration, QuotaAgentOrigin, QuotaPoolObservation,
+		QuotaUsageDaily, QuotaWeightHead, QuotaWeightRevision, RelayInstance,
+		RoleBinding, RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker,
+		RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor,
+		ScheduledExecRun, Secret, SecretRequest, Skill, SkillInjection, SkillRegistry,
+		SkillVersion, SubscriptionTemplate, SystemOneInstance, Template,
+		TestIdentityDelegation, TestIdentityLoginCode, TestInfraMarker, ThreadGroup,
+		ThreadGroupMember, TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent,
+		TriggerFire, TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
 		UsageGroupBudgetSeed, UsageGroupMemberRollupDaily, UsageGroupRollupDaily,
 		UsageReservation, UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily,
 		User, UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
@@ -26680,38 +26853,38 @@ type (
 		AgentDeliveryHold, AgentHold, AgentIdentityKey, AgentLifecycleCursor,
 		AgentLifecycleOutbox, AgentReadinessStreak, AgentRecovery, AgentReincarnation,
 		AgentServiceAccountAssignment, AgentSessionMetrics, AgentSuspendScreen,
-		AllowListEntry, ApiKey, AppSnapshot, AvatarPack, BrokerDispatch,
-		BrokerJoinToken, BrokerReportedRun, BrokerSecret, BrokerSetting,
-		BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor, ChatRetentionRun,
-		ChatTriggerProjectSource, CommandRequest, CommandRun, ConduitPrincipalEpoch,
-		ConduitSession, Conversation, ConversationParticipant, Decision,
-		DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter, DecisionRetentionRun,
-		DelegatePendingReply, DelegationAdoption, DelegationEdge, Desktop,
-		DesktopCreateIntent, DesktopGuestBinding, DesktopParticipant, DurableQueueItem,
-		EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
-		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
-		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
-		HubSetting, IdentityLinkChallenge, IntegrationConfig, IntegrationUpdate,
-		InviteCode, JiraProjectBinding, JiraProjectLink, JiraServiceAccount,
-		LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase, LimitDefinition,
-		MCPAuthAttempt, MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest,
-		MCPOAuthClient, MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
-		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
-		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
-		Notification, NotificationSubscription, PendingSecret, PendingSecretHeldRef,
-		PersonalDelegate, PolicyBinding, PricingAlias, PricingConfigRevision,
-		PricingOverride, Project, ProjectAppBinding, ProjectContributor,
-		ProjectGitSSHKey, ProjectPreStartHook, ProjectSyncState,
-		ProjectVisitorExclusion, ProjectVisitorRule, ProjectWorkspaceMigration,
-		QuotaAgentOrigin, QuotaPoolObservation, QuotaUsageDaily, QuotaWeightHead,
-		QuotaWeightRevision, RelayInstance, RoleBinding, RoleDefinition, RuleProposal,
-		RunAttribution, RuntimeBroker, RuntimeOrphan, SCIMToken, Schedule,
-		ScheduledEvent, ScheduledExecPollCursor, ScheduledExecRun, Secret,
-		SecretRequest, Skill, SkillInjection, SkillRegistry, SkillVersion,
-		SubscriptionTemplate, SystemOneInstance, Template, TestIdentityDelegation,
-		TestIdentityLoginCode, TestInfraMarker, ThreadGroup, ThreadGroupMember,
-		TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent, TriggerFire,
-		TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
+		AllowListEntry, ApiKey, AppSnapshot, ArtifactBuildPackVersion, AvatarPack,
+		BrokerDispatch, BrokerJoinToken, BrokerReportedRun, BrokerSecret,
+		BrokerSetting, BrokerTargetInventory, ChatLinkCode, ChatRetentionCursor,
+		ChatRetentionRun, ChatTriggerProjectSource, CommandRequest, CommandRun,
+		ConduitPrincipalEpoch, ConduitSession, Conversation, ConversationParticipant,
+		Decision, DecisionAnswer, DecisionFacetEntry, DecisionKeyCounter,
+		DecisionRetentionRun, DelegatePendingReply, DelegationAdoption, DelegationEdge,
+		Desktop, DesktopCreateIntent, DesktopGuestBinding, DesktopParticipant,
+		DurableQueueItem, EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity,
+		GCPServiceAccount, GitHubResolutionCache, GithubInstallation, Group,
+		GroupMembership, HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy,
+		HubInstance, HubSetting, IdentityLinkChallenge, IntegrationConfig,
+		IntegrationUpdate, InviteCode, JiraProjectBinding, JiraProjectLink,
+		JiraServiceAccount, LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase,
+		LimitDefinition, MCPAuthAttempt, MCPOAuthAccessToken, MCPOAuthAuthCode,
+		MCPOAuthAuthRequest, MCPOAuthClient, MCPOAuthGrant, MCPOAuthRefreshToken,
+		MaintenanceOperation, MaintenanceOperationRun, MembershipLossCheck, Message,
+		MessageAddressee, MessagePolicy, MessagePolicyDecision, MeterHealth,
+		MutationAudit, NonceCache, Notification, NotificationSubscription,
+		PendingSecret, PendingSecretHeldRef, PersonalDelegate, PolicyBinding,
+		PricingAlias, PricingConfigRevision, PricingOverride, Project,
+		ProjectAppBinding, ProjectContributor, ProjectGitSSHKey, ProjectPreStartHook,
+		ProjectSyncState, ProjectVisitorExclusion, ProjectVisitorRule,
+		ProjectWorkspaceMigration, QuotaAgentOrigin, QuotaPoolObservation,
+		QuotaUsageDaily, QuotaWeightHead, QuotaWeightRevision, RelayInstance,
+		RoleBinding, RoleDefinition, RuleProposal, RunAttribution, RuntimeBroker,
+		RuntimeOrphan, SCIMToken, Schedule, ScheduledEvent, ScheduledExecPollCursor,
+		ScheduledExecRun, Secret, SecretRequest, Skill, SkillInjection, SkillRegistry,
+		SkillVersion, SubscriptionTemplate, SystemOneInstance, Template,
+		TestIdentityDelegation, TestIdentityLoginCode, TestInfraMarker, ThreadGroup,
+		ThreadGroupMember, TrajectoryHarvest, TrajectorySegment, Trigger, TriggerEvent,
+		TriggerFire, TriggerSubjectClaim, UploadSession, UsageBudgetState, UsageEvent,
 		UsageGroupBudgetSeed, UsageGroupMemberRollupDaily, UsageGroupRollupDaily,
 		UsageReservation, UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily,
 		User, UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,

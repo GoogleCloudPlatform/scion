@@ -14,6 +14,7 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/artifactbuildpackversion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/jiraprojectlink"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
@@ -26,16 +27,17 @@ import (
 // ProjectQuery is the builder for querying Project entities.
 type ProjectQuery struct {
 	config
-	ctx                    *QueryContext
-	order                  []project.OrderOption
-	inters                 []Interceptor
-	predicates             []predicate.Project
-	withAgents             *AgentQuery
-	withGitSSHKey          *ProjectGitSSHKeyQuery
-	withAppBinding         *ProjectAppBindingQuery
-	withJiraLink           *JiraProjectLinkQuery
-	withVoiceMemoryEntries *VoiceMemoryEntryQuery
-	modifiers              []func(*sql.Selector)
+	ctx                           *QueryContext
+	order                         []project.OrderOption
+	inters                        []Interceptor
+	predicates                    []predicate.Project
+	withAgents                    *AgentQuery
+	withGitSSHKey                 *ProjectGitSSHKeyQuery
+	withAppBinding                *ProjectAppBindingQuery
+	withJiraLink                  *JiraProjectLinkQuery
+	withVoiceMemoryEntries        *VoiceMemoryEntryQuery
+	withArtifactBuildPackVersions *ArtifactBuildPackVersionQuery
+	modifiers                     []func(*sql.Selector)
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
 	path func(context.Context) (*sql.Selector, error)
@@ -175,6 +177,28 @@ func (_q *ProjectQuery) QueryVoiceMemoryEntries() *VoiceMemoryEntryQuery {
 			sqlgraph.From(project.Table, project.FieldID, selector),
 			sqlgraph.To(voicememoryentry.Table, voicememoryentry.FieldID),
 			sqlgraph.Edge(sqlgraph.O2M, false, project.VoiceMemoryEntriesTable, project.VoiceMemoryEntriesColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryArtifactBuildPackVersions chains the current query on the "artifact_build_pack_versions" edge.
+func (_q *ProjectQuery) QueryArtifactBuildPackVersions() *ArtifactBuildPackVersionQuery {
+	query := (&ArtifactBuildPackVersionClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, selector),
+			sqlgraph.To(artifactbuildpackversion.Table, artifactbuildpackversion.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.ArtifactBuildPackVersionsTable, project.ArtifactBuildPackVersionsColumn),
 		)
 		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
 		return fromU, nil
@@ -369,16 +393,17 @@ func (_q *ProjectQuery) Clone() *ProjectQuery {
 		return nil
 	}
 	return &ProjectQuery{
-		config:                 _q.config,
-		ctx:                    _q.ctx.Clone(),
-		order:                  append([]project.OrderOption{}, _q.order...),
-		inters:                 append([]Interceptor{}, _q.inters...),
-		predicates:             append([]predicate.Project{}, _q.predicates...),
-		withAgents:             _q.withAgents.Clone(),
-		withGitSSHKey:          _q.withGitSSHKey.Clone(),
-		withAppBinding:         _q.withAppBinding.Clone(),
-		withJiraLink:           _q.withJiraLink.Clone(),
-		withVoiceMemoryEntries: _q.withVoiceMemoryEntries.Clone(),
+		config:                        _q.config,
+		ctx:                           _q.ctx.Clone(),
+		order:                         append([]project.OrderOption{}, _q.order...),
+		inters:                        append([]Interceptor{}, _q.inters...),
+		predicates:                    append([]predicate.Project{}, _q.predicates...),
+		withAgents:                    _q.withAgents.Clone(),
+		withGitSSHKey:                 _q.withGitSSHKey.Clone(),
+		withAppBinding:                _q.withAppBinding.Clone(),
+		withJiraLink:                  _q.withJiraLink.Clone(),
+		withVoiceMemoryEntries:        _q.withVoiceMemoryEntries.Clone(),
+		withArtifactBuildPackVersions: _q.withArtifactBuildPackVersions.Clone(),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
 		path: _q.path,
@@ -437,6 +462,17 @@ func (_q *ProjectQuery) WithVoiceMemoryEntries(opts ...func(*VoiceMemoryEntryQue
 		opt(query)
 	}
 	_q.withVoiceMemoryEntries = query
+	return _q
+}
+
+// WithArtifactBuildPackVersions tells the query-builder to eager-load the nodes that are connected to
+// the "artifact_build_pack_versions" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *ProjectQuery) WithArtifactBuildPackVersions(opts ...func(*ArtifactBuildPackVersionQuery)) *ProjectQuery {
+	query := (&ArtifactBuildPackVersionClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withArtifactBuildPackVersions = query
 	return _q
 }
 
@@ -518,12 +554,13 @@ func (_q *ProjectQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Proj
 	var (
 		nodes       = []*Project{}
 		_spec       = _q.querySpec()
-		loadedTypes = [5]bool{
+		loadedTypes = [6]bool{
 			_q.withAgents != nil,
 			_q.withGitSSHKey != nil,
 			_q.withAppBinding != nil,
 			_q.withJiraLink != nil,
 			_q.withVoiceMemoryEntries != nil,
+			_q.withArtifactBuildPackVersions != nil,
 		}
 	)
 	_spec.ScanValues = func(columns []string) ([]any, error) {
@@ -577,6 +614,15 @@ func (_q *ProjectQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Proj
 			func(n *Project) { n.Edges.VoiceMemoryEntries = []*VoiceMemoryEntry{} },
 			func(n *Project, e *VoiceMemoryEntry) {
 				n.Edges.VoiceMemoryEntries = append(n.Edges.VoiceMemoryEntries, e)
+			}); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withArtifactBuildPackVersions; query != nil {
+		if err := _q.loadArtifactBuildPackVersions(ctx, query, nodes,
+			func(n *Project) { n.Edges.ArtifactBuildPackVersions = []*ArtifactBuildPackVersion{} },
+			func(n *Project, e *ArtifactBuildPackVersion) {
+				n.Edges.ArtifactBuildPackVersions = append(n.Edges.ArtifactBuildPackVersions, e)
 			}); err != nil {
 			return nil, err
 		}
@@ -710,6 +756,39 @@ func (_q *ProjectQuery) loadVoiceMemoryEntries(ctx context.Context, query *Voice
 	}
 	query.Where(predicate.VoiceMemoryEntry(func(s *sql.Selector) {
 		s.Where(sql.InValues(s.C(project.VoiceMemoryEntriesColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.ProjectID
+		if fk == nil {
+			return fmt.Errorf(`foreign-key "project_id" is nil for node %v`, n.ID)
+		}
+		node, ok := nodeids[*fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "project_id" returned %v for node %v`, *fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
+}
+func (_q *ProjectQuery) loadArtifactBuildPackVersions(ctx context.Context, query *ArtifactBuildPackVersionQuery, nodes []*Project, init func(*Project), assign func(*Project, *ArtifactBuildPackVersion)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[uuid.UUID]*Project)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+		if init != nil {
+			init(nodes[i])
+		}
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(artifactbuildpackversion.FieldProjectID)
+	}
+	query.Where(predicate.ArtifactBuildPackVersion(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(project.ArtifactBuildPackVersionsColumn), fks...))
 	}))
 	neighbors, err := query.All(ctx)
 	if err != nil {
