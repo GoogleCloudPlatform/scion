@@ -152,6 +152,7 @@ async function settledPages(context: BrowserContext, page: Page): Promise<number
 
 let project = '';
 let htmlArtifactId = '';
+let appArtifactId = '';
 let mdArtifactId = '';
 
 test.describe.configure({ mode: 'serial' });
@@ -166,6 +167,30 @@ test.beforeAll(async () => {
     files: { 'index.html': Buffer.from(HTML_DOC) },
   });
   htmlArtifactId = htmlArt.id;
+
+  const appArt = await publish({
+    project,
+    title: 'Standalone Interactive App',
+    entry: 'index.html',
+    files: {
+      'index.html': Buffer.from(HTML_DOC),
+      'scion-app.json': Buffer.from(
+        JSON.stringify({
+          schemaVersion: 1,
+          actions: {
+            move: {
+              label: 'Move',
+              mode: 'typed',
+              input: {},
+              output: { ok: { kind: 'boolean' } },
+            },
+          },
+          state: { scope: 'shared' },
+        })
+      ),
+    },
+  });
+  appArtifactId = appArt.id;
 
   const mdArt = await publish({
     project,
@@ -243,6 +268,19 @@ test('display-mode: standalone opens HTML and raw artifact views in-app with fix
     const backBtn = page.locator('scion-artifact-standalone-view .back-to-scion-btn');
     await expect(backBtn).toBeVisible();
     await expect(backBtn).toContainText('Back to Scion');
+    await expect(page.locator('scion-artifact-standalone-view .close-btn')).toHaveCount(0);
+
+    // Filename is visually hidden on small screens (390px) while remaining in DOM for assistive tech.
+    const titleEl = page.locator('scion-artifact-standalone-view .standalone-title');
+    await expect(titleEl).toHaveText('index.html');
+    const titleBox = await titleEl.boundingBox();
+    expect(titleBox === null || (titleBox.width <= 1 && titleBox.height <= 1)).toBe(true);
+
+    // Header bar has no horizontal overflow on narrow mobile viewport.
+    const mobileBarOverflow = await page
+      .locator('scion-artifact-standalone-view .standalone-bar')
+      .evaluate((el) => el.scrollWidth > el.clientWidth);
+    expect(mobileBarOverflow).toBe(false);
 
     const iframe = page.locator('scion-artifact-standalone-view .untrusted iframe');
     await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts');
@@ -639,5 +677,122 @@ test('standalone HTML Review at 390x844: full-view handoff, one-tap selection wi
     await setHtmlReviewsExperiment(null);
     await roCtx.close();
     await reviewerCtx.close();
+  }
+});
+
+test('interactive app standalone header shows one Back control, hides filename on 390x844, keeps Confirm: Off visible, and preserves closed panel', async ({
+  browser,
+}) => {
+  const loadResp = {
+    seq: 1,
+    ownerDisplayName: 'Game Agent',
+    ownerAvailability: 'available',
+    digest: 'sha256-standalone-app',
+    actions: [
+      {
+        name: 'move',
+        label: 'Move',
+        mode: 'typed',
+        input: {},
+        output: { ok: { kind: 'boolean' } },
+      },
+    ],
+    enabled: true,
+    binding: 'binding-standalone-app',
+    expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    stateScope: 'shared',
+    state: { board: '---------' },
+    stateRevision: 1,
+  };
+
+  for (const vp of [
+    { width: 390, height: 844, mobile: true },
+    { width: 1280, height: 800, mobile: false },
+  ]) {
+    const context = await browser.newContext({ viewport: { width: vp.width, height: vp.height } });
+    await emulateDisplayModeStandalone(context);
+    await context.addInitScript(() => {
+      const w = window as unknown as { __SCION_FEATURES__?: Record<string, boolean> };
+      w.__SCION_FEATURES__ = { ...(w.__SCION_FEATURES__ ?? {}), 'hub.artifacts_apps': true };
+    });
+    const page = await context.newPage();
+
+    try {
+      await page.route('**/api/v1/artifacts/*/app/load', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(loadResp),
+        });
+      });
+
+      await openArtifact(page, project, appArtifactId);
+      const openFullView = page.locator('scion-page-artifact-detail .standalone-open-view');
+      await expect(openFullView).toBeVisible();
+      await openFullView.click();
+
+      const shell = page.locator('scion-artifact-standalone-view .standalone-shell');
+      await expect(shell).toBeVisible();
+
+      const backBtn = page.locator('scion-artifact-standalone-view .back-to-scion-btn');
+      await expect(backBtn).toBeVisible();
+      await expect(backBtn).toContainText('Back to Scion');
+      await expect(page.locator('scion-artifact-standalone-view .close-btn')).toHaveCount(0);
+
+      // Stateful app starts with panel closed.
+      const appToggle = page.locator('scion-artifact-standalone-view .app-mode-toggle');
+      await expect(appToggle).toBeVisible();
+      await expect(page.locator('scion-artifact-standalone-view scion-app-panel')).toHaveCount(0);
+
+      // Open panel, turn Confirm: Off, then close panel.
+      await appToggle.click();
+      const panel = page.locator('scion-artifact-standalone-view scion-app-panel');
+      await expect(panel).toBeVisible();
+      await panel.locator('[data-app-autoconfirm-toggle]').click();
+      const confirmOffBtn = page.locator(
+        'scion-artifact-standalone-view [data-app-toolbar-confirm-off]'
+      );
+      await expect(confirmOffBtn).toBeVisible();
+      await appToggle.click();
+      await expect(panel).toHaveCount(0);
+
+      // Verify filename visibility, Confirm: Off visibility, and zero header overflow.
+      const titleEl = page.locator('scion-artifact-standalone-view .standalone-title');
+      await expect(titleEl).toHaveText('index.html');
+      const titleBox = await titleEl.boundingBox();
+      if (vp.mobile) {
+        expect(titleBox === null || (titleBox.width <= 1 && titleBox.height <= 1)).toBe(true);
+      } else {
+        expect(titleBox).not.toBeNull();
+        expect(titleBox!.width).toBeGreaterThan(20);
+        expect(titleBox!.height).toBeGreaterThan(10);
+      }
+
+      const bar = page.locator('scion-artifact-standalone-view .standalone-bar');
+      const hasOverflow = await bar.evaluate((el) => el.scrollWidth > el.clientWidth);
+      expect(hasOverflow).toBe(false);
+
+      for (const btn of [backBtn, appToggle, confirmOffBtn]) {
+        const box = await btn.boundingBox();
+        expect(box).not.toBeNull();
+        expect(box!.x).toBeGreaterThanOrEqual(0);
+        expect(box!.x + box!.width).toBeLessThanOrEqual(vp.width + 1);
+      }
+
+      // Close via Back to Scion and reopen: closed panel state and Confirm: Off are preserved.
+      await backBtn.click();
+      await expect(shell).toBeHidden();
+      await openFullView.click();
+      await expect(shell).toBeVisible();
+      await expect(confirmOffBtn).toBeVisible();
+      await expect(panel).toHaveCount(0);
+
+      // Escape also closes the standalone view and returns to artifact detail.
+      await page.keyboard.press('Escape');
+      await expect(shell).toBeHidden();
+      await expect(openFullView).toBeVisible();
+    } finally {
+      await context.close();
+    }
   }
 });

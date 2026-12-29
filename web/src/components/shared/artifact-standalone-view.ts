@@ -23,7 +23,7 @@
  * chrome-less window with no browser Back button or tab switcher. This
  * component renders HTML bundle views (in the shared sandboxed untrusted
  * frame) and inline raw files (images and text) in-app with a fixed
- * "Back to Scion" and close bar so the user can always return.
+ * "Back to Scion" bar so the user can always return.
  */
 
 import { LitElement, html, css, nothing } from 'lit';
@@ -173,8 +173,19 @@ export class ScionArtifactStandaloneView extends LitElement {
         color: var(--scion-text-muted, var(--sl-color-neutral-600));
       }
 
-      .close-btn {
-        flex-shrink: 0;
+      @media (max-width: 640px) {
+        .standalone-title {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          padding: 0;
+          margin: -1px;
+          overflow: hidden;
+          clip: rect(0 0 0 0);
+          clip-path: inset(50%);
+          white-space: nowrap;
+          border: 0;
+        }
       }
 
       .app-mode-toggle {
@@ -440,10 +451,22 @@ export class ScionArtifactStandaloneView extends LitElement {
   ];
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && this.target) {
+    if (!this.target) return;
+    if (e.key === 'Escape') {
       if (this.appState?.pendingProposal) return;
       e.preventDefault();
       this.close();
+      return;
+    }
+    if (e.key === 'Tab' && !this.appState?.pendingProposal) {
+      const root = this.shadowRoot;
+      if (!root || !root.activeElement) return;
+      const focusables = root.querySelectorAll(
+        'button:not([disabled]), sl-button:not([disabled]), sl-icon-button:not([disabled]), a[href], iframe, scion-app-panel'
+      );
+      if (focusables.length === 1) {
+        e.preventDefault();
+      }
     }
   };
 
@@ -820,12 +843,6 @@ export class ScionArtifactStandaloneView extends LitElement {
             : nothing}
           ${this.renderLiveControls()}
           ${t.kind === 'html' && t.app ? this.renderAppModeControl(t.app.seq) : nothing}
-          <sl-icon-button
-            class="close-btn"
-            name="x-lg"
-            label="Close"
-            @click=${this.close}
-          ></sl-icon-button>
         </div>
         <div class="standalone-body">${this.renderBody(t)}</div>
         ${t.kind === 'html' && t.app && this.appState?.panelOpen

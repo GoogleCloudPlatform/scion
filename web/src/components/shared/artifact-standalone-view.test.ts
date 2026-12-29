@@ -57,7 +57,7 @@ describe('scion-artifact-standalone-view', () => {
     expect(el.shadowRoot!.querySelector('.standalone-shell')).toBeNull();
   });
 
-  it('renders an HTML bundle in the sandboxed untrusted frame with fixed Back to Scion and Close controls', async () => {
+  it('renders an HTML bundle in the sandboxed untrusted frame with a single Back to Scion control', async () => {
     const url = 'https://view.example.test/api/v1/artifacts/view/cap-1/index.html';
     const el = mount({
       kind: 'html',
@@ -72,8 +72,12 @@ describe('scion-artifact-standalone-view', () => {
     expect(shell).not.toBeNull();
     expect(shell.getAttribute('role')).toBe('dialog');
 
-    const backBtn = el.shadowRoot!.querySelector('.back-to-scion-btn') as HTMLElement;
+    const backBtns = el.shadowRoot!.querySelectorAll('.back-to-scion-btn');
+    expect(backBtns).toHaveLength(1);
+    const backBtn = backBtns[0] as HTMLElement;
     expect(backBtn.textContent).toContain('Back to Scion');
+    expect(el.shadowRoot!.querySelector('.close-btn')).toBeNull();
+    expect(el.shadowRoot!.querySelector('sl-icon-button[name="x-lg"]')).toBeNull();
 
     const frame = el.shadowRoot!.querySelector('.untrusted iframe')!;
     expect(frame.getAttribute('src')).toBe(url);
@@ -86,11 +90,137 @@ describe('scion-artifact-standalone-view', () => {
     backBtn.click();
     expect(closed).toHaveBeenCalledTimes(1);
 
-    (el.shadowRoot!.querySelector('.close-btn') as HTMLElement).click();
-    expect(closed).toHaveBeenCalledTimes(2);
-
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    expect(closed).toHaveBeenCalledTimes(3);
+    expect(closed).toHaveBeenCalledTimes(2);
+  });
+
+  it('visually hides the filename on small screens while keeping it accessible', () => {
+    const Ctor = customElements.get('scion-artifact-standalone-view') as unknown as {
+      styles?: Array<{ cssText: string }>;
+    };
+    const cssText = (Ctor.styles ?? []).map((s) => s.cssText).join('\n');
+    expect(cssText).toMatch(/@media\s*\(max-width:\s*640px\)\s*\{[^}]*\.standalone-title\s*\{/);
+    expect(cssText).toContain('clip-path: inset(50%)');
+    expect(cssText).not.toContain('.close-btn');
+  });
+
+  it('keeps Confirm: Off visible and preserves closed panel state across standalone reopen', async () => {
+    setFeatureFlag(ARTIFACTS_APPS_FLAG, true);
+    sessionStorage.clear();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/a-confirm/app/load')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                seq: 1,
+                ownerDisplayName: 'Game Agent',
+                ownerAvailability: 'available',
+                digest: 'sha256-confirm',
+                actions: [
+                  {
+                    name: 'move',
+                    label: 'Move',
+                    mode: 'typed',
+                    input: {},
+                    output: { ok: { kind: 'boolean' } },
+                  },
+                ],
+                enabled: true,
+                binding: 'binding-confirm',
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                stateScope: 'shared',
+                state: { board: '---------' },
+                stateRevision: 1,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      })
+    );
+
+    const target: StandaloneArtifactViewTarget = {
+      kind: 'html',
+      title: 'Stateful Game',
+      path: 'index.html',
+      url: 'https://view.example.test/api/v1/artifacts/view/cap-confirm/index.html',
+      owner: 'Game Agent',
+      app: {
+        artifactId: 'a-confirm',
+        seq: 1,
+        isCurrentVersion: true,
+        viewerId: 'u-1',
+        allowedFiles: ['index.html'],
+      },
+    };
+
+    const el = mount(target);
+    await el.updateComplete;
+
+    const mountFrame = async () => {
+      const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+      Object.defineProperty(iframe, 'contentWindow', {
+        value: { postMessage: vi.fn() },
+        configurable: true,
+      });
+      iframe.dispatchEvent(new Event('load'));
+      await vi.waitFor(() => {
+        expect(el.shadowRoot!.querySelector('.app-mode-toggle')).not.toBeNull();
+      });
+    };
+
+    await mountFrame();
+
+    // Stateful app starts with panel closed.
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+
+    // Open panel, enable Confirm: Off, then close panel.
+    (el.shadowRoot!.querySelector('.app-mode-toggle') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-panel')).not.toBeNull();
+    });
+    const panel = el.shadowRoot!.querySelector('scion-app-panel')!;
+    panel.dispatchEvent(
+      new CustomEvent('app-panel-autoconfirm-change', {
+        detail: { enabled: true },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-app-toolbar-confirm-off]')).not.toBeNull();
+    });
+    panel.dispatchEvent(new CustomEvent('app-panel-close', { bubbles: true, composed: true }));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    });
+
+    // Confirm: Off stays visible in the standalone header with no duplicate close button.
+    expect(el.shadowRoot!.querySelector('[data-app-toolbar-confirm-off]')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('.close-btn')).toBeNull();
+
+    // Close and reopen standalone view: panel remains closed and Confirm: Off stays visible.
+    el.target = null;
+    await el.updateComplete;
+    el.target = target;
+    await el.updateComplete;
+    await mountFrame();
+
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-app-toolbar-confirm-off]')).not.toBeNull();
+
+    // Tapping Confirm: Off restores confirmation without opening the panel.
+    (el.shadowRoot!.querySelector('[data-app-toolbar-confirm-off]') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('[data-app-toolbar-confirm-off]')).toBeNull();
+    });
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    sessionStorage.clear();
   });
 
   it('renders a raw image without fetching its text bytes', async () => {
