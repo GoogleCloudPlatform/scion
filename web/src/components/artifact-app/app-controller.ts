@@ -23,7 +23,7 @@
  * - `POST /load` binding resolution & expiry invalidation (binding stays in trusted memory only)
  * - Single-dialog proposal confirmation, cancellation on review gestures/mode changes
  * - `POST /requests` admission + `503 agent_temporarily_unavailable` manual Retry (never auto-replay)
- * - `GET /requests/{id}/wait?after=R` long-polling (stopped on panel close; accepted work survives mode switches)
+ * - `GET /requests/{id}/wait?after=R` long-polling (continues through terminal state when panel closes; accepted work survives mode switches)
  * - Strict mount/generation/version fencing so stale callbacks are always rejected
  */
 
@@ -329,21 +329,18 @@ export class ArtifactAppController {
 
   /**
    * Closes the app panel while preserving Confirm: Off (toolbar indicator
-   * remains visible with one-tap restore). Stops long-polling unless an
-   * active request is tracking closed-panel progress or Confirm: Off is active.
+   * remains visible with one-tap restore). Keeps long-polling active for any
+   * non-terminal request so completion/failure and state updates still settle
+   * while the panel is closed.
    */
   closePanel(): void {
     this.panelOpen = false;
     this.modifyComposerOpen = false;
     this.modifyError = '';
-    if (
-      this.autoConfirm &&
-      this.activeRequest &&
-      !isTerminalAppRequestState(this.activeRequest.state)
-    ) {
+    if (this.activeRequest && !isTerminalAppRequestState(this.activeRequest.state)) {
       this.activeRequestTracksClosed = true;
-    }
-    if (!this.autoConfirm && !this.activeRequestTracksClosed) {
+    } else if (!this.autoConfirm) {
+      this.activeRequestTracksClosed = false;
       this.stopPolling();
     }
     this.emit();
@@ -699,8 +696,9 @@ export class ArtifactAppController {
     if (!req || !this.artifactId) return;
     const expectedArtifact = this.artifactId;
     const expectedReqId = req.id;
-    const expectedMount = this.mountId;
-    const expectedGen = this.generation;
+    const expectedMount = this.activeMountId || this.mountId;
+    const expectedGen = this.activeGeneration || this.generation;
+    const corrId = this.activeCorrelationId;
     this.statusError = '';
     this.emit();
     try {
@@ -717,11 +715,13 @@ export class ArtifactAppController {
       if (typeof latest.currentSeq === 'number' && latest.currentSeq > this.observedCurrentSeq) {
         this.observedCurrentSeq = latest.currentSeq;
       }
-      this.emit();
-      if (latest.state === 'completed' && this.stateDeclared && this.appEnabled) {
-        void this.refreshStateFromLoad(expectedMount, expectedGen);
+      if (isTerminalAppRequestState(latest.state)) {
+        this.stopPolling();
+        this.handleTerminalActiveRequest(latest, expectedMount, expectedGen, corrId);
+        return;
       }
-      if (!isTerminalAppRequestState(latest.state) && this.panelOpen && !this.polling) {
+      this.emit();
+      if ((this.panelOpen || this.autoConfirm || this.activeRequestTracksClosed) && !this.polling) {
         void this.pollActiveRequest();
       }
     } catch (err) {
@@ -934,25 +934,10 @@ export class ArtifactAppController {
           this.observedCurrentSeq = next.currentSeq;
         }
         if (isTerminalAppRequestState(next.state)) {
-          this.activeRequestTracksClosed = false;
-        }
-        this.emit();
-
-        if (isTerminalAppRequestState(next.state)) {
-          // Notify frame ONLY if the exact originating mount & generation is still live.
-          if (this.mountId === expectedMount && this.generation === expectedGen && corrId) {
-            if (next.state === 'completed') {
-              // Phase 1: plain-text answer stays in trusted chrome only.
-              this.bridge.sendCompleted(corrId);
-              if (this.stateDeclared && this.appEnabled) {
-                void this.refreshStateFromLoad(expectedMount, expectedGen);
-              }
-            } else {
-              this.bridge.sendFailed(corrId, next.error || next.state);
-            }
-          }
+          this.handleTerminalActiveRequest(next, expectedMount, expectedGen, corrId);
           break;
         }
+        this.emit();
       }
     } catch (err) {
       if (ctrl.signal.aborted) return;
@@ -971,6 +956,36 @@ export class ArtifactAppController {
       }
       this.polling = false;
       this.emit();
+    }
+  }
+
+  private handleTerminalActiveRequest(
+    req: AppViewerRequestProjection,
+    expectedMount: string,
+    expectedGen: number,
+    corrId: string
+  ): void {
+    this.activeRequestTracksClosed = false;
+    const sameMount = this.mountId === expectedMount && this.generation === expectedGen;
+    const unsettledCorrId = corrId && this.activeCorrelationId === corrId ? corrId : '';
+    if (unsettledCorrId) {
+      this.activeCorrelationId = '';
+    }
+    this.emit();
+
+    if (!sameMount) {
+      return;
+    }
+    if (req.state === 'completed') {
+      if (unsettledCorrId) {
+        // Phase 1: plain-text answer stays in trusted chrome only.
+        this.bridge.sendCompleted(unsettledCorrId);
+      }
+      if (this.stateDeclared && this.appEnabled) {
+        void this.refreshStateFromLoad(expectedMount, expectedGen);
+      }
+    } else if (unsettledCorrId) {
+      this.bridge.sendFailed(unsettledCorrId, req.error || req.state);
     }
   }
 
@@ -1110,21 +1125,47 @@ export class ArtifactAppController {
   }
 
   private async refreshStateFromLoad(expectedMount: string, expectedGen: number): Promise<void> {
-    if (!this.artifactId || this.mountId !== expectedMount || this.generation !== expectedGen) {
-      return;
-    }
-    try {
-      const res = await loadArtifactApp(this.artifactId, {
-        seq: this.seq,
-        mountId: expectedMount,
-        surface: 'web',
-      });
-      if (this.mountId !== expectedMount || this.generation !== expectedGen) {
+    const maxAttempts = 2;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (!this.artifactId || this.mountId !== expectedMount || this.generation !== expectedGen) {
         return;
       }
-      this.applyLoadResponse(res, expectedMount, expectedGen);
-    } catch {
-      // Non-fatal state refresh; completed request result remains visible in chrome.
+      try {
+        const res = await loadArtifactApp(this.artifactId, {
+          seq: this.seq,
+          mountId: expectedMount,
+          surface: 'web',
+        });
+        if (this.mountId !== expectedMount || this.generation !== expectedGen) {
+          return;
+        }
+        this.applyLoadResponse(res, expectedMount, expectedGen);
+        return;
+      } catch (err) {
+        if (this.mountId !== expectedMount || this.generation !== expectedGen) {
+          return;
+        }
+        if (
+          err instanceof AppApiError &&
+          (err.status === 401 || err.status === 403 || err.status === 404)
+        ) {
+          this.handleApiErrorAutoConfirmReset(err);
+          if (err.status === 403 || err.status === 404) {
+            this.appEnabled = false;
+            this.binding = '';
+          }
+          this.statusError = safeAppErrorMessage(err.code);
+          this.emit();
+          return;
+        }
+        if (attempt < maxAttempts) {
+          continue;
+        }
+        this.handleApiErrorAutoConfirmReset(err);
+        const code = err instanceof AppApiError ? err.code : 'request_failed';
+        this.statusError = safeAppErrorMessage(code);
+        this.emit();
+      }
     }
   }
 
