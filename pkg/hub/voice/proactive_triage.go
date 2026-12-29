@@ -475,6 +475,22 @@ func (t *HubProactiveTriager) CountUnreadUpdates(ctx context.Context) (int, bool
 	return count, true, nil
 }
 
+// unreadUpdatesCounterFor adapts (*HubProactiveTriager).CountUnreadUpdates to
+// voiceproto.UnreadUpdatesCounter while preserving incomplete and error
+// results distinct from confirmed zero.
+func unreadUpdatesCounterFor(triager *HubProactiveTriager) voiceproto.UnreadUpdatesCounter {
+	if triager == nil {
+		return nil
+	}
+	return func(ctx context.Context) (voiceproto.UnreadUpdatesCount, error) {
+		count, complete, err := triager.CountUnreadUpdates(ctx)
+		if err != nil {
+			return voiceproto.UnreadUpdatesCount{}, err
+		}
+		return voiceproto.UnreadUpdatesCount{Count: count, Complete: complete}, nil
+	}
+}
+
 func isNewerProactiveRow(cand, prev *store.VoiceProactiveUpdate) bool {
 	if prev == nil {
 		return true

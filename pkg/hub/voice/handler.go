@@ -1035,7 +1035,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			}
 		}
 		proactiveSched.TouchHeartbeat(connCtx)
-		rec.Session.SetProactiveTriager(NewHubProactiveTriager(HubProactiveTriagerConfig{
+		triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
 			Store:        h.cfg.ProactiveStore,
 			Deps:         h.deps,
 			Snapshot:     rec.CurrentAuthSnapshot,
@@ -1043,7 +1043,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			VerifyAccess: h.cfg.VerifyProactiveSourceAccess,
 			PublishWake:  h.cfg.PublishProactiveWake,
 			Clock:        h.cfg.Clock,
-		}))
+		})
+		rec.Session.SetProactiveTriager(triager)
+		rec.Session.SetUnreadUpdatesCounter(unreadUpdatesCounterFor(triager))
 		rec.Session.SetProactiveDigestObserver(
 			proactiveSched.Metrics().RecordDigestHighlightsRead,
 			proactiveSched.Metrics().RecordDigestDefer,
