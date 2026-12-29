@@ -19,6 +19,7 @@ package voice
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -117,6 +118,12 @@ func newGeminiParityMock(t *testing.T, failSynth bool, badTranscript string) *pa
 			pcm[i] = byte(i%250 + 1)
 		}
 		tr := text
+		if idx := strings.IndexByte(tr, '\n'); idx >= 0 {
+			var decoded string
+			if err := json.Unmarshal([]byte(tr[idx+1:]), &decoded); err == nil {
+				tr = decoded
+			}
+		}
 		if badTr != "" {
 			tr = badTr
 		}
@@ -221,6 +228,12 @@ func newOpenAIParityMock(t *testing.T, failSynth bool, badTranscript string) *pa
 			pcm[i] = byte(i%250 + 1)
 		}
 		tr := text
+		if idx := strings.IndexByte(tr, '\n'); idx >= 0 {
+			var decoded string
+			if err := json.Unmarshal([]byte(tr[idx+1:]), &decoded); err == nil {
+				tr = decoded
+			}
+		}
 		if badTr != "" {
 			tr = badTr
 		}

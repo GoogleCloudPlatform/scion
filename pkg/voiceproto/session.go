@@ -334,7 +334,9 @@ type cueStreamState struct {
 type activePlaybackState struct {
 	PlaybackID    string
 	StreamID      uint32
+	Epoch         uint64
 	Generation    uint64
+	AttemptID     string
 	Kind          PlaybackKind
 	MessageIDs    []string
 	Frames        [][]byte
@@ -347,8 +349,15 @@ type activePlaybackState struct {
 	CaptionSpanID string
 	CaptionCorr   captionCorrelation
 	RecapID       string
-	// StartedAt is when this playback began, used to bound the idle grace.
+	// StartedAt is when this playback began, used to bound the idle grace and
+	// Phase 1 pre-generated watchdog window.
 	StartedAt time.Time
+	// GeneratedSentAt is when playback.end(generated) was emitted for this
+	// attempt, anchoring the Phase 2 post-generated drain watchdog window.
+	GeneratedSentAt time.Time
+	// LastProgressAckAt is when LastAckedSeq last strictly advanced via real
+	// forward client progress; duplicate or out-of-order acks never update it.
+	LastProgressAckAt time.Time
 	// SpokenReadback marks a spoken-confirmation readback stream whose
 	// emission and acknowledgements feed the playback fence.
 	SpokenReadback bool
@@ -2726,27 +2735,57 @@ func (s *Session) HandleCardAction(ctx context.Context, msg CardActionMessage) e
 // HandleSessionCancel stops active playback if epoch, generation, and optional
 // playback_id match.
 func (s *Session) HandleSessionCancel(msg SessionCancelMessage) error {
+	_, _, err := s.HandleSessionCancelWithScope(msg)
+	return err
+}
+
+// HandleSessionCancelWithScope stops active playback if epoch, generation, and
+// optional playback_id match, atomically returning the settled active playback
+// scope under the session mutex so callers can bind downstream settlement side
+// effects (such as playback lease attempts) without a pre-capture race.
+func (s *Session) HandleSessionCancelWithScope(msg SessionCancelMessage) (scope PlaybackWatchdogScope, settled bool, err error) {
 	if err := msg.Validate(); err != nil {
-		return err
+		return PlaybackWatchdogScope{}, false, err
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
-		return err
+		return PlaybackWatchdogScope{}, false, err
 	}
 	s.lastActivity = s.clock()
+
+	if msg.PlaybackID != "" {
+		if s.cancelPendingCueLocked(msg.PlaybackID, msg.Generation, "cancelled by client") {
+			return PlaybackWatchdogScope{}, false, nil
+		}
+		if s.activePlayback == nil {
+			return PlaybackWatchdogScope{}, false, nil
+		}
+		if msg.Generation != s.activePlayback.Generation || msg.PlaybackID != s.activePlayback.PlaybackID {
+			s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, "", msg.PlaybackID, "stale_generation_cancel")
+			s.emitErrorLocked(ErrCodeStaleGeneration, fmt.Sprintf("cancel generation %d / playback %q does not match active %d / %q", msg.Generation, msg.PlaybackID, s.activePlayback.Generation, s.activePlayback.PlaybackID), true, "")
+			return PlaybackWatchdogScope{}, false, fmt.Errorf("stale generation %d", msg.Generation)
+		}
+	} else if s.activePlayback != nil && msg.Generation != s.activePlayback.Generation {
+		s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, "", msg.PlaybackID, "stale_generation_cancel")
+		s.emitErrorLocked(ErrCodeStaleGeneration, fmt.Sprintf("cancel generation %d / playback %q does not match active %d / %q", msg.Generation, msg.PlaybackID, s.activePlayback.Generation, s.activePlayback.PlaybackID), true, "")
+		return PlaybackWatchdogScope{}, false, fmt.Errorf("stale generation %d", msg.Generation)
+	}
 
 	s.cancelPendingCuesLocked("cancelled by client")
 	s.clearPendingInboxConfirmLocked()
 	if s.activePlayback == nil {
-		return nil
+		return PlaybackWatchdogScope{}, false, nil
 	}
-	if msg.Generation != s.activePlayback.Generation || (msg.PlaybackID != "" && msg.PlaybackID != s.activePlayback.PlaybackID) {
-		s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, "", msg.PlaybackID, "stale_generation_cancel")
-		s.emitErrorLocked(ErrCodeStaleGeneration, fmt.Sprintf("cancel generation %d / playback %q does not match active %d / %q", msg.Generation, msg.PlaybackID, s.activePlayback.Generation, s.activePlayback.PlaybackID), true, "")
-		return fmt.Errorf("stale generation %d", msg.Generation)
+
+	settledScope := PlaybackWatchdogScope{
+		SessionID:  s.sessionID,
+		Epoch:      s.activePlayback.Epoch,
+		PlaybackID: s.activePlayback.PlaybackID,
+		Generation: s.activePlayback.Generation,
+		AttemptID:  s.activePlayback.AttemptID,
 	}
 
 	if s.activePlayback.Kind == PlaybackKindCatchupRecap {
@@ -2775,7 +2814,7 @@ func (s *Session) HandleSessionCancel(msg SessionCancelMessage) error {
 			Outcome:    RecapOutcomeStopped,
 			Release:    s.takeRecapClaimLocked(),
 		})
-		return nil
+		return settledScope, true, nil
 	}
 
 	canceledPBID := s.activePlayback.PlaybackID
@@ -2788,7 +2827,7 @@ func (s *Session) HandleSessionCancel(msg SessionCancelMessage) error {
 		emitCard:       true,
 	})
 	s.recordDebugPlaybackAckLocked(canceledPBID, PlaybackStatusInterrupted, DebugReasonClientCancelled, false)
-	return nil
+	return settledScope, true, nil
 }
 
 // HandlePlaybackAck processes client playback progress/completion/interruption.
@@ -2833,6 +2872,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 	case PlaybackAckProgress:
 		if ack.Seq > pb.LastAckedSeq {
 			pb.LastAckedSeq = ack.Seq
+			pb.LastProgressAckAt = s.clock()
 		}
 		s.spokenNoteAckLocked(pb, ack.Seq, false)
 		s.pumpPlaybackFramesLocked()
@@ -3439,6 +3479,34 @@ func (s *Session) emitCueFramesLocked(refID string, frames [][]byte) error {
 // tail at once (barge-in, stop, a new reply or a newer cue). Single-frame cues
 // are left alone. The cue stays pending so the client's late ack is consumed
 // quietly.
+func (s *Session) cancelPendingCueLocked(playbackID string, generation uint64, message string) bool {
+	if !s.connected || !s.reconciled || playbackID == "" {
+		return false
+	}
+	for i := range s.pendingCues {
+		c := &s.pendingCues[i]
+		if c.LastSeq == 0 || c.Cancelled || c.Epoch != s.epoch {
+			continue
+		}
+		if c.PlaybackID != playbackID || c.Generation != generation {
+			continue
+		}
+		c.Cancelled = true
+		_ = s.emitMessageLocked(PlaybackEndMessage{
+			V:           ProtocolVersion,
+			Type:        TypePlaybackEnd,
+			Epoch:       s.epoch,
+			PlaybackID:  c.PlaybackID,
+			Generation:  c.Generation,
+			Reason:      PlaybackEndCancelled,
+			LastSentSeq: c.LastSeq,
+			Message:     message,
+		})
+		return true
+	}
+	return false
+}
+
 func (s *Session) cancelPendingCuesLocked(message string) {
 	if !s.connected || !s.reconciled {
 		return
@@ -4049,7 +4117,9 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 	pb := &activePlaybackState{
 		PlaybackID:   pbID,
 		StreamID:     s.nextStreamID,
+		Epoch:        s.epoch,
 		Generation:   s.generation,
+		AttemptID:    attemptID,
 		Kind:         kind,
 		MessageIDs:   slices.Clone(messageIDs),
 		Frames:       frames,
@@ -4145,7 +4215,9 @@ func (s *Session) resumePlaybackLocked(prev *activePlaybackState, resumeFromSeq 
 	pb := &activePlaybackState{
 		PlaybackID:    prev.PlaybackID,
 		StreamID:      s.nextStreamID,
+		Epoch:         s.epoch,
 		Generation:    s.generation,
+		AttemptID:     prev.AttemptID,
 		Kind:          prev.Kind,
 		MessageIDs:    slices.Clone(prev.MessageIDs),
 		Frames:        prev.Frames,
@@ -4155,6 +4227,7 @@ func (s *Session) resumePlaybackLocked(prev *activePlaybackState, resumeFromSeq 
 		CaptionText:   prev.CaptionText,
 		CaptionSpanID: prev.CaptionSpanID,
 		CaptionCorr:   prev.CaptionCorr,
+		StartedAt:     s.clock(),
 	}
 
 	if err := s.emitMessageLocked(PlaybackStartMessage{
@@ -4311,6 +4384,7 @@ func (s *Session) pumpPlaybackFramesLocked() {
 	// Strict invariant: this does NOT mark the reply completed!
 	if pb.LastSentSeq == lastFrameIdx && !pb.GeneratedSent {
 		pb.GeneratedSent = true
+		pb.GeneratedSentAt = s.clock()
 		_ = s.emitMessageLocked(PlaybackEndMessage{
 			V:           ProtocolVersion,
 			Type:        TypePlaybackEnd,
