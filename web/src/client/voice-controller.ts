@@ -1937,6 +1937,9 @@ export class VoiceController {
     this.audioEngine.unlockPlayback?.();
     if (this.connectionState === 'connected') {
       const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      if (this.micState === 'mic_off') {
+        this.lastUserHesitating = false;
+      }
       this.wsClient.sendActivityUpdate(
         visible ? 'active' : 'background',
         this.micState,
@@ -1944,7 +1947,7 @@ export class VoiceController {
         {
           visible,
           audio_ready: visible,
-          user_hesitating: this.lastUserHesitating,
+          user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
         }
       );
       this.audioReady = true;
@@ -2447,6 +2450,7 @@ export class VoiceController {
     this.hotwordArmed = false;
     this.localListening = false;
     this.micState = 'mic_off';
+    this.lastUserHesitating = false;
     this.hotwordState =
       reason === 'unavailable'
         ? 'unavailable'
@@ -2470,7 +2474,8 @@ export class VoiceController {
         this.wsClient.sendActivityUpdate(
           reason === 'hidden' ? 'away' : 'active',
           'mic_off',
-          this.currentRoutePath()
+          this.currentRoutePath(),
+          { user_hesitating: false }
         );
       }
       this.notify();
@@ -3296,6 +3301,7 @@ export class VoiceController {
     this.inputStartSent = false;
     this.activeTrigger = null;
     this.micState = 'mic_off';
+    this.lastUserHesitating = false;
 
     // Immediately stop every MediaStreamTrack and disconnect worklet nodes.
     if (captureSession) {
@@ -3319,7 +3325,8 @@ export class VoiceController {
       this.wsClient.sendActivityUpdate(
         this.awayWhileHidden ? 'away' : 'active',
         'mic_off',
-        this.currentRoutePath()
+        this.currentRoutePath(),
+        { user_hesitating: false }
       );
     }
 
@@ -3430,7 +3437,8 @@ export class VoiceController {
       this.wsClient.sendActivityUpdate(
         this.awayWhileHidden ? 'away' : 'active',
         'mic_off',
-        this.currentRoutePath()
+        this.currentRoutePath(),
+        { user_hesitating: false }
       );
     }
 
@@ -3469,10 +3477,15 @@ export class VoiceController {
       this.heartbeatTimer = null;
       return;
     }
+    const micOffOrAway = this.awayWhileHidden || this.micState === 'mic_off';
+    if (micOffOrAway) {
+      this.lastUserHesitating = false;
+    }
     const ok = this.wsClient.sendActivityUpdate(
       this.awayWhileHidden ? 'away' : this.micState === 'sending' ? 'talking' : 'active',
       this.micState,
-      this.currentRoutePath()
+      this.currentRoutePath(),
+      micOffOrAway ? { user_hesitating: false } : undefined
     );
     if (!ok) this.handleAutoTransportLoss();
   }
@@ -3579,7 +3592,7 @@ export class VoiceController {
           if (token !== this.captureToken) return;
           this.diagnosticsStore.recordFirstCaptureFrame();
           this.inputMeter.onFrame(pcm, meta?.sourcePeak);
-          this.processListeningFrame(pcm);
+          this.processListeningFrame(pcm, token);
         }
       );
       if (token !== this.captureToken) {
@@ -3637,11 +3650,20 @@ export class VoiceController {
   }
 
   /** Runs one captured frame through the endpointer and the single commit authority. */
-  private processListeningFrame(pcm: Uint8Array): void {
+  private processListeningFrame(pcm: Uint8Array, token = this.captureToken): void {
     const endpointer = this.endpointer;
     const gate = this.gate;
     const outbox = this.outbox;
-    if (!endpointer || !gate || !outbox || !this.autoListening) return;
+    if (
+      token !== this.captureToken ||
+      !endpointer ||
+      !gate ||
+      !outbox ||
+      !this.autoListening ||
+      this.micState === 'mic_off'
+    ) {
+      return;
+    }
 
     endpointer.setPlaybackActive(this.playbackActive);
     const events = endpointer.push(pcm);
@@ -3668,6 +3690,7 @@ export class VoiceController {
       }
     }
     if (gate.isOpen && this.checkWallClockLength()) return;
+    if (token !== this.captureToken || !this.autoListening) return;
     const hesitating = gate.isOpen || (endpointer.currentSegmentMs ?? 0) > 0;
     if (hesitating !== this.lastUserHesitating) {
       this.lastUserHesitating = hesitating;
@@ -3812,6 +3835,7 @@ export class VoiceController {
     this.autoListening = false;
     this.activeTrigger = null;
     this.micState = 'mic_off';
+    this.lastUserHesitating = false;
     this.endpointer = null;
     this.longMessageWarning = false;
     this.lastTurnPhase = 'idle';
@@ -3848,6 +3872,7 @@ export class VoiceController {
     this.endpointer = null;
     this.autoListening = false;
     this.autoSession = false;
+    this.lastUserHesitating = false;
     this.micOffNoticePending = false;
     this.longMessageWarning = false;
     this.unsentUtteranceIds = [];
@@ -6991,7 +7016,10 @@ export class VoiceController {
   private readonly handleVisibilityChange = (): void => {
     const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     const visible = !hidden;
-    if (hidden) this.outputInterrupted = false;
+    if (hidden) {
+      this.outputInterrupted = false;
+      this.lastUserHesitating = false;
+    }
     if (this.autoListening || this.isAutoTurnMode() || this.awayWhileHidden) {
       if (hidden) {
         // Hands-free: leaving the tab ends capture at once and withholds playback.
@@ -7005,15 +7033,21 @@ export class VoiceController {
         });
       } else if (this.awayWhileHidden) {
         this.awayWhileHidden = false;
+        if (this.micState === 'mic_off') {
+          this.lastUserHesitating = false;
+        }
         this.wsClient.sendActivityUpdate('active', this.micState, this.currentRoutePath(), {
           visible: true,
           audio_ready: this.audioReady,
-          user_hesitating: this.lastUserHesitating,
+          user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
         });
         // Foreground state is restored; give the Hub fresh proof right away.
         this.syncReadinessAfterVisibility(true);
       }
       return;
+    }
+    if (this.micState === 'mic_off') {
+      this.lastUserHesitating = false;
     }
     this.wsClient.sendActivityUpdate(
       visible ? 'active' : 'background',
@@ -7022,7 +7056,7 @@ export class VoiceController {
       {
         visible,
         audio_ready: visible && this.audioReady,
-        user_hesitating: this.lastUserHesitating,
+        user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
       }
     );
     this.syncReadinessAfterVisibility(visible);
