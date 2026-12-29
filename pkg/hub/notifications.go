@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/eventbus"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sessionstall"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -77,6 +78,17 @@ type NotificationDispatcher struct {
 	// nil means off (AC 8).
 	idleSuspendGateFn func() bool
 
+	// sessionStartStallGateFn reports whether
+	// lifecycle.session_start_stall_detection is enabled; nil means off.
+	sessionStartStallGateFn func() bool
+
+	// stallNotifyCooldown bounds restart-flap STALLED notifications per
+	// (agent_id, stall_reason) to at most once per DefaultFireNotifyCooldown.
+	stallNotifyCooldown sessionstall.StallNotifyCooldown
+
+	// nowFn returns the current time for cooldown checks; nil uses time.Now.
+	nowFn func() time.Time
+
 	// autoSuspendThresholdFn returns the configured threshold duration for
 	// an automatic suspension reason (idle or stalled); nil means unknown.
 	autoSuspendThresholdFn func(reason state.SuspendReason) time.Duration
@@ -105,6 +117,17 @@ type dispatchedNoticeRecord struct {
 
 func (nd *NotificationDispatcher) deliveryMarker() agentDeliveryMarker {
 	return gatedDeliveryMarker{store: nd.store, gate: nd.idleSuspendGateFn}
+}
+
+func (nd *NotificationDispatcher) sessionStartStallEnabled() bool {
+	return nd.sessionStartStallGateFn != nil && nd.sessionStartStallGateFn()
+}
+
+func (nd *NotificationDispatcher) now() time.Time {
+	if nd.nowFn != nil {
+		return nd.nowFn()
+	}
+	return time.Now()
 }
 
 // offerAutoWake offers a suspended subscriber to autoWakeFn.
@@ -240,11 +263,6 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 		projectSubs = nil
 	}
 
-	allSubs := append(agentSubs, projectSubs...)
-	if len(allSubs) == 0 {
-		return
-	}
-
 	// Suspended agents match on phase ("suspended"), never on a retained
 	// activity such as completed, idle, or harness_error. Halted and stopped
 	// agents ignore retained non-terminal activities (such as completed) so
@@ -253,16 +271,44 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 	// (ERROR, DELETED) still take precedence. Running agents match on activity
 	// and fall back to phase when activity is empty.
 	matchStatus := notificationEventStatus(statusEvt)
+	sessionStallEligible := nd.sessionStartStallEnabled() &&
+		strings.EqualFold(matchStatus, string(state.ActivityStalled))
+
+	allSubs := append(agentSubs, projectSubs...)
+	if len(allSubs) == 0 && !sessionStallEligible {
+		return
+	}
 
 	var watchedAgent *store.Agent
 	var watchedLoaded bool
 	var idleChecked bool
 	var idleSuppressed bool
 
+	// For session-start timeout STALLED events (when the experiment is ON),
+	// check the per-(agent_id, stall_reason) 1h restart-flap cooldown before
+	// dispatching to any subscriber or owner fallback (design §5.3).
+	isSessionStartTimeout := false
+	var sessionStallReason string
+	if sessionStallEligible {
+		a := nd.loadWatchedAgent(ctx, statusEvt.AgentID, &watchedAgent, &watchedLoaded)
+		if sessionstall.IsSessionStartTimeout(a) {
+			isSessionStartTimeout = true
+			sessionStallReason = *a.StallReason
+			if nd.stallNotifyCooldown.IsActive(a.ID, sessionStallReason, nd.now()) {
+				nd.log.Debug("Suppressing restart-flap STALLED notification during cooldown",
+					"agent_id", a.ID, "stall_reason", sessionStallReason)
+				return
+			}
+		} else if len(allSubs) == 0 {
+			return
+		}
+	}
+
 	// Deduplicate: one notification per (subscriber_type, subscriber_id).
 	// Agent-scoped subscriptions are checked first since they are more specific.
 	seen := make(map[string]bool)
 	dispatched := false
+	dispatchedSessionStall := false
 	for i := range allSubs {
 		sub := &allSubs[i]
 
@@ -334,7 +380,50 @@ func (nd *NotificationDispatcher) handleEvent(evt Event) {
 
 		seen[dedupeKey] = true
 		dispatched = true
-		nd.storeAndDispatch(ctx, sub, statusEvt, watchedAgent, watchedLoaded, periodAnchor)
+		if nd.storeAndDispatch(ctx, sub, statusEvt, watchedAgent, watchedLoaded, periodAnchor) && isSessionStartTimeout {
+			dispatchedSessionStall = true
+		}
+	}
+
+	// Owner/creator fallback for session-start timeout STALLED notifications
+	// when req.Notify == false or no matching subscription already notified the
+	// creator/owner (design §5.1, §7).
+	if isSessionStartTimeout && watchedAgent != nil {
+		if fallbackSub := nd.resolveSessionStallOwnerSubscription(ctx, watchedAgent); fallbackSub != nil {
+			dedupeKey := fallbackSub.SubscriberType + ":" + fallbackSub.SubscriberID
+			if !seen[dedupeKey] {
+				var periodAnchor *time.Time
+				if strings.EqualFold(watchedAgent.Phase, string(state.PhaseRunning)) &&
+					strings.EqualFold(watchedAgent.Activity, matchStatus) &&
+					watchedAgent.ActivitySince != nil &&
+					!watchedAgent.ActivitySince.IsZero() {
+					t := watchedAgent.ActivitySince.UTC()
+					periodAnchor = &t
+				}
+				shouldNotify := true
+				lastNotif, err := nd.store.GetLastNotification(ctx, fallbackSub.ID, statusEvt.AgentID)
+				if err != nil {
+					nd.log.Error("Failed to get last notification for session-stall owner fallback",
+						"subscriptionID", fallbackSub.ID, "agent_id", statusEvt.AgentID, "error", err)
+					shouldNotify = false
+				} else if lastNotif != nil && strings.EqualFold(lastNotif.Status, matchStatus) {
+					if !perPeriodShouldNotify(periodAnchor, lastNotif) {
+						shouldNotify = false
+					}
+				}
+				if shouldNotify {
+					seen[dedupeKey] = true
+					dispatched = true
+					if nd.storeAndDispatch(ctx, fallbackSub, statusEvt, watchedAgent, true, periodAnchor) {
+						dispatchedSessionStall = true
+					}
+				}
+			}
+		}
+	}
+
+	if isSessionStartTimeout && dispatchedSessionStall {
+		nd.stallNotifyCooldown.Record(watchedAgent.ID, sessionStallReason, nd.now(), DefaultFireNotifyCooldown)
 	}
 	if dispatched &&
 		state.Phase(statusEvt.Phase) != state.PhaseStarting &&
@@ -666,6 +755,7 @@ func (nd *NotificationDispatcher) deliverDeletedNotification(ctx context.Context
 }
 
 // storeAndDispatch creates a notification record and dispatches it to the subscriber.
+// It reports whether a new notification record was persisted and dispatched.
 func (nd *NotificationDispatcher) storeAndDispatch(
 	ctx context.Context,
 	sub *store.NotificationSubscription,
@@ -673,7 +763,7 @@ func (nd *NotificationDispatcher) storeAndDispatch(
 	watchedAgent *store.Agent,
 	watchedLoaded bool,
 	periodAnchor *time.Time,
-) {
+) bool {
 	ctx, span := tracer.Start(ctx, "hub.notification.dispatch")
 	defer span.End()
 	span.SetAttributes(
@@ -685,7 +775,7 @@ func (nd *NotificationDispatcher) storeAndDispatch(
 	if watchedLoaded {
 		agent = watchedAgent
 		if agent == nil {
-			return
+			return false
 		}
 	} else {
 		var err error
@@ -695,11 +785,11 @@ func (nd *NotificationDispatcher) storeAndDispatch(
 				nd.log.Debug("Skipping notification for deleted agent",
 					"subscriptionID", sub.ID, "agent_id", evt.AgentID,
 					"status", strings.ToUpper(notificationEventStatus(evt)))
-				return
+				return false
 			}
 			nd.log.Error("Failed to get agent for notification",
 				"agent_id", evt.AgentID, "error", err)
-			return
+			return false
 		}
 	}
 	if deletedOrDeleteHeld(agent) {
@@ -707,7 +797,7 @@ func (nd *NotificationDispatcher) storeAndDispatch(
 			"subscriptionID", sub.ID, "agent_id", evt.AgentID,
 			"deletion_state", agent.DeletionState, "deleted_at", agent.DeletedAt,
 			"status", strings.ToUpper(notificationEventStatus(evt)))
-		return
+		return false
 	}
 
 	// Skip stale status events that predate this subscription. This prevents
@@ -722,20 +812,20 @@ func (nd *NotificationDispatcher) storeAndDispatch(
 			nd.log.Debug("Skipping notification for stale event predating subscription",
 				"subscriptionID", sub.ID, "agent_id", evt.AgentID,
 				"activityTime", activityTime, "subscriptionCreatedAt", sub.CreatedAt)
-			return
+			return false
 		}
 	}
 
 	message := nd.formatEventMessage(evt, agent)
-	if !nd.claimStateChangeNotice(sub, evt, agent, message, time.Now()) {
+	if !nd.claimStateChangeNotice(sub, evt, agent, message, nd.now()) {
 		nd.log.Debug("Deduplicating identical state-change notification",
 			"subscriptionID", sub.ID, "agent_id", evt.AgentID,
 			"subscriber", sub.SubscriberType+":"+sub.SubscriberID,
 			"status", strings.ToUpper(notificationEventStatus(evt)))
-		return
+		return false
 	}
 
-	nd.storeAndDispatchMessageWithAnchor(ctx, sub, evt, agent, message, periodAnchor)
+	return nd.storeAndDispatchMessageWithAnchor(ctx, sub, evt, agent, message, periodAnchor)
 }
 
 // storeAndDispatchForAgent persists a notification for evt and dispatches it
@@ -769,6 +859,11 @@ func (nd *NotificationDispatcher) formatEventMessage(evt AgentStatusEvent, agent
 		autoWakes := nd.idleSuspendGateFn != nil && nd.idleSuspendGateFn()
 		return formatSuspendedNotificationMessage(agent, reason, threshold, autoWakes, preActivity)
 	}
+	if strings.EqualFold(status, string(state.ActivityStalled)) &&
+		nd.sessionStartStallEnabled() &&
+		sessionstall.IsSessionStartTimeout(agent) {
+		return sessionstall.FormatStalledNotification(agent, state.ReadyDeadline)
+	}
 	return formatNotificationMessage(agent, status)
 }
 
@@ -797,12 +892,13 @@ func (nd *NotificationDispatcher) storeAndDispatchMessage(ctx context.Context, s
 	nd.storeAndDispatchMessageWithAnchor(ctx, sub, evt, agent, message, nil)
 }
 
-func (nd *NotificationDispatcher) storeAndDispatchMessageWithAnchor(ctx context.Context, sub *store.NotificationSubscription, evt AgentStatusEvent, agent *store.Agent, message string, periodAnchor *time.Time) {
+func (nd *NotificationDispatcher) storeAndDispatchMessageWithAnchor(ctx context.Context, sub *store.NotificationSubscription, evt AgentStatusEvent, agent *store.Agent, message string, periodAnchor *time.Time) bool {
 	notif := nd.storeNotificationWithAnchor(ctx, sub, evt, message, periodAnchor)
 	if notif == nil {
-		return
+		return false
 	}
 	nd.dispatchStoredNotification(ctx, sub, notif, agent)
+	return true
 }
 
 // storeNotification persists a notification row for evt with message and

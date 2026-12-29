@@ -83,10 +83,12 @@ func (e *waitReadyTimeoutError) Unwrap() error {
 
 // readyProbe is one observation of the agent's state for --wait-ready.
 type readyProbe struct {
-	Phase    string
-	Activity string
+	Phase               string
+	Activity            string
+	StalledFromActivity string
+	StallReason         string
 	// Message is the Hub's status message: the reason when the agent is
-	// in harness_error or in phase error.
+	// in harness_error, session-stalled, or in phase error.
 	Message string
 	// LegacyStatus is true when only the legacy Status string was
 	// available (a Hub without phase/activity fields); a running agent
@@ -133,6 +135,10 @@ func waitForAgentAcceptsInput(ctx context.Context, opts waitReadyOptions) (ready
 			}
 			if as.Phase == state.PhaseRunning && as.Activity == state.ActivityDegenerateOutput {
 				return p, fmt.Errorf("agent '%s' emitted degenerate output while waiting for it to accept input%s", opts.AgentName, waitReadyReason(p.Message))
+			}
+			if as.Phase == state.PhaseRunning && as.Activity == state.ActivityStalled &&
+				(p.StallReason == "session_start_timeout" || p.StalledFromActivity == string(state.ActivityInitializing)) {
+				return p, fmt.Errorf("agent '%s' stalled before harness reached SessionStart while waiting for it to accept input%s", opts.AgentName, waitReadyReason(p.Message))
 			}
 			if as.AcceptsInput() || (p.LegacyStatus && as.Phase == state.PhaseRunning) {
 				return p, nil
@@ -207,5 +213,15 @@ func hubReadyProbe(a *hubclient.Agent) readyProbe {
 		phase, activity := hubStatusToPhaseActivity(a.Status)
 		return readyProbe{Phase: phase, Activity: activity, LegacyStatus: true}
 	}
-	return readyProbe{Phase: a.Phase, Activity: a.Activity, Message: a.Message}
+	var stallReason string
+	if a.StallReason != nil {
+		stallReason = *a.StallReason
+	}
+	return readyProbe{
+		Phase:               a.Phase,
+		Activity:            a.Activity,
+		StalledFromActivity: a.StalledFromActivity,
+		StallReason:         stallReason,
+		Message:             a.Message,
+	}
 }

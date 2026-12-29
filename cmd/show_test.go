@@ -251,6 +251,19 @@ func TestPrintAgentShowText_ReasonsAndEdgeCases(t *testing.T) {
 			},
 		},
 		{
+			name: "stalled session_start_timeout shows clearer subtitle",
+			info: api.AgentInfo{
+				Slug:                "worker-3b",
+				Phase:               "running",
+				Activity:            "stalled",
+				StalledFromActivity: "initializing",
+				StallReason:         "session_start_timeout",
+			},
+			wantContains: []string{
+				"stalled (harness did not start session — check auth/logs)",
+			},
+		},
+		{
 			name: "provisioned only shows created (not started)",
 			info: api.AgentInfo{
 				Slug:            "worker-4",

@@ -181,6 +181,49 @@ func TestWaitForAgentAcceptsInput_QuotaExhausted(t *testing.T) {
 	assert.Contains(t, err.Error(), "retry after 5m")
 }
 
+func TestWaitForAgentAcceptsInput_SessionStartStall(t *testing.T) {
+	fastWaitReadyPoll(t)
+	reason := "session_start_timeout"
+	p := hubReadyProbe(&hubclient.Agent{
+		Phase:               "running",
+		Activity:            "stalled",
+		StalledFromActivity: "initializing",
+		StallReason:         &reason,
+		Message:             "session_start_timeout: Please log in\x1b[2J",
+	})
+	assert.Equal(t, "initializing", p.StalledFromActivity)
+	assert.Equal(t, reason, p.StallReason)
+
+	_, err := waitForAgentAcceptsInput(context.Background(), waitReadyOptions{
+		AgentName: "a1",
+		Get: probeSequence(
+			readyProbe{Phase: "running", Activity: "initializing"},
+			p,
+		),
+		Timeout: 5 * time.Second,
+	})
+	require.Error(t, err)
+	var te *waitReadyTimeoutError
+	assert.False(t, errors.As(err, &te), "a session-start stall is not a timeout")
+	assert.Equal(t, 1, exitCodeFor(err))
+	assert.Contains(t, err.Error(), "agent 'a1' stalled before harness reached SessionStart")
+	assert.Contains(t, err.Error(), "Please log in")
+	assert.NotContains(t, err.Error(), "\x1b")
+
+	// Also fails cleanly when StalledFromActivity == "initializing" even without StallReason.
+	_, err = waitForAgentAcceptsInput(context.Background(), waitReadyOptions{
+		AgentName: "a2",
+		Get: probeSequence(readyProbe{
+			Phase:               "running",
+			Activity:            "stalled",
+			StalledFromActivity: "initializing",
+		}),
+		Timeout: 5 * time.Second,
+	})
+	require.Error(t, err)
+	assert.Equal(t, 1, exitCodeFor(err))
+}
+
 // The Hub's message reaches the probe, and a crash's reason is part of
 // the error when the agent leaves the running phase.
 func TestWaitForAgentAcceptsInput_ErrorPhaseCarriesReason(t *testing.T) {

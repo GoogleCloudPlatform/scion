@@ -230,6 +230,63 @@ func (s *Server) notifyThirdPartyLifecycleAction(ctx context.Context, agent *sto
 		})
 }
 
+// resolveAgentPrincipalSubscriber resolves principalID as a user first, then
+// as a live, non-deleted, non-self agent in the same project as agent.
+func (nd *NotificationDispatcher) resolveAgentPrincipalSubscriber(ctx context.Context, agent *store.Agent, principalID string) (subscriberType, subscriberID string, ok bool) {
+	if agent == nil || principalID == "" {
+		return "", "", false
+	}
+	_, err := nd.store.GetUser(ctx, principalID)
+	switch {
+	case err == nil:
+		return store.SubscriberTypeUser, principalID, true
+	case !errors.Is(err, store.ErrNotFound):
+		nd.log.Warn("Failed to look up agent principal as user for notification fallback",
+			"agent_id", agent.ID, "principal_id", principalID, "error", err)
+		return "", "", false
+	default:
+		principalAgent, gerr := nd.store.GetAgent(ctx, principalID)
+		if gerr != nil || principalAgent == nil || !principalAgent.DeletedAt.IsZero() ||
+			principalAgent.ProjectID != agent.ProjectID || principalAgent.ID == agent.ID {
+			nd.log.Debug("Agent principal is not a live same-project agent; fallback skipped",
+				"agent_id", agent.ID, "principal_id", principalID, "error", gerr)
+			return "", "", false
+		}
+		return store.SubscriberTypeAgent, principalAgent.Slug, true
+	}
+}
+
+// resolveSessionStallOwnerSubscription resolves a synthetic creator/owner
+// fallback subscription for a session-start timeout STALLED notification
+// (design §5.1, §7). It tries agent.CreatedBy first and falls back to
+// agent.OwnerID if CreatedBy is empty or cannot be resolved to a user or a
+// live same-project agent.
+func (nd *NotificationDispatcher) resolveSessionStallOwnerSubscription(ctx context.Context, agent *store.Agent) *store.NotificationSubscription {
+	if agent == nil {
+		return nil
+	}
+	var subscriberType, subscriberID string
+	var ok bool
+	if agent.CreatedBy != "" {
+		subscriberType, subscriberID, ok = nd.resolveAgentPrincipalSubscriber(ctx, agent, agent.CreatedBy)
+	}
+	if !ok && agent.OwnerID != "" && agent.OwnerID != agent.CreatedBy {
+		subscriberType, subscriberID, ok = nd.resolveAgentPrincipalSubscriber(ctx, agent, agent.OwnerID)
+	}
+	if !ok {
+		return nil
+	}
+	return &store.NotificationSubscription{
+		ID:                store.CreatorFallbackSubscriptionID,
+		Scope:             store.SubscriptionScopeAgent,
+		AgentID:           agent.ID,
+		ProjectID:         agent.ProjectID,
+		SubscriberType:    subscriberType,
+		SubscriberID:      subscriberID,
+		TriggerActivities: []string{strings.ToUpper(string(state.ActivityStalled))},
+	}
+}
+
 // resolveThirdPartyCreatorSubscription resolves the notification subscription
 // to use when notifying agent's creator of a third-party stop/suspend.
 //
@@ -241,25 +298,9 @@ func (s *Server) notifyThirdPartyLifecycleAction(ctx context.Context, agent *sto
 // if the creator cannot be resolved to a user or a live agent in the same
 // project.
 func (nd *NotificationDispatcher) resolveThirdPartyCreatorSubscription(ctx context.Context, agent *store.Agent, status string, matchExistingSub bool) *store.NotificationSubscription {
-	var subscriberType, subscriberID string
-	_, err := nd.store.GetUser(ctx, agent.CreatedBy)
-	switch {
-	case err == nil:
-		subscriberType = store.SubscriberTypeUser
-		subscriberID = agent.CreatedBy
-	case !errors.Is(err, store.ErrNotFound):
-		nd.log.Warn("Failed to look up agent creator as user for third-party lifecycle notice",
-			"agent_id", agent.ID, "created_by", agent.CreatedBy, "error", err)
+	subscriberType, subscriberID, ok := nd.resolveAgentPrincipalSubscriber(ctx, agent, agent.CreatedBy)
+	if !ok {
 		return nil
-	default:
-		creator, gerr := nd.store.GetAgent(ctx, agent.CreatedBy)
-		if gerr != nil || !creator.DeletedAt.IsZero() || creator.ProjectID != agent.ProjectID {
-			nd.log.Debug("Agent creator is not a live agent of its project; third-party lifecycle notice skipped",
-				"agent_id", agent.ID, "created_by", agent.CreatedBy, "error", gerr)
-			return nil
-		}
-		subscriberType = store.SubscriberTypeAgent
-		subscriberID = creator.Slug
 	}
 
 	if matchExistingSub {

@@ -288,8 +288,12 @@ func formatShowActivity(info api.AgentInfo) string {
 		return ""
 	}
 	label := state.Activity(info.Activity).DisplayLabel()
-	if state.Activity(info.Activity) == state.ActivityStalled && info.StalledFromActivity != "" {
-		label = fmt.Sprintf("%s (was %s)", label, state.Activity(info.StalledFromActivity).DisplayLabel())
+	if state.Activity(info.Activity) == state.ActivityStalled {
+		if info.StallReason == "session_start_timeout" {
+			label = "stalled (harness did not start session — check auth/logs)"
+		} else if info.StalledFromActivity != "" {
+			label = fmt.Sprintf("%s (was %s)", label, state.Activity(info.StalledFromActivity).DisplayLabel())
+		}
 	}
 	return label
 }

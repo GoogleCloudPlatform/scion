@@ -734,6 +734,9 @@ func hubAgentToAgentInfo(a hubclient.Agent) api.AgentInfo {
 
 		StalledFromActivity: a.StalledFromActivity,
 	}
+	if a.StallReason != nil {
+		info.StallReason = *a.StallReason
+	}
 	if a.Deletion != nil {
 		info.DeletionState = a.Deletion.State
 		info.DeletionCode = a.Deletion.Code
@@ -1344,11 +1347,15 @@ func formatAgentLastActivity(a api.AgentInfo, t time.Time) string {
 			label += ": " + truncateRunes(safeTableCell(a.Detail.Message), lastActivityReasonMaxRunes, true)
 		}
 	case state.ActivityStalled:
-		if a.StalledFromActivity != "" {
-			label = fmt.Sprintf("%s (was %s)", a.Activity, state.Activity(a.StalledFromActivity).DisplayLabel())
-		}
-		if a.Detail != nil && a.Detail.Message == state.StalledNoHookActivityHint {
-			label += ": " + a.Detail.Message
+		if a.StallReason == "session_start_timeout" {
+			label = "stalled (harness did not start session — check auth/logs)"
+		} else {
+			if a.StalledFromActivity != "" {
+				label = fmt.Sprintf("%s (was %s)", a.Activity, state.Activity(a.StalledFromActivity).DisplayLabel())
+			}
+			if a.Detail != nil && a.Detail.Message == state.StalledNoHookActivityHint {
+				label += ": " + a.Detail.Message
+			}
 		}
 	default:
 		return formatLastActivity(a.Activity, t)

@@ -2629,12 +2629,12 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 	}
 
 	// Guard against TOCTOU races on the locked row: if a concurrent
-	// SessionStart or Harness ready already confirmed the session, drop a
-	// Hub-authored session-start stall transition so it cannot overwrite the
-	// live session.
+	// SessionStart or Harness ready already confirmed the session, or the row
+	// has already moved out of initializing, drop a Hub-authored session-start
+	// stall transition so it cannot overwrite the live session.
 	if su.Activity == string(state.ActivityStalled) &&
 		su.StalledFromActivity == string(state.ActivityInitializing) &&
-		current.SessionConfirmedAt != nil {
+		(current.SessionConfirmedAt != nil || current.Activity != string(state.ActivityInitializing)) {
 		su.Activity = ""
 		su.StalledFromActivity = ""
 		su.StallReason = nil
