@@ -22,6 +22,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -286,6 +288,104 @@ func authEquivAdmitVoice(t *testing.T, srv *Server, bearer, agentTok string) (co
 	return voiceCtx, admit
 }
 
+// checkAuthEquivHTTPStatus enforces that gotStatus belongs to the explicitly
+// permitted HTTP status set for a route outcome, so unexpected 500s or 2xxs
+// never collapse into a policy denial.
+func checkAuthEquivHTTPStatus(route string, gotStatus int, permitted ...int) string {
+	for _, want := range permitted {
+		if gotStatus == want {
+			return ""
+		}
+	}
+	return fmt.Sprintf("%s returned unexpected HTTP status %d (permitted: %v)", route, gotStatus, permitted)
+}
+
+// checkAuthEquivRecallDecision strictly distinguishes allowed recall results,
+// intentional policy denials ("deny_empty" vs "deny_forbidden"), and unexpected
+// errors, while always requiring zero facts on any denied outcome.
+func checkAuthEquivRecallDecision(facts recall.Facts, err error, wantMode string) string {
+	switch wantMode {
+	case "allow":
+		if err != nil {
+			return fmt.Sprintf("ReadRecall unexpected error on allow: %v", err)
+		}
+		if facts.Status != recall.StatusOK || len(facts.Facts) == 0 {
+			return fmt.Sprintf("ReadRecall allow expected StatusOK with facts, got status=%s facts=%d", facts.Status, len(facts.Facts))
+		}
+		return ""
+	case "deny_empty":
+		if err != nil {
+			return fmt.Sprintf("ReadRecall deny_empty must not return error: %v", err)
+		}
+		if len(facts.Facts) != 0 {
+			return fmt.Sprintf("ReadRecall deny_empty leaked %d facts", len(facts.Facts))
+		}
+		if facts.Status != recall.StatusEmpty {
+			return fmt.Sprintf("ReadRecall deny_empty expected status=%s, got %s", recall.StatusEmpty, facts.Status)
+		}
+		return ""
+	case "deny_forbidden":
+		if len(facts.Facts) != 0 {
+			return fmt.Sprintf("ReadRecall deny_forbidden leaked %d facts", len(facts.Facts))
+		}
+		if !errors.Is(err, hubdelegate.ErrForbidden) {
+			return fmt.Sprintf("ReadRecall deny_forbidden expected ErrForbidden, got err=%v status=%s", err, facts.Status)
+		}
+		return ""
+	default:
+		return fmt.Sprintf("invalid wantMode %q", wantMode)
+	}
+}
+
+// checkAuthEquivDispatchDelta enforces exact dispatcher side-effect counts
+// (1 on allow, 0 on deny).
+func checkAuthEquivDispatchDelta(surface string, delta int, wantAllowed bool) string {
+	want := 0
+	if wantAllowed {
+		want = 1
+	}
+	if delta != want {
+		return fmt.Sprintf("%s dispatch delta = %d, want %d (allowed=%t)", surface, delta, want, wantAllowed)
+	}
+	return ""
+}
+
+// TestAuthEquivalence_HarnessControls_RejectUnexpectedErrorsAndDispatches
+// verifies that synthetic 500/202 statuses, unexpected ReadRecall errors or
+// leaked facts on denial, and dispatch-on-denial side effects are rejected by
+// the tightened equivalence harness helpers.
+func TestAuthEquivalence_HarnessControls_RejectUnexpectedErrorsAndDispatches(t *testing.T) {
+	// 1. Unexpected HTTP 500 and 202 must fail deny status checks.
+	assert.NotEmpty(t, checkAuthEquivHTTPStatus("POST /api/v1/delegate/messages", http.StatusInternalServerError, http.StatusForbidden))
+	assert.NotEmpty(t, checkAuthEquivHTTPStatus("POST /api/v1/delegate/messages", http.StatusAccepted, http.StatusForbidden))
+	assert.NotEmpty(t, checkAuthEquivHTTPStatus("GET /api/v1/delegate/replies", http.StatusInternalServerError, http.StatusOK))
+	assert.NotEmpty(t, checkAuthEquivHTTPStatus("GET /api/v1/voice/ws", http.StatusInternalServerError, http.StatusForbidden))
+	assert.NotEmpty(t, checkAuthEquivHTTPStatus("GET /api/v1/voice/ws", http.StatusAccepted, http.StatusForbidden))
+	assert.Empty(t, checkAuthEquivHTTPStatus("POST /api/v1/delegate/messages", http.StatusForbidden, http.StatusForbidden))
+
+	// 2. Unexpected ReadRecall errors and leaked facts on denial must fail.
+	assert.NotEmpty(t, checkAuthEquivRecallDecision(recall.Facts{}, errors.New("synthetic store failure"), "deny_forbidden"))
+	assert.NotEmpty(t, checkAuthEquivRecallDecision(recall.Facts{}, errors.New("synthetic store failure"), "deny_empty"))
+	assert.NotEmpty(t, checkAuthEquivRecallDecision(
+		recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{{Ref: "f1"}}},
+		hubdelegate.ErrForbidden,
+		"deny_forbidden",
+	))
+	assert.NotEmpty(t, checkAuthEquivRecallDecision(
+		recall.Facts{Status: recall.StatusEmpty, Facts: []recall.Fact{{Ref: "f1"}}},
+		nil,
+		"deny_empty",
+	))
+	assert.Empty(t, checkAuthEquivRecallDecision(recall.Facts{}, hubdelegate.ErrForbidden, "deny_forbidden"))
+	assert.Empty(t, checkAuthEquivRecallDecision(recall.Facts{Status: recall.StatusEmpty}, nil, "deny_empty"))
+
+	// 3. Dispatch-on-denial (and missing dispatch on allow) must fail.
+	assert.NotEmpty(t, checkAuthEquivDispatchDelta("POST /api/v1/delegate/messages", 1, false))
+	assert.NotEmpty(t, checkAuthEquivDispatchDelta("POST /api/v1/delegate/messages", 0, true))
+	assert.Empty(t, checkAuthEquivDispatchDelta("POST /api/v1/delegate/messages", 0, false))
+	assert.Empty(t, checkAuthEquivDispatchDelta("POST /api/v1/delegate/messages", 1, true))
+}
+
 // ---------------------------------------------------------------------------
 // 1. Outbound Send & Target Resolution Equivalence
 // ---------------------------------------------------------------------------
@@ -301,8 +401,9 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 		// setup seeds the caller, target agent, and returns the caller's web JWT,
 		// admitted Voice request context + AuthSnapshot (captured before any
 		// mid-session mutation), target project, and target agent.
-		setup func(t *testing.T, srv *Server, s store.Store) (bearer string, voiceCtx context.Context, snap hubvoice.AuthSnapshot, proj *store.Project, target *store.Agent)
-		want  bool
+		setup          func(t *testing.T, srv *Server, s store.Store) (bearer string, voiceCtx context.Context, snap hubvoice.AuthSnapshot, proj *store.Project, target *store.Agent)
+		want           bool
+		wantHTTPStatus int
 	}
 
 	seedBase := func(t *testing.T, srv *Server, s store.Store, msgMode string) (proj *store.Project, owner *store.User, ag *store.Agent) {
@@ -363,7 +464,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: true,
+			want:           true,
+			wantHTTPStatus: http.StatusOK,
 		},
 		{
 			name: "project_admin_allowed",
@@ -376,7 +478,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: true,
+			want:           true,
+			wantHTTPStatus: http.StatusOK,
 		},
 		{
 			name: "project_member_with_ancestry_allowed",
@@ -387,7 +490,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: true,
+			want:           true,
+			wantHTTPStatus: http.StatusOK,
 		},
 		{
 			name: "project_member_without_ancestry_denied",
@@ -400,7 +504,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusForbidden,
 		},
 		{
 			name: "project_viewer_denied",
@@ -413,7 +518,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusForbidden,
 		},
 		{
 			name: "outsider_without_project_role_denied",
@@ -425,7 +531,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusForbidden,
 		},
 		{
 			name: "admin_view_as_member_without_project_role_denied",
@@ -437,7 +544,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusForbidden,
 		},
 		{
 			name: "admin_view_as_member_with_project_admin_role_allowed",
@@ -450,7 +558,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: true,
+			want:           true,
+			wantHTTPStatus: http.StatusOK,
 		},
 		{
 			name: "project_access_revoked_mid_session_denied",
@@ -465,7 +574,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.NoError(t, s.DeleteRoleBinding(context.Background(), bindingID))
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusForbidden,
 		},
 		{
 			name: "project_access_revoked_then_restored_allowed",
@@ -480,7 +590,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				authEquivBindProjectRole(t, s, pAdmin.ID, proj.ID, store.ProjectRoleAdmin)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: true,
+			want:           true,
+			wantHTTPStatus: http.StatusOK,
 		},
 		{
 			name: "agent_message_mode_none_denied_for_owner",
@@ -491,7 +602,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusForbidden,
 		},
 		{
 			name: "agent_message_mode_none_denied_for_super_admin",
@@ -503,7 +615,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusForbidden,
 		},
 		{
 			name: "agent_message_mode_owner_non_ancestor_member_denied",
@@ -516,7 +629,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusForbidden,
 		},
 		{
 			name: "agent_message_mode_owner_ancestor_with_project_access_allowed",
@@ -527,7 +641,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: true,
+			want:           true,
+			wantHTTPStatus: http.StatusOK,
 		},
 		{
 			name: "agent_message_mode_direct_non_ancestor_member_denied",
@@ -540,7 +655,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusForbidden,
 		},
 		{
 			name: "agent_message_mode_direct_ancestor_with_project_access_allowed",
@@ -551,7 +667,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.Equal(t, http.StatusOK, admit.Status)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: true,
+			want:           true,
+			wantHTTPStatus: http.StatusOK,
 		},
 		{
 			name: "deleted_agent_denied",
@@ -563,7 +680,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.NoError(t, s.DeleteAgent(context.Background(), ag.ID))
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusNotFound,
 		},
 		{
 			name: "suspended_user_mid_session_denied",
@@ -576,7 +694,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.NoError(t, s.UpdateUser(context.Background(), owner))
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusForbidden,
 		},
 		{
 			name: "inactive_invited_user_mid_session_denied",
@@ -589,7 +708,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.NoError(t, s.UpdateUser(context.Background(), owner))
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusUnauthorized,
 		},
 		{
 			name: "deleted_user_mid_session_denied",
@@ -601,7 +721,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				require.NoError(t, s.DeleteUser(context.Background(), owner.ID))
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusUnauthorized,
 		},
 		{
 			name: "experiment_voice_mode_disabled_denied",
@@ -613,7 +734,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 				setServerExperimentDefault(t, srv, experiments.VoiceMode, false)
 				return tok, vCtx, admit.Snapshot, proj, ag
 			},
-			want: false,
+			want:           false,
+			wantHTTPStatus: http.StatusNotFound,
 		},
 	}
 
@@ -657,6 +779,19 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 			voiceDispatchAllowed := voiceRec.Outcome == voiceproto.ToolOutcomeAccepted
 			voiceDispatched := spy.dispatchedCount() - beforeVoice
 
+			// Pin exact HTTP status and Voice outcomes (rejecting 500s, 202s,
+			// ambiguous/unknown outcomes, or unexpected errors).
+			assert.Empty(t, checkAuthEquivHTTPStatus("POST /api/v1/delegate/messages", httpRec.Code, tc.wantHTTPStatus), "body=%s", httpRec.Body.String())
+			if tc.want {
+				assert.Equal(t, voiceproto.ResolveOutcomeResolved, resolveRes.Outcome, "Voice ResolveDelegateTarget reason=%s", resolveRes.Reason)
+				assert.Equal(t, voiceproto.ToolOutcomeAccepted, voiceRec.Outcome, "Voice DispatchDelegate reason=%s", voiceRec.Reason)
+				assert.NotEmpty(t, voiceRec.MessageID, "allowed Voice DispatchDelegate must return MessageID")
+			} else {
+				assert.Equal(t, voiceproto.ResolveOutcomeDenied, resolveRes.Outcome, "Voice ResolveDelegateTarget reason=%s", resolveRes.Reason)
+				assert.Equal(t, voiceproto.ToolOutcomeDenied, voiceRec.Outcome, "Voice DispatchDelegate reason=%s", voiceRec.Reason)
+				assert.Empty(t, voiceRec.MessageID, "denied Voice DispatchDelegate must not return MessageID")
+			}
+
 			// Core equivalence assertions: HTTP delegate and Voice Mode must agree.
 			assert.Equal(t, tc.want, httpAllowed, "HTTP POST /api/v1/delegate/messages status=%d body=%s", httpRec.Code, httpRec.Body.String())
 			assert.Equal(t, tc.want, voiceResolveAllowed, "Voice ResolveDelegateTarget outcome=%s reason=%s", resolveRes.Outcome, resolveRes.Reason)
@@ -664,13 +799,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 			assert.Equal(t, httpAllowed, voiceDispatchAllowed, "HTTP delegate and Voice Mode dispatch diverged")
 			assert.Equal(t, httpAllowed, voiceResolveAllowed, "HTTP delegate and Voice Mode target resolution diverged")
 
-			if tc.want {
-				assert.Equal(t, 1, httpDispatched, "allowed HTTP delegate send must dispatch once")
-				assert.Equal(t, 1, voiceDispatched, "allowed Voice Mode send must dispatch once")
-			} else {
-				assert.Equal(t, 0, httpDispatched, "denied HTTP delegate send must not dispatch")
-				assert.Equal(t, 0, voiceDispatched, "denied Voice Mode send must not dispatch")
-			}
+			assert.Empty(t, checkAuthEquivDispatchDelta("HTTP POST /api/v1/delegate/messages", httpDispatched, tc.want))
+			assert.Empty(t, checkAuthEquivDispatchDelta("Voice DispatchDelegate", voiceDispatched, tc.want))
 		})
 	}
 }
@@ -790,9 +920,12 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 	}
 
 	type replyCase struct {
-		name  string
-		setup func(t *testing.T) (f replyFixture, bearer string, voiceCtx context.Context, snap hubvoice.AuthSnapshot, expectCrossUserAckDenied bool)
-		want  bool
+		name              string
+		setup             func(t *testing.T) (f replyFixture, bearer string, voiceCtx context.Context, snap hubvoice.AuthSnapshot, expectCrossUserAckDenied bool)
+		want              bool
+		wantRepliesStatus int
+		wantSourceStatus  int
+		wantRecallMode    string // "allow" | "deny_empty" | "deny_forbidden"
 	}
 
 	cases := []replyCase{
@@ -802,7 +935,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				f := seedReplyFixture(t, false, true, false)
 				return f, f.ownerBearer, f.ownerVoiceCtx, f.ownerSnapshot, false
 			},
-			want: true,
+			want:              true,
+			wantRepliesStatus: http.StatusOK,
+			wantSourceStatus:  http.StatusOK,
+			wantRecallMode:    "allow",
 		},
 		{
 			name: "cross_user_same_project_member_denied",
@@ -823,7 +959,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				require.Equal(t, http.StatusOK, admit.Status)
 				return f, bobTok, vCtx, admit.Snapshot, true
 			},
-			want: false,
+			want:              false,
+			wantRepliesStatus: http.StatusOK, // filtered empty list for non-owner
+			wantSourceStatus:  http.StatusNotFound,
+			wantRecallMode:    "deny_empty",
 		},
 		{
 			name: "cross_user_outsider_denied",
@@ -843,7 +982,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				require.Equal(t, http.StatusOK, admit.Status)
 				return f, carolTok, vCtx, admit.Snapshot, true
 			},
-			want: false,
+			want:              false,
+			wantRepliesStatus: http.StatusOK, // filtered empty list for non-owner
+			wantSourceStatus:  http.StatusNotFound,
+			wantRecallMode:    "deny_empty",
 		},
 		{
 			name: "owner_project_access_revoked_denied",
@@ -852,7 +994,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				require.NoError(t, f.s.DeleteRoleBinding(context.Background(), f.ownerBinding))
 				return f, f.ownerBearer, f.ownerVoiceCtx, f.ownerSnapshot, false
 			},
-			want: false,
+			want:              false,
+			wantRepliesStatus: http.StatusOK, // filtered empty list when target access revoked
+			wantSourceStatus:  http.StatusNotFound,
+			wantRecallMode:    "deny_empty",
 		},
 		{
 			name: "owner_agent_message_mode_none_denied",
@@ -862,7 +1007,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				require.NoError(t, f.s.UpdateAgent(context.Background(), f.agent))
 				return f, f.ownerBearer, f.ownerVoiceCtx, f.ownerSnapshot, false
 			},
-			want: false,
+			want:              false,
+			wantRepliesStatus: http.StatusOK, // filtered empty list when message_mode=none
+			wantSourceStatus:  http.StatusNotFound,
+			wantRecallMode:    "deny_empty",
 		},
 		{
 			name: "owner_deleted_agent_denied",
@@ -871,7 +1019,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				require.NoError(t, f.s.DeleteAgent(context.Background(), f.agent.ID))
 				return f, f.ownerBearer, f.ownerVoiceCtx, f.ownerSnapshot, false
 			},
-			want: false,
+			want:              false,
+			wantRepliesStatus: http.StatusOK, // filtered empty list when agent deleted
+			wantSourceStatus:  http.StatusNotFound,
+			wantRecallMode:    "deny_empty",
 		},
 		{
 			name: "owner_suspended_mid_session_denied",
@@ -881,7 +1032,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				require.NoError(t, f.s.UpdateUser(context.Background(), f.owner))
 				return f, f.ownerBearer, f.ownerVoiceCtx, f.ownerSnapshot, false
 			},
-			want: false,
+			want:              false,
+			wantRepliesStatus: http.StatusForbidden,
+			wantSourceStatus:  http.StatusForbidden,
+			wantRecallMode:    "deny_forbidden",
 		},
 		{
 			name: "owner_invited_inactive_mid_session_denied",
@@ -891,7 +1045,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				require.NoError(t, f.s.UpdateUser(context.Background(), f.owner))
 				return f, f.ownerBearer, f.ownerVoiceCtx, f.ownerSnapshot, false
 			},
-			want: false,
+			want:              false,
+			wantRepliesStatus: http.StatusUnauthorized,
+			wantSourceStatus:  http.StatusUnauthorized,
+			wantRecallMode:    "deny_forbidden",
 		},
 		{
 			name: "owner_deleted_mid_session_denied",
@@ -900,7 +1057,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				require.NoError(t, f.s.DeleteUser(context.Background(), f.owner.ID))
 				return f, f.ownerBearer, f.ownerVoiceCtx, f.ownerSnapshot, false
 			},
-			want: false,
+			want:              false,
+			wantRepliesStatus: http.StatusUnauthorized,
+			wantSourceStatus:  http.StatusUnauthorized,
+			wantRecallMode:    "deny_forbidden",
 		},
 		{
 			name: "admin_owner_view_as_member_without_project_role_denied",
@@ -908,7 +1068,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				f := seedReplyFixture(t, true, false, true)
 				return f, f.ownerBearer, f.ownerVoiceCtx, f.ownerSnapshot, false
 			},
-			want: false,
+			want:              false,
+			wantRepliesStatus: http.StatusOK, // filtered empty list under view_as_member without project role
+			wantSourceStatus:  http.StatusNotFound,
+			wantRecallMode:    "deny_empty",
 		},
 		{
 			name: "admin_owner_view_as_member_with_project_role_allowed",
@@ -916,7 +1079,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				f := seedReplyFixture(t, true, true, true)
 				return f, f.ownerBearer, f.ownerVoiceCtx, f.ownerSnapshot, false
 			},
-			want: true,
+			want:              true,
+			wantRepliesStatus: http.StatusOK,
+			wantSourceStatus:  http.StatusOK,
+			wantRecallMode:    "allow",
 		},
 		{
 			name: "experiment_voice_mode_disabled_denied",
@@ -925,7 +1091,10 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				setServerExperimentDefault(t, f.srv, experiments.VoiceMode, false)
 				return f, f.ownerBearer, f.ownerVoiceCtx, f.ownerSnapshot, false
 			},
-			want: false,
+			want:              false,
+			wantRepliesStatus: http.StatusNotFound,
+			wantSourceStatus:  http.StatusNotFound,
+			wantRecallMode:    "deny_forbidden",
 		},
 	}
 
@@ -934,8 +1103,9 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 			f, bearer, voiceCtx, snap, checkCrossUserAck := tc.setup(t)
 			vDeps := voiceDeps{s: f.srv}
 
-			// 1. HTTP GET /api/v1/delegate/replies
+			// 1. HTTP GET /api/v1/delegate/replies (pin exact permitted status)
 			httpListRec := authEquivDoHTTP(t, f.srv, http.MethodGet, "/api/v1/delegate/replies", bearer, "", nil)
+			assert.Empty(t, checkAuthEquivHTTPStatus("GET /api/v1/delegate/replies", httpListRec.Code, tc.wantRepliesStatus), "body=%s", httpListRec.Body.String())
 			httpListHasReply := false
 			if httpListRec.Code == http.StatusOK {
 				var resp hubdelegate.ListRepliesResponse
@@ -947,8 +1117,9 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 				}
 			}
 
-			// 2. HTTP GET /api/v1/delegate/sources/{replyMsgID}
+			// 2. HTTP GET /api/v1/delegate/sources/{replyMsgID} (pin exact permitted status)
 			httpSrcRec := authEquivDoHTTP(t, f.srv, http.MethodGet, "/api/v1/delegate/sources/"+f.replyMsgID, bearer, "", nil)
+			assert.Empty(t, checkAuthEquivHTTPStatus("GET /api/v1/delegate/sources/{id}", httpSrcRec.Code, tc.wantSourceStatus), "body=%s", httpSrcRec.Body.String())
 			httpSrcAllowed := httpSrcRec.Code == http.StatusOK
 
 			// 3. Voice Mode ListPendingReplies & ResolvePendingReply
@@ -963,7 +1134,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 			_, voiceResolveAllowed, err := vDeps.ResolvePendingReply(voiceCtx, snap, f.replyID)
 			require.NoError(t, err)
 
-			// 4. Voice Mode ReadRecall (KindReplies)
+			// 4. Voice Mode ReadRecall (KindReplies): distinguish policy denial
+			// from unexpected errors and enforce zero facts on every deny row.
 			facts, recallErr := vDeps.ReadRecall(voiceCtx, snap, recall.Query{
 				Requests: []recall.FactRequest{{
 					Kind:        recall.KindReplies,
@@ -972,6 +1144,7 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 					Limit:       5,
 				}},
 			})
+			assert.Empty(t, checkAuthEquivRecallDecision(facts, recallErr, tc.wantRecallMode))
 			voiceRecallAllowed := recallErr == nil && facts.Status == recall.StatusOK && len(facts.Facts) > 0
 
 			// Equivalence assertions across all HTTP delegate and Voice Mode read surfaces.
@@ -982,6 +1155,7 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 			assert.Equal(t, tc.want, voiceRecallAllowed, "Voice ReadRecall status=%s err=%v", facts.Status, recallErr)
 
 			if !tc.want {
+				assert.Empty(t, facts.Facts, "denied Voice ReadRecall must return zero facts")
 				assert.NotContains(t, httpListRec.Body.String(), secretReplyBody, "denied HTTP replies list must not leak body")
 				assert.NotContains(t, httpSrcRec.Body.String(), secretReplyBody, "denied HTTP source reopen must not leak body")
 			}
@@ -1011,7 +1185,8 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_CredentialsAndProactiveSource(
 	t.Run("credential_admission_matrix", func(t *testing.T) {
 		ctx := context.Background()
 		srv, s := testServer(t)
-		srv.dispatcher = &authEquivSpyDispatcher{}
+		spy := &authEquivSpyDispatcher{}
+		srv.dispatcher = spy
 		setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
 
 		alice := &store.User{
@@ -1081,96 +1256,110 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_CredentialsAndProactiveSource(
 		uatWrongProject := authEquivMintUAT(t, s, alice.ID, projB.ID, []string{"project:read", "agent:message"})
 
 		type credCase struct {
-			name             string
-			experimentOn     bool
-			bearer           string
-			agentTok         string
-			wantDelegateGet  bool
-			wantDelegateSend bool
-			wantVoiceAdmit   bool
-			policyNote       string
+			name                   string
+			experimentOn           bool
+			bearer                 string
+			agentTok               string
+			wantDelegateGetStatus  int
+			wantDelegateSendStatus int
+			wantVoiceWSStatus      int
+			wantVoiceAdmitStatus   int
+			wantVoiceStanding      hubvoice.StandingResult
+			policyNote             string
 		}
 
 		cases := []credCase{
 			{
-				name:             "interactive_web_session_jwt",
-				experimentOn:     true,
-				bearer:           aliceWebJWT,
-				wantDelegateGet:  true,
-				wantDelegateSend: true,
-				wantVoiceAdmit:   true,
+				name:                   "interactive_web_session_jwt",
+				experimentOn:           true,
+				bearer:                 aliceWebJWT,
+				wantDelegateGetStatus:  http.StatusOK,
+				wantDelegateSendStatus: http.StatusOK,
+				wantVoiceWSStatus:      http.StatusBadRequest, // admitted; reaches WebSocket upgrade check
+				wantVoiceAdmitStatus:   http.StatusOK,
+				wantVoiceStanding:      hubvoice.StandingAllowed,
 			},
 			{
-				name:             "anonymous_unauthenticated",
-				experimentOn:     true,
-				wantDelegateGet:  false,
-				wantDelegateSend: false,
-				wantVoiceAdmit:   false,
+				name:                   "anonymous_unauthenticated",
+				experimentOn:           true,
+				wantDelegateGetStatus:  http.StatusUnauthorized,
+				wantDelegateSendStatus: http.StatusUnauthorized,
+				wantVoiceWSStatus:      http.StatusUnauthorized,
+				wantVoiceAdmitStatus:   http.StatusUnauthorized,
 			},
 			{
-				name:             "agent_jwt",
-				experimentOn:     true,
-				agentTok:         agentTok,
-				wantDelegateGet:  false,
-				wantDelegateSend: false,
-				wantVoiceAdmit:   false,
+				name:                   "agent_jwt",
+				experimentOn:           true,
+				agentTok:               agentTok,
+				wantDelegateGetStatus:  http.StatusForbidden,
+				wantDelegateSendStatus: http.StatusForbidden,
+				wantVoiceWSStatus:      http.StatusForbidden,
+				wantVoiceAdmitStatus:   http.StatusForbidden,
 			},
 			{
-				name:             "scoped_uat_with_agent_message_in_project",
-				experimentOn:     true,
-				bearer:           uatAuthorized,
-				wantDelegateGet:  false, // SessionOnly(ReasonInteractiveState)
-				wantDelegateSend: true,  // authzop delegate.message.send explicitly admits CredentialScopedUAT
-				wantVoiceAdmit:   false, // SessionOnly(ReasonInteractiveState)
-				policyNote:       "intentional policy difference: POST /api/v1/delegate/messages admits CredentialScopedUAT while GET /api/v1/delegate and /api/v1/voice/ws are SessionOnly",
+				name:                   "scoped_uat_with_agent_message_in_project",
+				experimentOn:           true,
+				bearer:                 uatAuthorized,
+				wantDelegateGetStatus:  http.StatusForbidden, // SessionOnly(ReasonInteractiveState)
+				wantDelegateSendStatus: http.StatusOK,        // authzop delegate.message.send explicitly admits CredentialScopedUAT
+				wantVoiceWSStatus:      http.StatusForbidden, // SessionOnly(ReasonInteractiveState)
+				wantVoiceAdmitStatus:   http.StatusForbidden,
+				policyNote:             "intentional policy difference: POST /api/v1/delegate/messages admits CredentialScopedUAT while GET /api/v1/delegate and /api/v1/voice/ws are SessionOnly",
 			},
 			{
-				name:             "scoped_uat_missing_agent_message_scope",
-				experimentOn:     true,
-				bearer:           uatReadOnly,
-				wantDelegateGet:  false,
-				wantDelegateSend: false,
-				wantVoiceAdmit:   false,
+				name:                   "scoped_uat_missing_agent_message_scope",
+				experimentOn:           true,
+				bearer:                 uatReadOnly,
+				wantDelegateGetStatus:  http.StatusForbidden,
+				wantDelegateSendStatus: http.StatusForbidden,
+				wantVoiceWSStatus:      http.StatusForbidden,
+				wantVoiceAdmitStatus:   http.StatusForbidden,
 			},
 			{
-				name:             "scoped_uat_wrong_project_boundary",
-				experimentOn:     true,
-				bearer:           uatWrongProject,
-				wantDelegateGet:  false,
-				wantDelegateSend: false,
-				wantVoiceAdmit:   false,
+				name:                   "scoped_uat_wrong_project_boundary",
+				experimentOn:           true,
+				bearer:                 uatWrongProject,
+				wantDelegateGetStatus:  http.StatusForbidden,
+				wantDelegateSendStatus: http.StatusForbidden,
+				wantVoiceWSStatus:      http.StatusForbidden,
+				wantVoiceAdmitStatus:   http.StatusForbidden,
 			},
 			{
-				name:             "suspended_user_jwt",
-				experimentOn:     true,
-				bearer:           suspWebJWT,
-				wantDelegateGet:  false,
-				wantDelegateSend: false,
-				wantVoiceAdmit:   false,
+				name:                   "suspended_user_jwt",
+				experimentOn:           true,
+				bearer:                 suspWebJWT,
+				wantDelegateGetStatus:  http.StatusForbidden,
+				wantDelegateSendStatus: http.StatusForbidden,
+				wantVoiceWSStatus:      http.StatusForbidden,
+				wantVoiceAdmitStatus:   http.StatusForbidden,
 			},
 			{
-				name:             "invited_inactive_user_jwt",
-				experimentOn:     true,
-				bearer:           invWebJWT,
-				wantDelegateGet:  false,
-				wantDelegateSend: false,
-				wantVoiceAdmit:   false,
+				name:                   "invited_inactive_user_jwt",
+				experimentOn:           true,
+				bearer:                 invWebJWT,
+				wantDelegateGetStatus:  http.StatusUnauthorized,
+				wantDelegateSendStatus: http.StatusUnauthorized,
+				wantVoiceWSStatus:      http.StatusUnauthorized,
+				wantVoiceAdmitStatus:   http.StatusUnauthorized,
 			},
 			{
-				name:             "deleted_user_jwt",
-				experimentOn:     true,
-				bearer:           deletedWebJWT,
-				wantDelegateGet:  false,
-				wantDelegateSend: false,
-				wantVoiceAdmit:   false,
+				name:                   "deleted_user_jwt",
+				experimentOn:           true,
+				bearer:                 deletedWebJWT,
+				wantDelegateGetStatus:  http.StatusUnauthorized,
+				wantDelegateSendStatus: http.StatusUnauthorized,
+				wantVoiceWSStatus:      http.StatusUnauthorized,
+				wantVoiceAdmitStatus:   http.StatusUnauthorized,
 			},
 			{
-				name:             "hub_voice_mode_disabled",
-				experimentOn:     false,
-				bearer:           aliceWebJWT,
-				wantDelegateGet:  false,
-				wantDelegateSend: false,
-				wantVoiceAdmit:   false,
+				name:                   "hub_voice_mode_disabled",
+				experimentOn:           false,
+				bearer:                 aliceWebJWT,
+				wantDelegateGetStatus:  http.StatusNotFound,
+				wantDelegateSendStatus: http.StatusNotFound,
+				wantVoiceWSStatus:      http.StatusNotFound,
+				wantVoiceAdmitStatus:   http.StatusOK,
+				wantVoiceStanding:      hubvoice.StandingExperimentDisabled,
 			},
 		}
 
@@ -1180,31 +1369,33 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_CredentialsAndProactiveSource(
 
 				// 1. HTTP GET /api/v1/delegate (session-only)
 				getRec := authEquivDoHTTP(t, srv, http.MethodGet, "/api/v1/delegate", tc.bearer, tc.agentTok, nil)
-				gotDelegateGet := getRec.Code == http.StatusOK
+				assert.Empty(t, checkAuthEquivHTTPStatus("GET /api/v1/delegate", getRec.Code, tc.wantDelegateGetStatus), "body=%s note=%s", getRec.Body.String(), tc.policyNote)
 
 				// 2. HTTP POST /api/v1/delegate/messages (session + scoped UAT)
+				//    with per-row dispatcher delta enforcement (1 on allow, 0 on deny).
+				beforeSend := spy.dispatchedCount()
 				sendRec := authEquivDoHTTP(t, srv, http.MethodPost, "/api/v1/delegate/messages", tc.bearer, tc.agentTok, map[string]any{
 					"agentId": agentA.ID,
 					"message": "cred matrix ping",
 				})
-				gotDelegateSend := sendRec.Code == http.StatusOK
+				sendDelta := spy.dispatchedCount() - beforeSend
+				assert.Empty(t, checkAuthEquivHTTPStatus("POST /api/v1/delegate/messages", sendRec.Code, tc.wantDelegateSendStatus), "body=%s note=%s", sendRec.Body.String(), tc.policyNote)
+				assert.Empty(t, checkAuthEquivDispatchDelta("POST /api/v1/delegate/messages", sendDelta, tc.wantDelegateSendStatus == http.StatusOK), "note=%s", tc.policyNote)
 
 				// 3. Voice Mode HTTP pre-upgrade gate on GET /api/v1/voice/ws.
 				// Without Upgrade: websocket, an admitted request reaches the
-				// WebSocket upgrade requirement (400 invalid_request); any
-				// refusal returns 401, 403, or 404.
+				// WebSocket upgrade requirement (400 invalid_request); denials
+				// must match their exact pinned status (401/403/404).
 				wsRec := authEquivDoHTTP(t, srv, http.MethodGet, "/api/v1/voice/ws", tc.bearer, tc.agentTok, nil)
-				gotVoiceWSAdmit := wsRec.Code == http.StatusBadRequest
+				assert.Empty(t, checkAuthEquivHTTPStatus("GET /api/v1/voice/ws", wsRec.Code, tc.wantVoiceWSStatus), "body=%s note=%s", wsRec.Body.String(), tc.policyNote)
 
 				// 4. Voice Mode AdmitRequest + RecheckStanding via real middleware.
 				vCtx, admit := authEquivAdmitVoice(t, srv, tc.bearer, tc.agentTok)
-				gotVoiceDepsAdmit := admit.Status == http.StatusOK &&
-					voiceDeps{s: srv}.RecheckStanding(vCtx, admit.Snapshot) == hubvoice.StandingAllowed
-
-				assert.Equal(t, tc.wantDelegateGet, gotDelegateGet, "GET /api/v1/delegate code=%d note=%s", getRec.Code, tc.policyNote)
-				assert.Equal(t, tc.wantDelegateSend, gotDelegateSend, "POST /api/v1/delegate/messages code=%d note=%s", sendRec.Code, tc.policyNote)
-				assert.Equal(t, tc.wantVoiceAdmit, gotVoiceWSAdmit, "GET /api/v1/voice/ws code=%d body=%s note=%s", wsRec.Code, wsRec.Body.String(), tc.policyNote)
-				assert.Equal(t, tc.wantVoiceAdmit, gotVoiceDepsAdmit, "voiceDeps.AdmitRequest+RecheckStanding status=%d note=%s", admit.Status, tc.policyNote)
+				assert.Empty(t, checkAuthEquivHTTPStatus("voiceDeps.AdmitRequest", admit.Status, tc.wantVoiceAdmitStatus), "note=%s", tc.policyNote)
+				if tc.wantVoiceAdmitStatus == http.StatusOK {
+					gotStanding := voiceDeps{s: srv}.RecheckStanding(vCtx, admit.Snapshot)
+					assert.Equal(t, tc.wantVoiceStanding, gotStanding, "voiceDeps.RecheckStanding note=%s", tc.policyNote)
+				}
 			})
 		}
 	})
