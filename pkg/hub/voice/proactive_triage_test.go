@@ -18,6 +18,9 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -475,4 +478,129 @@ func TestProactiveTriage_FullLiveLifecycleSettlementThenLaterAndDismiss(t *testi
 		}
 		require.True(t, sawConflict, "expected revision conflict notice when topic resolved concurrently")
 	})
+}
+
+// TestHubProactiveTriager_CountUnreadUpdates_SQLiteBadgeParity verifies against
+// a real SQLite ProactiveStore that HubProactiveTriager.CountUnreadUpdates
+// produces the exact same authorized unread count as GET /api/v1/voice/updates
+// (unread_pending_count badge), including two same-sender cards counting twice
+// and excluding seen, snoozed, spoken, expired, dismissed, resolved, and
+// revoked items.
+func TestHubProactiveTriager_CountUnreadUpdates_SQLiteBadgeParity(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	t.Cleanup(func() { _ = client.Close() })
+	ps := entadapter.NewVoiceProactiveStore(client)
+
+	userID := uuid.NewString()
+	projID := uuid.NewString()
+	agentA := uuid.NewString()
+	agentB := uuid.NewString()
+	agentRevoked := uuid.NewString()
+	convID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Second)
+	seenAt := now.Add(-2 * time.Minute)
+	snoozeUntil := now.Add(time.Hour)
+
+	seed := func(senderID, slug, topic, status string, mutate func(u *store.VoiceProactiveUpdate)) *store.VoiceProactiveUpdate {
+		t.Helper()
+		msgID := uuid.NewString()
+		u := &store.VoiceProactiveUpdate{
+			ID:                   uuid.NewString(),
+			OwnerUserID:          userID,
+			SourceKey:            "message:" + msgID,
+			SourceMessageID:      msgID,
+			SourceConversationID: convID,
+			ProjectID:            projID,
+			SenderAgentID:        senderID,
+			SenderAgentSlug:      slug,
+			ProjectSlug:          "Atlas",
+			Category:             store.VoiceProactiveCategoryBlocker,
+			Topic:                topic,
+			TopicRevision:        1,
+			TopicState:           store.VoiceProactiveTopicOpen,
+			Summary:              "Synthetic update " + topic,
+			DeliveryStatus:       status,
+			AttemptState:         store.VoiceProactiveAttemptNone,
+			CreatedAt:            now,
+			UpdatedAt:            now,
+			ExpiresAt:            now.Add(24 * time.Hour),
+		}
+		if mutate != nil {
+			mutate(u)
+		}
+		created, err := ps.CreateUpdate(ctx, u)
+		require.NoError(t, err)
+		return created
+	}
+
+	// 3 authorized unread items: 2 from same sender BuildB + 1 from BuildA.
+	seed(agentB, "BuildB", "b-1", store.VoiceProactiveStatusCatchUp, nil)
+	seed(agentB, "BuildB", "b-2", store.VoiceProactiveStatusCardOnly, nil)
+	seed(agentA, "BuildA", "a-1", store.VoiceProactiveStatusPending, nil)
+
+	// Excluded items: seen (persisted via UpdateItemCAS just like mark_seen),
+	// snoozed, spoken, expired, dismissed, resolved, revoked.
+	seenRow := seed(agentA, "BuildA", "seen-1", store.VoiceProactiveStatusPending, nil)
+	seenRow.SeenAt = &seenAt
+	_, err := ps.UpdateItemCAS(ctx, seenRow, seenRow.Revision)
+	require.NoError(t, err)
+	seed(agentA, "BuildA", "snoozed-1", store.VoiceProactiveStatusSnoozed, func(u *store.VoiceProactiveUpdate) { u.SnoozeUntil = &snoozeUntil })
+	seed(agentA, "BuildA", "spoken-1", store.VoiceProactiveStatusSpoken, nil)
+	seed(agentA, "BuildA", "expired-1", store.VoiceProactiveStatusPending, func(u *store.VoiceProactiveUpdate) { u.ExpiresAt = now.Add(-time.Minute) })
+	seed(agentA, "BuildA", "dismissed-1", store.VoiceProactiveStatusDismissed, nil)
+	seed(agentA, "BuildA", "resolved-1", store.VoiceProactiveStatusResolved, func(u *store.VoiceProactiveUpdate) { u.TopicState = store.VoiceProactiveTopicResolved })
+	seed(agentRevoked, "Revoked", "revoked-1", store.VoiceProactiveStatusPending, nil)
+
+	verifyAccess := func(_ context.Context, _ AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+		if u.SenderAgentID == agentRevoked {
+			return SourceAccessResult{Allowed: false}, nil
+		}
+		return SourceAccessResult{Allowed: true, SenderAgentSlug: u.SenderAgentSlug, ProjectSlug: u.ProjectSlug}, nil
+	}
+
+	triager := NewHubProactiveTriager(HubProactiveTriagerConfig{
+		Store:        ps,
+		UserID:       userID,
+		Snapshot:     func() AuthSnapshot { return AuthSnapshot{UserID: userID} },
+		VerifyAccess: verifyAccess,
+		Clock:        func() time.Time { return now },
+	})
+
+	count, complete, err := triager.CountUnreadUpdates(ctx)
+	require.NoError(t, err)
+	require.True(t, complete)
+	require.Equal(t, 3, count)
+
+	// Confirm exact parity with GET /api/v1/voice/updates unread_pending_count.
+	httpDeps := &badgeParityTestDeps{
+		store:        ps,
+		userID:       userID,
+		verifyAccess: verifyAccess,
+	}
+	handler := NewProactiveHTTPHandler(httpDeps)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/voice/updates?limit=50", nil)
+	rec := httptest.NewRecorder()
+	handler.HandleListUpdates(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp listProactiveUpdatesResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, resp.UnreadPendingCount, count, "CountUnreadUpdates must match GET /api/v1/voice/updates unread_pending_count badge")
+}
+
+type badgeParityTestDeps struct {
+	ProactiveDeps
+	store        ProactiveStore
+	userID       string
+	verifyAccess func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
+}
+
+func (d *badgeParityTestDeps) ExperimentEnabled() bool { return true }
+func (d *badgeParityTestDeps) AdmitUserRequest(_ *http.Request) AdmitResult {
+	return AdmitResult{Status: http.StatusOK, Snapshot: AuthSnapshot{UserID: d.userID}}
+}
+func (d *badgeParityTestDeps) Store() ProactiveStore { return d.store }
+func (d *badgeParityTestDeps) VerifyUpdateSourceAccess(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+	return d.verifyAccess(ctx, snap, u)
 }
