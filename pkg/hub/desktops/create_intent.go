@@ -556,7 +556,11 @@ func (h *Handlers) finishRefused(ctx context.Context, desktopID string) {
 	unlock := h.lockDesktopDelete(desktopID)
 	defer unlock()
 	deleting, err := h.deps.Store().MarkDesktopDeleting(ctx, desktopID, h.deps.Now())
-	if err != nil || deleting.CapacityReleased {
+	if err != nil {
+		return
+	}
+	h.closeGuestSessions(ctx, deleting)
+	if deleting.CapacityReleased {
 		return
 	}
 	_, _ = h.teardown(ctx, deleting)

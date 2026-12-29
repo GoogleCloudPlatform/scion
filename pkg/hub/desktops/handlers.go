@@ -928,6 +928,7 @@ func (h *Handlers) deleteDesktop(w http.ResponseWriter, r *http.Request, d *stor
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to mark desktop deleting")
 		return
 	}
+	h.closeGuestSessions(r.Context(), deleting)
 
 	if deleting.CapacityReleased {
 		// Released earlier; the charge release is idempotent and covers a

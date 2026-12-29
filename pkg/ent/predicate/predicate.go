@@ -153,6 +153,9 @@ type Desktop func(*sql.Selector)
 // DesktopCreateIntent is the predicate function for desktopcreateintent builders.
 type DesktopCreateIntent func(*sql.Selector)
 
+// DesktopGuestBinding is the predicate function for desktopguestbinding builders.
+type DesktopGuestBinding func(*sql.Selector)
+
 // DesktopParticipant is the predicate function for desktopparticipant builders.
 type DesktopParticipant func(*sql.Selector)
 

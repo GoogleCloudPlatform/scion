@@ -2160,6 +2160,48 @@ var (
 			},
 		},
 	}
+	// DesktopGuestBindingsColumns holds the columns for the "desktop_guest_bindings" table.
+	DesktopGuestBindingsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeString},
+		{Name: "project_id", Type: field.TypeString},
+		{Name: "desktop_id", Type: field.TypeString},
+		{Name: "allocation_id", Type: field.TypeString},
+		{Name: "incarnation", Type: field.TypeInt64},
+		{Name: "operation_id", Type: field.TypeString},
+		{Name: "broker_id", Type: field.TypeString},
+		{Name: "scope", Type: field.TypeString},
+		{Name: "state", Type: field.TypeString, Default: "pending"},
+		{Name: "bootstrap_hash", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "bootstrap_expires_at", Type: field.TypeTime},
+		{Name: "token_hash", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "token_expires_at", Type: field.TypeTime, Nullable: true},
+		{Name: "session_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "connection_epoch", Type: field.TypeInt64, Default: 0},
+		{Name: "redeemed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "revoked_at", Type: field.TypeTime, Nullable: true},
+		{Name: "revoke_reason", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// DesktopGuestBindingsTable holds the schema information for the "desktop_guest_bindings" table.
+	DesktopGuestBindingsTable = &schema.Table{
+		Name:       "desktop_guest_bindings",
+		Columns:    DesktopGuestBindingsColumns,
+		PrimaryKey: []*schema.Column{DesktopGuestBindingsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "desktopguestbinding_allocation_id_incarnation",
+				Unique:  true,
+				Columns: []*schema.Column{DesktopGuestBindingsColumns[3], DesktopGuestBindingsColumns[4]},
+			},
+			{
+				Name:    "desktopguestbinding_desktop_id",
+				Unique:  false,
+				Columns: []*schema.Column{DesktopGuestBindingsColumns[2]},
+			},
+		},
+	}
 	// DesktopParticipantsColumns holds the columns for the "desktop_participants" table.
 	DesktopParticipantsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeString},
@@ -7489,6 +7531,7 @@ var (
 		DelegationEdgesTable,
 		DesktopsTable,
 		DesktopCreateIntentsTable,
+		DesktopGuestBindingsTable,
 		DesktopParticipantsTable,
 		DurableQueueItemsTable,
 		EntitlementBindingsTable,
@@ -7741,6 +7784,9 @@ func init() {
 	}
 	DesktopCreateIntentsTable.Annotation = &entsql.Annotation{
 		Table: "desktop_create_intents",
+	}
+	DesktopGuestBindingsTable.Annotation = &entsql.Annotation{
+		Table: "desktop_guest_bindings",
 	}
 	DesktopParticipantsTable.Annotation = &entsql.Annotation{
 		Table: "desktop_participants",

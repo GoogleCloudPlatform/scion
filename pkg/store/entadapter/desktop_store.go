@@ -425,6 +425,10 @@ func (s *DesktopStore) MarkDesktopDeleting(ctx context.Context, id string, delet
 			return mapError(err)
 		}
 		if affected > 0 {
+			// Pending and active guest authority ends with the decision.
+			if _, err := revokeGuestBindingsTx(ctx, c, id, "", "desktop deleting", now); err != nil {
+				return err
+			}
 			// A desktop that may hold a physical resource is quarantined
 			// until its teardown is confirmed (MarkDesktopCapacityReleased
 			// clears it); only rows that provably never dispatched are not.

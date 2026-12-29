@@ -597,6 +597,18 @@ func (f DesktopCreateIntentFunc) Mutate(ctx context.Context, m ent.Mutation) (en
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DesktopCreateIntentMutation", m)
 }
 
+// The DesktopGuestBindingFunc type is an adapter to allow the use of ordinary
+// function as DesktopGuestBinding mutator.
+type DesktopGuestBindingFunc func(context.Context, *ent.DesktopGuestBindingMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f DesktopGuestBindingFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.DesktopGuestBindingMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DesktopGuestBindingMutation", m)
+}
+
 // The DesktopParticipantFunc type is an adapter to allow the use of ordinary
 // function as DesktopParticipant mutator.
 type DesktopParticipantFunc func(context.Context, *ent.DesktopParticipantMutation) (ent.Value, error)

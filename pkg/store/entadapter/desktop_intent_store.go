@@ -226,6 +226,11 @@ func (s *DesktopStore) TransitionDesktop(ctx context.Context, id string, guard s
 			return fmt.Errorf("%w: desktop %s guard not satisfied (status=%s revision=%d)",
 				store.ErrVersionConflict, id, cur.Status, cur.Revision)
 		}
+		if t.Status == store.DesktopStatusError || t.Status == store.DesktopStatusDeleting || t.Status == store.DesktopStatusDeleted {
+			if _, err := revokeGuestBindingsTx(ctx, c, id, "", "launch ended: "+t.Status, now); err != nil {
+				return err
+			}
+		}
 		if t.FailureCode != "" {
 			if _, err := c.DesktopCreateIntent.Update().
 				Where(desktopcreateintent.DesktopIDEQ(id)).

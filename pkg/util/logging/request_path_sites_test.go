@@ -110,6 +110,7 @@ var requestPathSites = []requestPathSite{
 	{"auth.go", "isConstraintAuditAuthFailureRoute", "URL.EscapedPath", 1, "comparison: matches the constraint-audit routes on both path forms"},
 	{"auth.go", "isConstraintAuditAuthFailureRoute", "URL.Path", 4, "comparison: matches the constraint-audit routes on both path forms"},
 	{"auth.go", "isConstraintAuditAuthFailureRoute", "URL.RawPath", 1, "comparison: matches the constraint-audit routes on both path forms"},
+	{"auth.go", "isDesktopGuestRequest", "URL.Path", 1, "comparison: switch matches the conduit and desktop guest redeem and refresh routes; the path is never logged"},
 	{"auth.go", "isWebhookIngressRequest", "URL.EscapedPath", 1, "comparison: matches the webhook ingress route on both path forms; no path segment is logged"},
 	{"auth.go", "isWebhookIngressRequest", "URL.Path", 1, "comparison: matches the webhook ingress route on both path forms; no path segment is logged"},
 	{"brokerauth.go", "BrokerAuthMiddleware", "URL.Path", 1, "comparison: skips broker HMAC auth for /scim/v2/* routes so SCIM bearer auth handles them (not logged)"},

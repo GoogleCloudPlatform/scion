@@ -62,6 +62,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopcreateintent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopguestbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
@@ -256,6 +257,7 @@ const (
 	TypeDelegationEdge                = "DelegationEdge"
 	TypeDesktop                       = "Desktop"
 	TypeDesktopCreateIntent           = "DesktopCreateIntent"
+	TypeDesktopGuestBinding           = "DesktopGuestBinding"
 	TypeDesktopParticipant            = "DesktopParticipant"
 	TypeDurableQueueItem              = "DurableQueueItem"
 	TypeEntitlementBinding            = "EntitlementBinding"
@@ -63886,6 +63888,1602 @@ func (m *DesktopCreateIntentMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *DesktopCreateIntentMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown DesktopCreateIntent edge %s", name)
+}
+
+// DesktopGuestBindingMutation represents an operation that mutates the DesktopGuestBinding nodes in the graph.
+type DesktopGuestBindingMutation struct {
+	config
+	op                   Op
+	typ                  string
+	id                   *string
+	project_id           *string
+	desktop_id           *string
+	allocation_id        *string
+	incarnation          *int64
+	addincarnation       *int64
+	operation_id         *string
+	broker_id            *string
+	scope                *string
+	state                *string
+	bootstrap_hash       *string
+	bootstrap_expires_at *time.Time
+	token_hash           *string
+	token_expires_at     *time.Time
+	session_id           *string
+	connection_epoch     *int64
+	addconnection_epoch  *int64
+	redeemed_at          *time.Time
+	revoked_at           *time.Time
+	revoke_reason        *string
+	revision             *int64
+	addrevision          *int64
+	created_at           *time.Time
+	updated_at           *time.Time
+	clearedFields        map[string]struct{}
+	done                 bool
+	oldValue             func(context.Context) (*DesktopGuestBinding, error)
+	predicates           []predicate.DesktopGuestBinding
+}
+
+var _ ent.Mutation = (*DesktopGuestBindingMutation)(nil)
+
+// desktopguestbindingOption allows management of the mutation configuration using functional options.
+type desktopguestbindingOption func(*DesktopGuestBindingMutation)
+
+// newDesktopGuestBindingMutation creates new mutation for the DesktopGuestBinding entity.
+func newDesktopGuestBindingMutation(c config, op Op, opts ...desktopguestbindingOption) *DesktopGuestBindingMutation {
+	m := &DesktopGuestBindingMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeDesktopGuestBinding,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withDesktopGuestBindingID sets the ID field of the mutation.
+func withDesktopGuestBindingID(id string) desktopguestbindingOption {
+	return func(m *DesktopGuestBindingMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *DesktopGuestBinding
+		)
+		m.oldValue = func(ctx context.Context) (*DesktopGuestBinding, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().DesktopGuestBinding.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withDesktopGuestBinding sets the old DesktopGuestBinding of the mutation.
+func withDesktopGuestBinding(node *DesktopGuestBinding) desktopguestbindingOption {
+	return func(m *DesktopGuestBindingMutation) {
+		m.oldValue = func(context.Context) (*DesktopGuestBinding, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m DesktopGuestBindingMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m DesktopGuestBindingMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of DesktopGuestBinding entities.
+func (m *DesktopGuestBindingMutation) SetID(id string) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *DesktopGuestBindingMutation) ID() (id string, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *DesktopGuestBindingMutation) IDs(ctx context.Context) ([]string, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []string{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().DesktopGuestBinding.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *DesktopGuestBindingMutation) SetProjectID(s string) {
+	m.project_id = &s
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *DesktopGuestBindingMutation) ProjectID() (r string, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldProjectID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *DesktopGuestBindingMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetDesktopID sets the "desktop_id" field.
+func (m *DesktopGuestBindingMutation) SetDesktopID(s string) {
+	m.desktop_id = &s
+}
+
+// DesktopID returns the value of the "desktop_id" field in the mutation.
+func (m *DesktopGuestBindingMutation) DesktopID() (r string, exists bool) {
+	v := m.desktop_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDesktopID returns the old "desktop_id" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldDesktopID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDesktopID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDesktopID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDesktopID: %w", err)
+	}
+	return oldValue.DesktopID, nil
+}
+
+// ResetDesktopID resets all changes to the "desktop_id" field.
+func (m *DesktopGuestBindingMutation) ResetDesktopID() {
+	m.desktop_id = nil
+}
+
+// SetAllocationID sets the "allocation_id" field.
+func (m *DesktopGuestBindingMutation) SetAllocationID(s string) {
+	m.allocation_id = &s
+}
+
+// AllocationID returns the value of the "allocation_id" field in the mutation.
+func (m *DesktopGuestBindingMutation) AllocationID() (r string, exists bool) {
+	v := m.allocation_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAllocationID returns the old "allocation_id" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldAllocationID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAllocationID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAllocationID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAllocationID: %w", err)
+	}
+	return oldValue.AllocationID, nil
+}
+
+// ResetAllocationID resets all changes to the "allocation_id" field.
+func (m *DesktopGuestBindingMutation) ResetAllocationID() {
+	m.allocation_id = nil
+}
+
+// SetIncarnation sets the "incarnation" field.
+func (m *DesktopGuestBindingMutation) SetIncarnation(i int64) {
+	m.incarnation = &i
+	m.addincarnation = nil
+}
+
+// Incarnation returns the value of the "incarnation" field in the mutation.
+func (m *DesktopGuestBindingMutation) Incarnation() (r int64, exists bool) {
+	v := m.incarnation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIncarnation returns the old "incarnation" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldIncarnation(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIncarnation is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIncarnation requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIncarnation: %w", err)
+	}
+	return oldValue.Incarnation, nil
+}
+
+// AddIncarnation adds i to the "incarnation" field.
+func (m *DesktopGuestBindingMutation) AddIncarnation(i int64) {
+	if m.addincarnation != nil {
+		*m.addincarnation += i
+	} else {
+		m.addincarnation = &i
+	}
+}
+
+// AddedIncarnation returns the value that was added to the "incarnation" field in this mutation.
+func (m *DesktopGuestBindingMutation) AddedIncarnation() (r int64, exists bool) {
+	v := m.addincarnation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetIncarnation resets all changes to the "incarnation" field.
+func (m *DesktopGuestBindingMutation) ResetIncarnation() {
+	m.incarnation = nil
+	m.addincarnation = nil
+}
+
+// SetOperationID sets the "operation_id" field.
+func (m *DesktopGuestBindingMutation) SetOperationID(s string) {
+	m.operation_id = &s
+}
+
+// OperationID returns the value of the "operation_id" field in the mutation.
+func (m *DesktopGuestBindingMutation) OperationID() (r string, exists bool) {
+	v := m.operation_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOperationID returns the old "operation_id" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldOperationID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOperationID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOperationID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOperationID: %w", err)
+	}
+	return oldValue.OperationID, nil
+}
+
+// ResetOperationID resets all changes to the "operation_id" field.
+func (m *DesktopGuestBindingMutation) ResetOperationID() {
+	m.operation_id = nil
+}
+
+// SetBrokerID sets the "broker_id" field.
+func (m *DesktopGuestBindingMutation) SetBrokerID(s string) {
+	m.broker_id = &s
+}
+
+// BrokerID returns the value of the "broker_id" field in the mutation.
+func (m *DesktopGuestBindingMutation) BrokerID() (r string, exists bool) {
+	v := m.broker_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBrokerID returns the old "broker_id" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldBrokerID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBrokerID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBrokerID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBrokerID: %w", err)
+	}
+	return oldValue.BrokerID, nil
+}
+
+// ResetBrokerID resets all changes to the "broker_id" field.
+func (m *DesktopGuestBindingMutation) ResetBrokerID() {
+	m.broker_id = nil
+}
+
+// SetScope sets the "scope" field.
+func (m *DesktopGuestBindingMutation) SetScope(s string) {
+	m.scope = &s
+}
+
+// Scope returns the value of the "scope" field in the mutation.
+func (m *DesktopGuestBindingMutation) Scope() (r string, exists bool) {
+	v := m.scope
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScope returns the old "scope" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldScope(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScope is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScope requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScope: %w", err)
+	}
+	return oldValue.Scope, nil
+}
+
+// ResetScope resets all changes to the "scope" field.
+func (m *DesktopGuestBindingMutation) ResetScope() {
+	m.scope = nil
+}
+
+// SetState sets the "state" field.
+func (m *DesktopGuestBindingMutation) SetState(s string) {
+	m.state = &s
+}
+
+// State returns the value of the "state" field in the mutation.
+func (m *DesktopGuestBindingMutation) State() (r string, exists bool) {
+	v := m.state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldState returns the old "state" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldState(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldState: %w", err)
+	}
+	return oldValue.State, nil
+}
+
+// ResetState resets all changes to the "state" field.
+func (m *DesktopGuestBindingMutation) ResetState() {
+	m.state = nil
+}
+
+// SetBootstrapHash sets the "bootstrap_hash" field.
+func (m *DesktopGuestBindingMutation) SetBootstrapHash(s string) {
+	m.bootstrap_hash = &s
+}
+
+// BootstrapHash returns the value of the "bootstrap_hash" field in the mutation.
+func (m *DesktopGuestBindingMutation) BootstrapHash() (r string, exists bool) {
+	v := m.bootstrap_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBootstrapHash returns the old "bootstrap_hash" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldBootstrapHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBootstrapHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBootstrapHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBootstrapHash: %w", err)
+	}
+	return oldValue.BootstrapHash, nil
+}
+
+// ClearBootstrapHash clears the value of the "bootstrap_hash" field.
+func (m *DesktopGuestBindingMutation) ClearBootstrapHash() {
+	m.bootstrap_hash = nil
+	m.clearedFields[desktopguestbinding.FieldBootstrapHash] = struct{}{}
+}
+
+// BootstrapHashCleared returns if the "bootstrap_hash" field was cleared in this mutation.
+func (m *DesktopGuestBindingMutation) BootstrapHashCleared() bool {
+	_, ok := m.clearedFields[desktopguestbinding.FieldBootstrapHash]
+	return ok
+}
+
+// ResetBootstrapHash resets all changes to the "bootstrap_hash" field.
+func (m *DesktopGuestBindingMutation) ResetBootstrapHash() {
+	m.bootstrap_hash = nil
+	delete(m.clearedFields, desktopguestbinding.FieldBootstrapHash)
+}
+
+// SetBootstrapExpiresAt sets the "bootstrap_expires_at" field.
+func (m *DesktopGuestBindingMutation) SetBootstrapExpiresAt(t time.Time) {
+	m.bootstrap_expires_at = &t
+}
+
+// BootstrapExpiresAt returns the value of the "bootstrap_expires_at" field in the mutation.
+func (m *DesktopGuestBindingMutation) BootstrapExpiresAt() (r time.Time, exists bool) {
+	v := m.bootstrap_expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBootstrapExpiresAt returns the old "bootstrap_expires_at" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldBootstrapExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBootstrapExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBootstrapExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBootstrapExpiresAt: %w", err)
+	}
+	return oldValue.BootstrapExpiresAt, nil
+}
+
+// ResetBootstrapExpiresAt resets all changes to the "bootstrap_expires_at" field.
+func (m *DesktopGuestBindingMutation) ResetBootstrapExpiresAt() {
+	m.bootstrap_expires_at = nil
+}
+
+// SetTokenHash sets the "token_hash" field.
+func (m *DesktopGuestBindingMutation) SetTokenHash(s string) {
+	m.token_hash = &s
+}
+
+// TokenHash returns the value of the "token_hash" field in the mutation.
+func (m *DesktopGuestBindingMutation) TokenHash() (r string, exists bool) {
+	v := m.token_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokenHash returns the old "token_hash" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldTokenHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokenHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokenHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokenHash: %w", err)
+	}
+	return oldValue.TokenHash, nil
+}
+
+// ClearTokenHash clears the value of the "token_hash" field.
+func (m *DesktopGuestBindingMutation) ClearTokenHash() {
+	m.token_hash = nil
+	m.clearedFields[desktopguestbinding.FieldTokenHash] = struct{}{}
+}
+
+// TokenHashCleared returns if the "token_hash" field was cleared in this mutation.
+func (m *DesktopGuestBindingMutation) TokenHashCleared() bool {
+	_, ok := m.clearedFields[desktopguestbinding.FieldTokenHash]
+	return ok
+}
+
+// ResetTokenHash resets all changes to the "token_hash" field.
+func (m *DesktopGuestBindingMutation) ResetTokenHash() {
+	m.token_hash = nil
+	delete(m.clearedFields, desktopguestbinding.FieldTokenHash)
+}
+
+// SetTokenExpiresAt sets the "token_expires_at" field.
+func (m *DesktopGuestBindingMutation) SetTokenExpiresAt(t time.Time) {
+	m.token_expires_at = &t
+}
+
+// TokenExpiresAt returns the value of the "token_expires_at" field in the mutation.
+func (m *DesktopGuestBindingMutation) TokenExpiresAt() (r time.Time, exists bool) {
+	v := m.token_expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokenExpiresAt returns the old "token_expires_at" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldTokenExpiresAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokenExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokenExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokenExpiresAt: %w", err)
+	}
+	return oldValue.TokenExpiresAt, nil
+}
+
+// ClearTokenExpiresAt clears the value of the "token_expires_at" field.
+func (m *DesktopGuestBindingMutation) ClearTokenExpiresAt() {
+	m.token_expires_at = nil
+	m.clearedFields[desktopguestbinding.FieldTokenExpiresAt] = struct{}{}
+}
+
+// TokenExpiresAtCleared returns if the "token_expires_at" field was cleared in this mutation.
+func (m *DesktopGuestBindingMutation) TokenExpiresAtCleared() bool {
+	_, ok := m.clearedFields[desktopguestbinding.FieldTokenExpiresAt]
+	return ok
+}
+
+// ResetTokenExpiresAt resets all changes to the "token_expires_at" field.
+func (m *DesktopGuestBindingMutation) ResetTokenExpiresAt() {
+	m.token_expires_at = nil
+	delete(m.clearedFields, desktopguestbinding.FieldTokenExpiresAt)
+}
+
+// SetSessionID sets the "session_id" field.
+func (m *DesktopGuestBindingMutation) SetSessionID(s string) {
+	m.session_id = &s
+}
+
+// SessionID returns the value of the "session_id" field in the mutation.
+func (m *DesktopGuestBindingMutation) SessionID() (r string, exists bool) {
+	v := m.session_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSessionID returns the old "session_id" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldSessionID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSessionID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSessionID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSessionID: %w", err)
+	}
+	return oldValue.SessionID, nil
+}
+
+// ClearSessionID clears the value of the "session_id" field.
+func (m *DesktopGuestBindingMutation) ClearSessionID() {
+	m.session_id = nil
+	m.clearedFields[desktopguestbinding.FieldSessionID] = struct{}{}
+}
+
+// SessionIDCleared returns if the "session_id" field was cleared in this mutation.
+func (m *DesktopGuestBindingMutation) SessionIDCleared() bool {
+	_, ok := m.clearedFields[desktopguestbinding.FieldSessionID]
+	return ok
+}
+
+// ResetSessionID resets all changes to the "session_id" field.
+func (m *DesktopGuestBindingMutation) ResetSessionID() {
+	m.session_id = nil
+	delete(m.clearedFields, desktopguestbinding.FieldSessionID)
+}
+
+// SetConnectionEpoch sets the "connection_epoch" field.
+func (m *DesktopGuestBindingMutation) SetConnectionEpoch(i int64) {
+	m.connection_epoch = &i
+	m.addconnection_epoch = nil
+}
+
+// ConnectionEpoch returns the value of the "connection_epoch" field in the mutation.
+func (m *DesktopGuestBindingMutation) ConnectionEpoch() (r int64, exists bool) {
+	v := m.connection_epoch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConnectionEpoch returns the old "connection_epoch" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldConnectionEpoch(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConnectionEpoch is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConnectionEpoch requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConnectionEpoch: %w", err)
+	}
+	return oldValue.ConnectionEpoch, nil
+}
+
+// AddConnectionEpoch adds i to the "connection_epoch" field.
+func (m *DesktopGuestBindingMutation) AddConnectionEpoch(i int64) {
+	if m.addconnection_epoch != nil {
+		*m.addconnection_epoch += i
+	} else {
+		m.addconnection_epoch = &i
+	}
+}
+
+// AddedConnectionEpoch returns the value that was added to the "connection_epoch" field in this mutation.
+func (m *DesktopGuestBindingMutation) AddedConnectionEpoch() (r int64, exists bool) {
+	v := m.addconnection_epoch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetConnectionEpoch resets all changes to the "connection_epoch" field.
+func (m *DesktopGuestBindingMutation) ResetConnectionEpoch() {
+	m.connection_epoch = nil
+	m.addconnection_epoch = nil
+}
+
+// SetRedeemedAt sets the "redeemed_at" field.
+func (m *DesktopGuestBindingMutation) SetRedeemedAt(t time.Time) {
+	m.redeemed_at = &t
+}
+
+// RedeemedAt returns the value of the "redeemed_at" field in the mutation.
+func (m *DesktopGuestBindingMutation) RedeemedAt() (r time.Time, exists bool) {
+	v := m.redeemed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRedeemedAt returns the old "redeemed_at" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldRedeemedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRedeemedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRedeemedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRedeemedAt: %w", err)
+	}
+	return oldValue.RedeemedAt, nil
+}
+
+// ClearRedeemedAt clears the value of the "redeemed_at" field.
+func (m *DesktopGuestBindingMutation) ClearRedeemedAt() {
+	m.redeemed_at = nil
+	m.clearedFields[desktopguestbinding.FieldRedeemedAt] = struct{}{}
+}
+
+// RedeemedAtCleared returns if the "redeemed_at" field was cleared in this mutation.
+func (m *DesktopGuestBindingMutation) RedeemedAtCleared() bool {
+	_, ok := m.clearedFields[desktopguestbinding.FieldRedeemedAt]
+	return ok
+}
+
+// ResetRedeemedAt resets all changes to the "redeemed_at" field.
+func (m *DesktopGuestBindingMutation) ResetRedeemedAt() {
+	m.redeemed_at = nil
+	delete(m.clearedFields, desktopguestbinding.FieldRedeemedAt)
+}
+
+// SetRevokedAt sets the "revoked_at" field.
+func (m *DesktopGuestBindingMutation) SetRevokedAt(t time.Time) {
+	m.revoked_at = &t
+}
+
+// RevokedAt returns the value of the "revoked_at" field in the mutation.
+func (m *DesktopGuestBindingMutation) RevokedAt() (r time.Time, exists bool) {
+	v := m.revoked_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevokedAt returns the old "revoked_at" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldRevokedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevokedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevokedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevokedAt: %w", err)
+	}
+	return oldValue.RevokedAt, nil
+}
+
+// ClearRevokedAt clears the value of the "revoked_at" field.
+func (m *DesktopGuestBindingMutation) ClearRevokedAt() {
+	m.revoked_at = nil
+	m.clearedFields[desktopguestbinding.FieldRevokedAt] = struct{}{}
+}
+
+// RevokedAtCleared returns if the "revoked_at" field was cleared in this mutation.
+func (m *DesktopGuestBindingMutation) RevokedAtCleared() bool {
+	_, ok := m.clearedFields[desktopguestbinding.FieldRevokedAt]
+	return ok
+}
+
+// ResetRevokedAt resets all changes to the "revoked_at" field.
+func (m *DesktopGuestBindingMutation) ResetRevokedAt() {
+	m.revoked_at = nil
+	delete(m.clearedFields, desktopguestbinding.FieldRevokedAt)
+}
+
+// SetRevokeReason sets the "revoke_reason" field.
+func (m *DesktopGuestBindingMutation) SetRevokeReason(s string) {
+	m.revoke_reason = &s
+}
+
+// RevokeReason returns the value of the "revoke_reason" field in the mutation.
+func (m *DesktopGuestBindingMutation) RevokeReason() (r string, exists bool) {
+	v := m.revoke_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevokeReason returns the old "revoke_reason" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldRevokeReason(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevokeReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevokeReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevokeReason: %w", err)
+	}
+	return oldValue.RevokeReason, nil
+}
+
+// ClearRevokeReason clears the value of the "revoke_reason" field.
+func (m *DesktopGuestBindingMutation) ClearRevokeReason() {
+	m.revoke_reason = nil
+	m.clearedFields[desktopguestbinding.FieldRevokeReason] = struct{}{}
+}
+
+// RevokeReasonCleared returns if the "revoke_reason" field was cleared in this mutation.
+func (m *DesktopGuestBindingMutation) RevokeReasonCleared() bool {
+	_, ok := m.clearedFields[desktopguestbinding.FieldRevokeReason]
+	return ok
+}
+
+// ResetRevokeReason resets all changes to the "revoke_reason" field.
+func (m *DesktopGuestBindingMutation) ResetRevokeReason() {
+	m.revoke_reason = nil
+	delete(m.clearedFields, desktopguestbinding.FieldRevokeReason)
+}
+
+// SetRevision sets the "revision" field.
+func (m *DesktopGuestBindingMutation) SetRevision(i int64) {
+	m.revision = &i
+	m.addrevision = nil
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *DesktopGuestBindingMutation) Revision() (r int64, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// AddRevision adds i to the "revision" field.
+func (m *DesktopGuestBindingMutation) AddRevision(i int64) {
+	if m.addrevision != nil {
+		*m.addrevision += i
+	} else {
+		m.addrevision = &i
+	}
+}
+
+// AddedRevision returns the value that was added to the "revision" field in this mutation.
+func (m *DesktopGuestBindingMutation) AddedRevision() (r int64, exists bool) {
+	v := m.addrevision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *DesktopGuestBindingMutation) ResetRevision() {
+	m.revision = nil
+	m.addrevision = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *DesktopGuestBindingMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *DesktopGuestBindingMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *DesktopGuestBindingMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *DesktopGuestBindingMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *DesktopGuestBindingMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the DesktopGuestBinding entity.
+// If the DesktopGuestBinding object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopGuestBindingMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *DesktopGuestBindingMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the DesktopGuestBindingMutation builder.
+func (m *DesktopGuestBindingMutation) Where(ps ...predicate.DesktopGuestBinding) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the DesktopGuestBindingMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *DesktopGuestBindingMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.DesktopGuestBinding, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *DesktopGuestBindingMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *DesktopGuestBindingMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (DesktopGuestBinding).
+func (m *DesktopGuestBindingMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *DesktopGuestBindingMutation) Fields() []string {
+	fields := make([]string, 0, 20)
+	if m.project_id != nil {
+		fields = append(fields, desktopguestbinding.FieldProjectID)
+	}
+	if m.desktop_id != nil {
+		fields = append(fields, desktopguestbinding.FieldDesktopID)
+	}
+	if m.allocation_id != nil {
+		fields = append(fields, desktopguestbinding.FieldAllocationID)
+	}
+	if m.incarnation != nil {
+		fields = append(fields, desktopguestbinding.FieldIncarnation)
+	}
+	if m.operation_id != nil {
+		fields = append(fields, desktopguestbinding.FieldOperationID)
+	}
+	if m.broker_id != nil {
+		fields = append(fields, desktopguestbinding.FieldBrokerID)
+	}
+	if m.scope != nil {
+		fields = append(fields, desktopguestbinding.FieldScope)
+	}
+	if m.state != nil {
+		fields = append(fields, desktopguestbinding.FieldState)
+	}
+	if m.bootstrap_hash != nil {
+		fields = append(fields, desktopguestbinding.FieldBootstrapHash)
+	}
+	if m.bootstrap_expires_at != nil {
+		fields = append(fields, desktopguestbinding.FieldBootstrapExpiresAt)
+	}
+	if m.token_hash != nil {
+		fields = append(fields, desktopguestbinding.FieldTokenHash)
+	}
+	if m.token_expires_at != nil {
+		fields = append(fields, desktopguestbinding.FieldTokenExpiresAt)
+	}
+	if m.session_id != nil {
+		fields = append(fields, desktopguestbinding.FieldSessionID)
+	}
+	if m.connection_epoch != nil {
+		fields = append(fields, desktopguestbinding.FieldConnectionEpoch)
+	}
+	if m.redeemed_at != nil {
+		fields = append(fields, desktopguestbinding.FieldRedeemedAt)
+	}
+	if m.revoked_at != nil {
+		fields = append(fields, desktopguestbinding.FieldRevokedAt)
+	}
+	if m.revoke_reason != nil {
+		fields = append(fields, desktopguestbinding.FieldRevokeReason)
+	}
+	if m.revision != nil {
+		fields = append(fields, desktopguestbinding.FieldRevision)
+	}
+	if m.created_at != nil {
+		fields = append(fields, desktopguestbinding.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, desktopguestbinding.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *DesktopGuestBindingMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case desktopguestbinding.FieldProjectID:
+		return m.ProjectID()
+	case desktopguestbinding.FieldDesktopID:
+		return m.DesktopID()
+	case desktopguestbinding.FieldAllocationID:
+		return m.AllocationID()
+	case desktopguestbinding.FieldIncarnation:
+		return m.Incarnation()
+	case desktopguestbinding.FieldOperationID:
+		return m.OperationID()
+	case desktopguestbinding.FieldBrokerID:
+		return m.BrokerID()
+	case desktopguestbinding.FieldScope:
+		return m.Scope()
+	case desktopguestbinding.FieldState:
+		return m.State()
+	case desktopguestbinding.FieldBootstrapHash:
+		return m.BootstrapHash()
+	case desktopguestbinding.FieldBootstrapExpiresAt:
+		return m.BootstrapExpiresAt()
+	case desktopguestbinding.FieldTokenHash:
+		return m.TokenHash()
+	case desktopguestbinding.FieldTokenExpiresAt:
+		return m.TokenExpiresAt()
+	case desktopguestbinding.FieldSessionID:
+		return m.SessionID()
+	case desktopguestbinding.FieldConnectionEpoch:
+		return m.ConnectionEpoch()
+	case desktopguestbinding.FieldRedeemedAt:
+		return m.RedeemedAt()
+	case desktopguestbinding.FieldRevokedAt:
+		return m.RevokedAt()
+	case desktopguestbinding.FieldRevokeReason:
+		return m.RevokeReason()
+	case desktopguestbinding.FieldRevision:
+		return m.Revision()
+	case desktopguestbinding.FieldCreatedAt:
+		return m.CreatedAt()
+	case desktopguestbinding.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *DesktopGuestBindingMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case desktopguestbinding.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case desktopguestbinding.FieldDesktopID:
+		return m.OldDesktopID(ctx)
+	case desktopguestbinding.FieldAllocationID:
+		return m.OldAllocationID(ctx)
+	case desktopguestbinding.FieldIncarnation:
+		return m.OldIncarnation(ctx)
+	case desktopguestbinding.FieldOperationID:
+		return m.OldOperationID(ctx)
+	case desktopguestbinding.FieldBrokerID:
+		return m.OldBrokerID(ctx)
+	case desktopguestbinding.FieldScope:
+		return m.OldScope(ctx)
+	case desktopguestbinding.FieldState:
+		return m.OldState(ctx)
+	case desktopguestbinding.FieldBootstrapHash:
+		return m.OldBootstrapHash(ctx)
+	case desktopguestbinding.FieldBootstrapExpiresAt:
+		return m.OldBootstrapExpiresAt(ctx)
+	case desktopguestbinding.FieldTokenHash:
+		return m.OldTokenHash(ctx)
+	case desktopguestbinding.FieldTokenExpiresAt:
+		return m.OldTokenExpiresAt(ctx)
+	case desktopguestbinding.FieldSessionID:
+		return m.OldSessionID(ctx)
+	case desktopguestbinding.FieldConnectionEpoch:
+		return m.OldConnectionEpoch(ctx)
+	case desktopguestbinding.FieldRedeemedAt:
+		return m.OldRedeemedAt(ctx)
+	case desktopguestbinding.FieldRevokedAt:
+		return m.OldRevokedAt(ctx)
+	case desktopguestbinding.FieldRevokeReason:
+		return m.OldRevokeReason(ctx)
+	case desktopguestbinding.FieldRevision:
+		return m.OldRevision(ctx)
+	case desktopguestbinding.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case desktopguestbinding.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown DesktopGuestBinding field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *DesktopGuestBindingMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case desktopguestbinding.FieldProjectID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case desktopguestbinding.FieldDesktopID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDesktopID(v)
+		return nil
+	case desktopguestbinding.FieldAllocationID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAllocationID(v)
+		return nil
+	case desktopguestbinding.FieldIncarnation:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIncarnation(v)
+		return nil
+	case desktopguestbinding.FieldOperationID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOperationID(v)
+		return nil
+	case desktopguestbinding.FieldBrokerID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBrokerID(v)
+		return nil
+	case desktopguestbinding.FieldScope:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScope(v)
+		return nil
+	case desktopguestbinding.FieldState:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetState(v)
+		return nil
+	case desktopguestbinding.FieldBootstrapHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBootstrapHash(v)
+		return nil
+	case desktopguestbinding.FieldBootstrapExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBootstrapExpiresAt(v)
+		return nil
+	case desktopguestbinding.FieldTokenHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokenHash(v)
+		return nil
+	case desktopguestbinding.FieldTokenExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokenExpiresAt(v)
+		return nil
+	case desktopguestbinding.FieldSessionID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSessionID(v)
+		return nil
+	case desktopguestbinding.FieldConnectionEpoch:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConnectionEpoch(v)
+		return nil
+	case desktopguestbinding.FieldRedeemedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRedeemedAt(v)
+		return nil
+	case desktopguestbinding.FieldRevokedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevokedAt(v)
+		return nil
+	case desktopguestbinding.FieldRevokeReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevokeReason(v)
+		return nil
+	case desktopguestbinding.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
+	case desktopguestbinding.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case desktopguestbinding.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopGuestBinding field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *DesktopGuestBindingMutation) AddedFields() []string {
+	var fields []string
+	if m.addincarnation != nil {
+		fields = append(fields, desktopguestbinding.FieldIncarnation)
+	}
+	if m.addconnection_epoch != nil {
+		fields = append(fields, desktopguestbinding.FieldConnectionEpoch)
+	}
+	if m.addrevision != nil {
+		fields = append(fields, desktopguestbinding.FieldRevision)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *DesktopGuestBindingMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case desktopguestbinding.FieldIncarnation:
+		return m.AddedIncarnation()
+	case desktopguestbinding.FieldConnectionEpoch:
+		return m.AddedConnectionEpoch()
+	case desktopguestbinding.FieldRevision:
+		return m.AddedRevision()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *DesktopGuestBindingMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case desktopguestbinding.FieldIncarnation:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIncarnation(v)
+		return nil
+	case desktopguestbinding.FieldConnectionEpoch:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddConnectionEpoch(v)
+		return nil
+	case desktopguestbinding.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRevision(v)
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopGuestBinding numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *DesktopGuestBindingMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(desktopguestbinding.FieldBootstrapHash) {
+		fields = append(fields, desktopguestbinding.FieldBootstrapHash)
+	}
+	if m.FieldCleared(desktopguestbinding.FieldTokenHash) {
+		fields = append(fields, desktopguestbinding.FieldTokenHash)
+	}
+	if m.FieldCleared(desktopguestbinding.FieldTokenExpiresAt) {
+		fields = append(fields, desktopguestbinding.FieldTokenExpiresAt)
+	}
+	if m.FieldCleared(desktopguestbinding.FieldSessionID) {
+		fields = append(fields, desktopguestbinding.FieldSessionID)
+	}
+	if m.FieldCleared(desktopguestbinding.FieldRedeemedAt) {
+		fields = append(fields, desktopguestbinding.FieldRedeemedAt)
+	}
+	if m.FieldCleared(desktopguestbinding.FieldRevokedAt) {
+		fields = append(fields, desktopguestbinding.FieldRevokedAt)
+	}
+	if m.FieldCleared(desktopguestbinding.FieldRevokeReason) {
+		fields = append(fields, desktopguestbinding.FieldRevokeReason)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *DesktopGuestBindingMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *DesktopGuestBindingMutation) ClearField(name string) error {
+	switch name {
+	case desktopguestbinding.FieldBootstrapHash:
+		m.ClearBootstrapHash()
+		return nil
+	case desktopguestbinding.FieldTokenHash:
+		m.ClearTokenHash()
+		return nil
+	case desktopguestbinding.FieldTokenExpiresAt:
+		m.ClearTokenExpiresAt()
+		return nil
+	case desktopguestbinding.FieldSessionID:
+		m.ClearSessionID()
+		return nil
+	case desktopguestbinding.FieldRedeemedAt:
+		m.ClearRedeemedAt()
+		return nil
+	case desktopguestbinding.FieldRevokedAt:
+		m.ClearRevokedAt()
+		return nil
+	case desktopguestbinding.FieldRevokeReason:
+		m.ClearRevokeReason()
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopGuestBinding nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *DesktopGuestBindingMutation) ResetField(name string) error {
+	switch name {
+	case desktopguestbinding.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case desktopguestbinding.FieldDesktopID:
+		m.ResetDesktopID()
+		return nil
+	case desktopguestbinding.FieldAllocationID:
+		m.ResetAllocationID()
+		return nil
+	case desktopguestbinding.FieldIncarnation:
+		m.ResetIncarnation()
+		return nil
+	case desktopguestbinding.FieldOperationID:
+		m.ResetOperationID()
+		return nil
+	case desktopguestbinding.FieldBrokerID:
+		m.ResetBrokerID()
+		return nil
+	case desktopguestbinding.FieldScope:
+		m.ResetScope()
+		return nil
+	case desktopguestbinding.FieldState:
+		m.ResetState()
+		return nil
+	case desktopguestbinding.FieldBootstrapHash:
+		m.ResetBootstrapHash()
+		return nil
+	case desktopguestbinding.FieldBootstrapExpiresAt:
+		m.ResetBootstrapExpiresAt()
+		return nil
+	case desktopguestbinding.FieldTokenHash:
+		m.ResetTokenHash()
+		return nil
+	case desktopguestbinding.FieldTokenExpiresAt:
+		m.ResetTokenExpiresAt()
+		return nil
+	case desktopguestbinding.FieldSessionID:
+		m.ResetSessionID()
+		return nil
+	case desktopguestbinding.FieldConnectionEpoch:
+		m.ResetConnectionEpoch()
+		return nil
+	case desktopguestbinding.FieldRedeemedAt:
+		m.ResetRedeemedAt()
+		return nil
+	case desktopguestbinding.FieldRevokedAt:
+		m.ResetRevokedAt()
+		return nil
+	case desktopguestbinding.FieldRevokeReason:
+		m.ResetRevokeReason()
+		return nil
+	case desktopguestbinding.FieldRevision:
+		m.ResetRevision()
+		return nil
+	case desktopguestbinding.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case desktopguestbinding.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopGuestBinding field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *DesktopGuestBindingMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *DesktopGuestBindingMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *DesktopGuestBindingMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *DesktopGuestBindingMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *DesktopGuestBindingMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *DesktopGuestBindingMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *DesktopGuestBindingMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown DesktopGuestBinding unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *DesktopGuestBindingMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown DesktopGuestBinding edge %s", name)
 }
 
 // DesktopParticipantMutation represents an operation that mutates the DesktopParticipant nodes in the graph.

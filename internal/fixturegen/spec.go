@@ -534,6 +534,19 @@ func Spec() []TableFixture {
 				"created_at": baseTime, "updated_at": baseTime.Add(time.Minute),
 			},
 		}},
+		{Table: "desktop_guest_bindings", Rows: []row{
+			{
+				"id": "de5c0000-0000-0000-0000-000000000001", "project_id": projectID,
+				"desktop_id": "de500000-0000-0000-0000-000000000001", "allocation_id": "de5a0000-0000-0000-0000-000000000001",
+				"incarnation": 1, "operation_id": "de0b0000-0000-0000-0000-000000000001", "broker_id": brokerID,
+				"scope": "desktop.guest.conduit", "state": "redeemed",
+				"bootstrap_hash": "", "bootstrap_expires_at": baseTime.Add(15 * time.Minute),
+				"token_hash": "0000000000000000000000000000000000000000000000000000000000000002", "token_expires_at": baseTime.Add(10 * time.Minute),
+				"session_id": "de5d0000-0000-0000-0000-000000000001", "connection_epoch": 1,
+				"redeemed_at": baseTime.Add(time.Minute), "revoke_reason": "", "revision": 3,
+				"created_at": baseTime, "updated_at": baseTime.Add(time.Minute),
+			},
+		}},
 		{Table: "desktop_participants", Rows: []row{
 			{
 				"id": "de5b0000-0000-0000-0000-000000000001", "desktop_id": "de500000-0000-0000-0000-000000000001",

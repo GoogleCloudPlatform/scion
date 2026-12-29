@@ -21,7 +21,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/clock"
@@ -32,6 +35,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/target"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport/ws"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	conduitv1 "github.com/GoogleCloudPlatform/scion/proto/conduit/v1"
@@ -587,6 +592,35 @@ func (s *Server) conduitForgetAgent(ctx context.Context, agentID string) {
 	}
 }
 
+// conduitForgetDesktopGuest runs when a desktop launch is deleted or
+// cancelled: like conduitForgetAgent for an allocation's guest, it closes the
+// local session (4401), deletes every session row on any relay and the
+// allocation's epoch row. Allocations are never reused, so no later guest
+// restarts at an older epoch. Errors are logged; a row left behind belongs to
+// a revoked binding and fails every check.
+func conduitForgetDesktopGuest(ctx context.Context, s *Server, d *store.Desktop) {
+	reg, st, _ := s.conduitRegistry()
+	if reg == nil || d == nil || d.AllocationID == "" {
+		return
+	}
+	if rt := s.conduit.Load(); rt != nil {
+		rt.relay.CloseSessionsOf(registry.PrincipalDesktop, d.AllocationID, conduit.CloseUnauthenticated, relay.ReasonUnauthenticated+": desktop launch ended")
+	}
+	ps, err := st.ListPrincipalSessions(ctx, registry.PrincipalDesktop, d.AllocationID)
+	if err != nil {
+		slog.Warn("Conduit: listing sessions of an ended desktop launch failed", "allocation_id", d.AllocationID, "error", err)
+	} else {
+		for _, v := range ps.Sessions {
+			if _, err := reg.DeleteSessionCAS(ctx, v.Session.SessionID, v.Session.RelayInstanceID, v.Session.RelayGeneration); err != nil {
+				slog.Warn("Conduit: deleting a session of an ended desktop launch failed", "allocation_id", d.AllocationID, "session_id", v.Session.SessionID, "error", err)
+			}
+		}
+	}
+	if err := reg.ForgetPrincipalEpoch(ctx, registry.PrincipalDesktop, d.AllocationID); err != nil {
+		slog.Warn("Conduit: deleting the epoch row of an ended desktop launch failed", "allocation_id", d.AllocationID, "error", err)
+	}
+}
+
 // errConduitPrincipalNotServed is the revalidation failure of a principal
 // kind the hub has no admission arm for (desktop guests until their
 // admission is enabled).
@@ -609,6 +643,8 @@ func (s *Server) conduitRevalidatePrincipal(ctx context.Context, p relay.Princip
 		// A user session reaches nothing by itself: each tunnel on it is
 		// authorized when opened and re-checked by the stream re-check.
 		return nil
+	case registry.PrincipalDesktop:
+		return conduitRevalidateDesktop(ctx, s, p)
 	default:
 		// Desktop guests (and any kind added later) have no hub admission
 		// arm: fail closed instead of treating the principal as valid.
@@ -641,6 +677,9 @@ type conduitAdmission struct {
 	// credential's expiry (users only).
 	user             UserIdentity
 	credentialExpiry time.Time
+	// desktopBindingID is the guest credential binding of a desktop
+	// principal; its connection is released when the session ends.
+	desktopBindingID string
 }
 
 // handleConduit serves GET /api/v1/conduit: a conduit session for an
@@ -697,6 +736,12 @@ func (s *Server) decideConduitFor(w http.ResponseWriter, r *http.Request, forRel
 	// upgrade. A broker authenticates with HMAC headers in its own handler,
 	// so it is recognized by its broker-id header rather than by a context
 	// identity.
+	// A desktop guest authenticates with its own workload token, never an
+	// identity: it is recognized by the token shape and judged only against
+	// the live launch binding (decideConduitDesktop).
+	if tok := extractBearerToken(r); desktops.IsGuestToken(tok) {
+		return decideConduitDesktop(s, w, r, tok, forRelay)
+	}
 	// A hub user token request without a session generation is refused,
 	// never defaulted (conduitCaptureSessionGeneration).
 	identity, ok := conduitCaptureSessionGeneration(r.Context(), GetIdentityFromContext(r.Context()))
@@ -774,9 +819,145 @@ func (s *Server) serveConduitAdmitted(w http.ResponseWriter, r *http.Request, a 
 		s.serveConduitBroker(w, r, a)
 	case registry.PrincipalUser:
 		s.serveConduitUser(w, r, a)
+	case registry.PrincipalDesktop:
+		serveConduitDesktop(s, w, r, a)
 	default:
-		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Conduit sessions are open to agent, broker and user principals only", nil)
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Conduit sessions are open to agent, broker, user and desktop guest principals only", nil)
 	}
+}
+
+// refuseDesktopGuest answers every refused guest credential identically.
+func refuseDesktopGuest(w http.ResponseWriter) {
+	writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "Desktop guest credential refused", nil)
+}
+
+// decideConduitDesktop is decideConduit for a desktop guest presenting a
+// workload token. The token carries no claims: AdmitConnection joins its
+// binding with the authoritative desktop row and durable create intent
+// (project, desktop, allocation, incarnation, operation, broker, scope) and
+// records this connection as the bound one. A guest never reaches the agent,
+// broker or user arms, and an agent token or user credential never reaches
+// this one.
+func decideConduitDesktop(s *Server, w http.ResponseWriter, r *http.Request, token string, forRelay bool) (conduitAdmission, bool) {
+	switch {
+	case !s.experimentEnabled(experiments.Desktops):
+		NotFound(w, "route")
+		return conduitAdmission{}, false
+	case forRelay:
+		// Guest admission is not carried through a separate relay.
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Desktop guest sessions are not served through a separate relay", nil)
+		return conduitAdmission{}, false
+	case r.Header.Get(HeaderBrokerID) != "" || r.Header.Get("X-Scion-Agent-Token") != "":
+		// A guest presents exactly one credential.
+		refuseDesktopGuest(w)
+		return conduitAdmission{}, false
+	case !isWebSocketUpgrade(r):
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest, "WebSocket upgrade required", nil)
+		return conduitAdmission{}, false
+	}
+	rt := s.conduit.Load()
+	if rt == nil {
+		s.writeConduitRelayNotRunning(w)
+		return conduitAdmission{}, false
+	}
+	sessionID := uuid.NewString()
+	b, err := desktops.NewGuestCredentials(s.store).AdmitConnection(r.Context(), token, sessionID)
+	switch {
+	case errors.Is(err, desktops.ErrGuestDenied):
+		slog.Warn("Conduit desktop guest admission refused", "cause", string(desktops.GuestCause(err)))
+		refuseDesktopGuest(w)
+		return conduitAdmission{}, false
+	case err != nil:
+		slog.Warn("Conduit desktop guest admission could not be evaluated", "error", err)
+		writeError(w, http.StatusServiceUnavailable, ErrCodeInternalError, "Try again", nil)
+		return conduitAdmission{}, false
+	}
+	p := relay.Principal{
+		Kind:        registry.PrincipalDesktop,
+		ID:          b.AllocationID,
+		ProjectID:   b.ProjectID,
+		ExecScope:   b.DesktopID,
+		Incarnation: strconv.FormatInt(b.Incarnation, 10),
+		SessionID:   sessionID,
+		// A guest session carries no RPC: S2 grants it no capability.
+		RPCHandler: conduit.RPCHandlerFunc(func(context.Context, *conduitv1.RpcRequest) *conduitv1.RpcResponse {
+			return &conduitv1.RpcResponse{Status: http.StatusForbidden}
+		}),
+	}
+	return conduitAdmission{rt: rt, principal: p, desktopBindingID: b.ID}, true
+}
+
+// serveConduitDesktop serves an admitted desktop guest session and, when it
+// ends, releases only this connection from the binding: a delayed disconnect
+// of a replaced connection changes nothing, and a disconnect never alters the
+// launch's desired state, allocation or charge.
+func serveConduitDesktop(s *Server, w http.ResponseWriter, r *http.Request, a conduitAdmission) {
+	conn, err := ws.Upgrade(w, r, nil, ws.Options{})
+	if err != nil {
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	p := a.principal
+	if err := a.rt.relay.Serve(ctx, conn, p); err != nil && !errors.Is(err, relay.ErrNotServing) {
+		slog.Debug("Conduit desktop session ended", "allocation_id", p.ID, "error", err)
+	}
+	if _, err := desktops.NewGuestCredentials(s.store).Release(ctx, a.desktopBindingID, p.SessionID); err != nil {
+		slog.Warn("Conduit: releasing a desktop guest connection failed", "allocation_id", p.ID, "error", err)
+	}
+}
+
+// desktopGuestBinding resolves the binding of a desktop principal's launch.
+func desktopGuestBinding(ctx context.Context, s *Server, p relay.Principal) (*store.DesktopGuestBinding, error) {
+	inc, err := strconv.ParseInt(p.Incarnation, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("%w: desktop incarnation %q", errConduitPrincipalNotServed, p.Incarnation)
+	}
+	return s.store.GetDesktopGuestBindingByLaunch(ctx, p.ID, inc)
+}
+
+// conduitRevalidateDesktop runs once a guest session is admitted and
+// registered: it binds the relay-assigned epoch to this connection. A
+// connection already replaced or revoked is closed, and so is any session
+// whose binding cannot be evaluated (a guest holds no authority on doubt).
+func conduitRevalidateDesktop(ctx context.Context, s *Server, p relay.Principal) error {
+	b, err := desktopGuestBinding(ctx, s, p)
+	if err != nil {
+		return fmt.Errorf("desktop guest binding: %w", err)
+	}
+	_, st, _ := s.conduitRegistry()
+	if st == nil {
+		return errConduitPrincipalNotServed
+	}
+	ps, err := st.ListPrincipalSessions(ctx, registry.PrincipalDesktop, p.ID)
+	if err != nil {
+		return fmt.Errorf("desktop guest session: %w", err)
+	}
+	for _, v := range ps.Sessions {
+		if v.Session.SessionID != p.SessionID {
+			continue
+		}
+		if !registry.EpochCurrent(ps, v.Session) {
+			return errors.New("desktop guest connection epoch is obsolete")
+		}
+		return desktops.NewGuestCredentials(s.store).BindEpoch(ctx, b.ID, p.SessionID, v.Session.ConnectionEpoch)
+	}
+	return errors.New("desktop guest session row is gone")
+}
+
+// conduitDesktopRefresh is the in-band renewal of a guest session: the token
+// must be the binding's live token and this session its bound connection, so a
+// replaced, revoked or expired guest cannot renew. A check that cannot be
+// evaluated closes the session as well.
+func conduitDesktopRefresh(ctx context.Context, s *Server, p relay.Principal, sess relay.RefreshSession, ar *conduitv1.AuthRefresh) error {
+	b, err := desktopGuestBinding(ctx, s, p)
+	if err == nil {
+		_, err = desktops.NewGuestCredentials(s.store).CheckSession(ctx, b.ID, sess.SessionID, string(ar.GetCredential()))
+	}
+	if err != nil {
+		slog.Warn("Conduit desktop guest renewal refused", "allocation_id", p.ID, "session_id", sess.SessionID, "cause", string(desktops.GuestCause(err)))
+		return conduit.Reject(conduit.CloseUnauthenticated, relay.ReasonUnauthenticated)
+	}
+	return nil
 }
 
 // serveConduitAgent serves an admitted agent session.

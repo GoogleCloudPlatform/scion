@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
@@ -372,6 +373,17 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 					return
 				}
 				writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "authentication not permitted on public ingress", nil)
+				return
+			}
+
+			// Step 0.1: desktop guest credentials (ptone/scion#13141). A guest
+			// workload token or bootstrap is not an identity: it is accepted only
+			// on the Conduit upgrade and the two guest routes, which verify it
+			// against the live launch binding themselves, and on nothing else.
+			// It runs after the public-ingress hard stop and before every
+			// identity arm, so no other credential can ride along.
+			if isDesktopGuestRequest(r) {
+				serveAfterAuth(w, next, r)
 				return
 			}
 
@@ -1169,6 +1181,28 @@ func logCredentialRejectedAtLevel(log *slog.Logger, ctx context.Context, level s
 		attrs = append(attrs, slog.String(logging.AttrRequestID, reqID))
 	}
 	log.Log(ctx, level, "credential rejected", attrs...)
+}
+
+// isDesktopGuestRequest reports whether r is a desktop guest credential
+// request: the Conduit WebSocket upgrade with a guest workload token, or a
+// POST to a guest redeem or refresh route. It carries no identity; the
+// handlers authenticate the credential against the launch binding. Any
+// other credential on these paths, or a guest credential elsewhere, is not
+// matched and follows the ordinary arms (which refuse it).
+func isDesktopGuestRequest(r *http.Request) bool {
+	if r.Header.Get("X-Scion-Agent-Token") != "" || r.Header.Get(HeaderBrokerID) != "" {
+		return false
+	}
+	bearer := extractBearerToken(r)
+	switch r.URL.Path {
+	case "/api/v1/conduit":
+		return desktops.IsGuestToken(bearer)
+	case desktops.GuestRedeemPath:
+		return desktops.IsGuestBootstrap(bearer)
+	case desktops.GuestRefreshPath:
+		return desktops.IsGuestToken(bearer)
+	}
+	return false
 }
 
 // detectTokenType identifies the type of token.
