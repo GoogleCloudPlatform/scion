@@ -100,25 +100,134 @@ func IsValidDesktopPrincipalKind(kind string) bool {
 // Desktop represents a project-scoped desktop session pinned to one flat
 // Runtime Broker allocation (ptone/scion#12795).
 type Desktop struct {
-	ID                  string     `json:"id"`
-	ProjectID           string     `json:"project_id"`
-	Name                string     `json:"name"`
-	Status              string     `json:"status"`
-	BrokerID            string     `json:"broker_id,omitempty"`
-	TargetID            string     `json:"target_id,omitempty"`
-	AllocationID        string     `json:"allocation_id,omitempty"`
-	SessionGeneration   int64      `json:"session_generation"`
-	ControlGeneration   int64      `json:"control_generation"`
-	ActiveOperatorID    string     `json:"active_operator_id,omitempty"`
-	ActiveOperatorKind  string     `json:"active_operator_kind,omitempty"`
-	PendingOperatorID   string     `json:"pending_operator_id,omitempty"`
-	PendingOperatorKind string     `json:"pending_operator_kind,omitempty"`
-	ControlPaused       bool       `json:"control_paused"`
-	CapacityReleased    bool       `json:"capacity_released"`
-	CreatedByID         string     `json:"created_by_id,omitempty"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
-	DeletedAt           *time.Time `json:"deleted_at,omitempty"`
+	ID                  string `json:"id"`
+	ProjectID           string `json:"project_id"`
+	Name                string `json:"name"`
+	Status              string `json:"status"`
+	BrokerID            string `json:"broker_id,omitempty"`
+	TargetID            string `json:"target_id,omitempty"`
+	AllocationID        string `json:"allocation_id,omitempty"`
+	SessionGeneration   int64  `json:"session_generation"`
+	ControlGeneration   int64  `json:"control_generation"`
+	ActiveOperatorID    string `json:"active_operator_id,omitempty"`
+	ActiveOperatorKind  string `json:"active_operator_kind,omitempty"`
+	PendingOperatorID   string `json:"pending_operator_id,omitempty"`
+	PendingOperatorKind string `json:"pending_operator_kind,omitempty"`
+	ControlPaused       bool   `json:"control_paused"`
+	CapacityReleased    bool   `json:"capacity_released"`
+	CreatedByID         string `json:"created_by_id,omitempty"`
+	// Incarnation identifies the run of AllocationID; OperationID is the Hub
+	// operation (DesktopCreateIntent.ID) that created it; Revision is bumped
+	// by every guarded lifecycle write (ptone/scion#13139).
+	Incarnation int64  `json:"incarnation"`
+	OperationID string `json:"operation_id,omitempty"`
+	Revision    int64  `json:"revision"`
+	// Quarantined marks a physical resource whose existence or origin is
+	// unresolved. Its capacity charge is retained until an authoritative
+	// provider confirmation; labels, an empty local manager or a missing row
+	// never prove absence.
+	// DispatchState is the write-ahead broker dispatch fact (DesktopDispatch*).
+	DispatchState    string     `json:"dispatch_state"`
+	Quarantined      bool       `json:"quarantined"`
+	QuarantineReason string     `json:"quarantine_reason,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	DeletedAt        *time.Time `json:"deleted_at,omitempty"`
+}
+
+// Desktop dispatch states. "attempted" is persisted before the broker is
+// called, so only "none" and "refused" prove that no broker resource exists.
+const (
+	DesktopDispatchNone      = "none"
+	DesktopDispatchAttempted = "attempted"
+	DesktopDispatchConfirmed = "confirmed"
+	DesktopDispatchRefused   = "refused"
+)
+
+// Desired states of a DesktopCreateIntent.
+const (
+	DesktopIntentDesiredRunning = "running"
+	DesktopIntentDesiredDeleted = "deleted"
+)
+
+// DesktopCreateIntent is the durable pre-dispatch record of one deliberate
+// managed Desktop create. It is written atomically with the provisioning
+// Desktop row before any capacity charge or broker dispatch, is keyed
+// uniquely by (ProjectID, CallerKind, CallerID, RequestID), and is retained
+// after deletion as terminal deduplication evidence (ptone/scion#13139).
+type DesktopCreateIntent struct {
+	ID             string `json:"id"` // Hub operation ID
+	ProjectID      string `json:"project_id"`
+	CallerKind     string `json:"caller_kind"`
+	CallerID       string `json:"caller_id"`
+	RequestID      string `json:"request_id"`
+	ParamsHash     string `json:"params_hash"`
+	ParamsJSON     string `json:"params_json"`
+	DesktopID      string `json:"desktop_id"`
+	AllocationID   string `json:"allocation_id"`
+	Incarnation    int64  `json:"incarnation"`
+	BrokerID       string `json:"broker_id"`
+	TargetID       string `json:"target_id,omitempty"`
+	DesiredState   string `json:"desired_state"`
+	CapacityIntent string `json:"capacity_intent,omitempty"`
+	// FailureCode and FailureStatus record a definitive refusal so a replay
+	// returns the same answer without side effects.
+	FailureCode   string    `json:"failure_code,omitempty"`
+	FailureStatus int       `json:"failure_status,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// PendingAdmission reports a Hub-recorded create that has not yet been
+// admitted: provisioning with nothing dispatched. It holds no broker capacity
+// yet, but a request may be charging it right now.
+func (d *Desktop) PendingAdmission() bool {
+	return d.OperationID != "" && d.Status == DesktopStatusProvisioning && d.DispatchState == DesktopDispatchNone
+}
+
+// DesktopWriteGuard conditions a lifecycle, command, heartbeat, restart,
+// sweep or cleanup write on the exact run it was computed for.
+// (allocation, incarnation) alone cannot distinguish transitions within one
+// run, so the guard also carries the Hub operation, an optional expected
+// revision and the permitted source states. Deletion always wins: a guarded
+// write never applies to a row whose deleted_at is set.
+type DesktopWriteGuard struct {
+	AllocationID string
+	Incarnation  int64
+	OperationID  string
+	// ExpectedRevision, when non-zero, must equal the row's revision.
+	ExpectedRevision int64
+	// PermittedStatuses lists the source states the write may apply from. It
+	// must be non-empty.
+	PermittedStatuses []string
+	// AllowQuarantined permits the write on a quarantined row (only
+	// reconciliation and cleanup writers set it).
+	AllowQuarantined bool
+}
+
+// GuardFor returns a guard bound to d's current run, operation and revision
+// with the given permitted source statuses.
+func (d *Desktop) GuardFor(statuses ...string) *DesktopWriteGuard {
+	return &DesktopWriteGuard{
+		AllocationID:      d.AllocationID,
+		Incarnation:       d.Incarnation,
+		OperationID:       d.OperationID,
+		PermittedStatuses: statuses,
+	}
+}
+
+// DesktopTransition is the target of a guarded TransitionDesktop.
+type DesktopTransition struct {
+	Status string
+	// DispatchState, when non-empty, sets the dispatch fact.
+	DispatchState string
+	// Quarantine, when non-nil, sets the quarantined flag and reason.
+	Quarantine       *bool
+	QuarantineReason string
+	// FailureCode and FailureStatus are recorded on the create intent in the
+	// same transaction when FailureCode is non-empty.
+	FailureCode   string
+	FailureStatus int
 }
 
 // DesktopParticipant represents one principal's role and grant source on a Desktop.
@@ -151,6 +260,11 @@ type DesktopControlUpdate struct {
 	//     (used by /control/pass and non-owner driver /control/pause).
 	RequireUnoccupied       bool
 	RequireActiveOperatorID string
+
+	// Guard, when non-nil, additionally conditions the write on the run
+	// (allocation, incarnation, operation), its permitted source states and
+	// quarantine state. A stale writer receives ErrVersionConflict.
+	Guard *DesktopWriteGuard
 }
 
 // DesktopStore defines persistence operations for Project Desktops and their
@@ -163,8 +277,10 @@ type DesktopStore interface {
 	// still hold broker capacity (capacity_released = false), in any
 	// status and whether or not deleted_at is set, ordered by created_at
 	// ascending. It is the restart-reconcile view of the shared broker
-	// budget ledger (ptone/scion#12807). Safe to call on the store passed
-	// to WithTx.
+	// budget ledger (ptone/scion#12807). A create intent that is still
+	// provisioning with nothing dispatched holds no capacity yet and is
+	// excluded: it is charged only through admission. Safe to call on the
+	// store passed to WithTx.
 	ListDesktopsByBroker(ctx context.Context, brokerID string) ([]*Desktop, error)
 
 	// AdvanceDesktopControl atomically checks that the desktop is not deleted
@@ -186,14 +302,25 @@ type DesktopStore interface {
 	// strictly ahead host generation without overwriting newer DB generations.
 	SyncDesktopControlGeneration(ctx context.Context, id string, expectedGen, targetGen int64, update DesktopControlUpdate) (*Desktop, error)
 
-	// AdvanceDesktopSessionGeneration persists a broker-reported capture
-	// session generation for the allocation. It advances session_generation
-	// only when the row is not deleted, allocation_id equals allocationID and
-	// newGen is strictly greater than the stored value. It returns the current
-	// row and whether the value advanced; stale reports, mismatched
-	// allocations and deleted rows are not applied (ErrNotFound for a missing
-	// or deleted desktop). Never moves the generation backward.
-	AdvanceDesktopSessionGeneration(ctx context.Context, id, allocationID string, newGen int64) (*Desktop, bool, error)
+	// BeginDesktopCreate atomically persists a create intent together with
+	// its provisioning Desktop row and creator Owner participant, or returns
+	// the existing intent for the same (project, typed caller, request ID)
+	// key with created=false. Only the single winner gets created=true. No
+	// capacity charge or broker dispatch happens here.
+	BeginDesktopCreate(ctx context.Context, in *DesktopCreateIntent, d *Desktop, owner *DesktopParticipant) (winner *DesktopCreateIntent, created bool, err error)
+	// GetDesktopCreateIntent looks an intent up by its unique request key.
+	GetDesktopCreateIntent(ctx context.Context, projectID, callerKind, callerID, requestID string) (*DesktopCreateIntent, error)
+	// GetDesktopCreateIntentByDesktop looks an intent up by desktop ID.
+	GetDesktopCreateIntentByDesktop(ctx context.Context, desktopID string) (*DesktopCreateIntent, error)
+	// TransitionDesktop applies t only when guard holds for the current row
+	// (see DesktopWriteGuard) and bumps its revision. It returns
+	// ErrVersionConflict when the guard fails (a stale or superseded writer)
+	// and ErrNotFound when the row is missing or already deleting/deleted.
+	TransitionDesktop(ctx context.Context, id string, guard DesktopWriteGuard, t DesktopTransition) (*Desktop, error)
+	// AdvanceDesktopSessionGenerationGuarded is the heartbeat writer: it
+	// raises session_generation only when guard holds and newGen is strictly
+	// greater, without bumping the lifecycle revision.
+	AdvanceDesktopSessionGenerationGuarded(ctx context.Context, id string, guard DesktopWriteGuard, newGen int64) (*Desktop, bool, error)
 
 	// MarkDesktopDeleting atomically transitions a desktop into deleting state
 	// (setting deleted_at if unset, clearing active/pending operators, and

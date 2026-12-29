@@ -38,9 +38,9 @@ type dispatchSpyAdapter struct {
 	creates atomic.Int64
 }
 
-func (s *dispatchSpyAdapter) CreateDesktop(ctx context.Context, brokerID, targetID, projectID, desktopID, name string, sessionGen, controlGen int64) (string, error) {
+func (s *dispatchSpyAdapter) CreateDesktop(ctx context.Context, brokerID, targetID string, spec desktop.CreateSpec) (string, error) {
 	s.creates.Add(1)
-	return s.BrokerAdapter.CreateDesktop(ctx, brokerID, targetID, projectID, desktopID, name, sessionGen, controlGen)
+	return s.BrokerAdapter.CreateDesktop(ctx, brokerID, targetID, spec)
 }
 
 func refusalCode(t *testing.T, resp *http.Response) string {

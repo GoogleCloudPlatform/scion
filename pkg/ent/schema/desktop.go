@@ -75,6 +75,35 @@ func (Desktop) Fields() []ent.Field {
 		field.String("created_by_id").
 			Optional().
 			Default(""),
+		// incarnation identifies the run of the allocation. It is assigned by
+		// the Hub before dispatch and only a lifecycle that replaces the run
+		// advances it.
+		field.Int64("incarnation").
+			Default(1),
+		// operation_id is the Hub operation that created this run (the
+		// desktop_create_intents row). Empty for rows from before intents.
+		field.String("operation_id").
+			Optional().
+			Default(""),
+		// revision is bumped by every guarded lifecycle write so a delayed
+		// report for the same (allocation, incarnation) cannot be applied
+		// over a later transition.
+		field.Int64("revision").
+			Default(1),
+		// dispatch_state records the write-ahead dispatch fact: "none" (no
+		// broker dispatch was ever attempted), "attempted" (recorded before the
+		// broker is called; outcome unresolved), "confirmed" (the broker
+		// returned the allocation) or "refused" (definitive refusal).
+		field.String("dispatch_state").
+			Default("none"),
+		// quarantined marks a physical resource whose existence or origin is
+		// unresolved. Its capacity charge is retained until an authoritative
+		// provider confirmation.
+		field.Bool("quarantined").
+			Default(false),
+		field.String("quarantine_reason").
+			Optional().
+			Default(""),
 		field.Time("created_at").
 			Default(time.Now).
 			Immutable(),

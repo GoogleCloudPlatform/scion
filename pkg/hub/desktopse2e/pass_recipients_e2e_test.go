@@ -212,7 +212,7 @@ func TestE2E_RealHubServer_PassRecipients_TabLabels_AndExactConnectionHandoff(t 
 	}
 
 	// Create desktop as Maya A and enroll Maya B (operator) + Sam (viewer).
-	resp := doReq(tokA, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{Name: "E2E Pass Desktop"})
+	resp := doReq(tokA, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "E2E Pass Desktop"})
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	var d desktops.DesktopResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))

@@ -88,7 +88,7 @@ func TestFixedConsoleEnvIsIgnoredAndNeverDialed(t *testing.T) {
 			require.False(t, mgr.SourceVerified())
 			require.Error(t, adapter.PlacementReady("broker-win"))
 
-			_, err := adapter.CreateDesktop(context.Background(), "broker-win", "docker:broker-win", "proj-1", "dt-1", "D", 1, 1)
+			_, err := adapter.CreateDesktop(context.Background(), "broker-win", "docker:broker-win", desktop.CreateSpec{OperationID: "op-dt-1", AllocationID: "alloc-dt-1", Incarnation: 1, ProjectID: "proj-1", DesktopID: "dt-1", Name: "D", SessionGen: 1, ControlGen: 1})
 			require.ErrorIs(t, err, desktop.ErrIsolatedProviderRequired)
 			used, _, _ := mgr.CapacitySnapshot()
 			require.Zero(t, used)

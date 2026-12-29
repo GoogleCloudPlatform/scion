@@ -30,6 +30,12 @@ var (
 	ErrDesktopWorkloadDisabled    = errors.New("runtime broker has not locally opted in to desktops workload")
 	ErrDesktopCapacityExhausted   = errors.New("runtime broker desktop capacity exhausted")
 	ErrAllocationNotFound         = errors.New("desktop allocation not found")
+	// ErrOperationMismatch: an operation or allocation ID was reused with a
+	// different binding.
+	ErrOperationMismatch = errors.New("desktop create operation identity mismatch")
+	// ErrAllocationReleased: the allocation was released or cancelled; the
+	// operation never recreates it.
+	ErrAllocationReleased         = errors.New("desktop allocation was released or cancelled")
 	ErrBrokerDesktopManagerClosed = errors.New("runtime broker desktop manager is shutting down")
 	// ErrIsolatedProviderRequired is returned when no isolated desktop
 	// provider backs a broker. Desktop sessions never run directly on the Hub
@@ -72,10 +78,89 @@ type BrokerAllocation struct {
 	released     bool
 }
 
+// tombstone records why an allocation ID can never be created again.
+type tombstone int
+
+const (
+	// tombstoneCancelled fences a delayed create. It is NOT evidence that the
+	// allocation never existed (it may predate a restart).
+	tombstoneCancelled tombstone = iota + 1
+	// tombstoneReleased: this process released a live allocation and knows it
+	// is gone.
+	tombstoneReleased
+)
+
+// opRecord binds a Hub operation ID to the exact create it first carried.
+type opRecord struct {
+	spec CreateSpec
+	// legacy marks a claim made through ReserveAndCreate (no Hub operation).
+	legacy bool
+}
+
 type pendingAllocation struct {
-	ready chan struct{}
-	alloc *BrokerAllocation
-	err   error
+	ready  chan struct{}
+	alloc  *BrokerAllocation
+	err    error
+	legacy bool
+	once   sync.Once
+}
+
+// finish publishes the result exactly once and wakes every waiter.
+func (p *pendingAllocation) finish(alloc *BrokerAllocation, err error) {
+	p.once.Do(func() {
+		p.alloc, p.err = alloc, err
+		close(p.ready)
+	})
+}
+
+// claim is one create's registration of a desktop, allocation and operation.
+// Completion, failure and cleanup act only while the manager still holds this
+// exact claim, so a late cleanup can never clear a newer claim.
+type claim struct {
+	spec CreateSpec
+	pend *pendingAllocation
+	rec  *opRecord
+}
+
+// abortClaimLocked removes c's registrations and returns its slot, but only
+// for the parts the manager still attributes to c itself. It reports whether c
+// still owned its slot. m.mu must be held.
+func (m *BrokerDesktopManager) abortClaimLocked(c *claim, err error) bool {
+	owned := m.pending[c.spec.DesktopID] == c.pend
+	if owned {
+		delete(m.pending, c.spec.DesktopID)
+		if m.usedSlots > 0 {
+			m.usedSlots--
+		}
+		// This incarnation handled the desktop and settled it without a live
+		// allocation: its own failed create is a confirmed absence.
+		m.markSettledLocked(c.spec.DesktopID)
+	}
+	if m.pendingByAlloc[c.spec.AllocationID] == c.pend {
+		delete(m.pendingByAlloc, c.spec.AllocationID)
+	}
+	if m.ops[c.spec.OperationID] == c.rec {
+		delete(m.ops, c.spec.OperationID)
+		if m.allocOps[c.spec.AllocationID] == c.spec.OperationID {
+			delete(m.allocOps, c.spec.AllocationID)
+		}
+	}
+	c.pend.finish(nil, err)
+	return owned
+}
+
+// abortClaim is abortClaimLocked under the manager lock.
+func (m *BrokerDesktopManager) abortClaim(c *claim, err error) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.abortClaimLocked(c, err)
+}
+
+// legacyClaimLocked reports whether the live or in-flight allocation
+// allocationID was claimed through ReserveAndCreate. m.mu must be held.
+func (m *BrokerDesktopManager) legacyClaimLocked(allocationID string) bool {
+	rec, ok := m.ops[m.allocOps[allocationID]]
+	return ok && rec.legacy
 }
 
 // BrokerDesktopManager manages desktop allocations on a flat Runtime Broker:
@@ -90,6 +175,10 @@ type BrokerDesktopManager struct {
 	allocations        map[string]*BrokerAllocation  // keyed by allocationID
 	byDesktopID        map[string]*BrokerAllocation  // keyed by desktopID
 	pending            map[string]*pendingAllocation // in-flight creates keyed by desktopID
+	pendingByAlloc     map[string]*pendingAllocation // in-flight creates keyed by allocationID
+	ops                map[string]*opRecord          // Hub operation ID -> bound create spec
+	allocOps           map[string]string             // allocationID -> operation ID
+	tombstones         map[string]tombstone          // released or cancelled allocation IDs
 	allocationReleases map[string]int                // per-allocation release count (strictly 0 -> 1)
 	// intents are placement intents keyed by desktopID: the owned tokens
 	// of Hub requests that have charged the desktop against the shared
@@ -118,6 +207,15 @@ type BrokerDesktopManager struct {
 	// (shutdown): it refuses new allocations only. It is pushed from the
 	// Hub's persisted broker settings (SetDraining), never from heartbeat.
 	draining bool
+
+	// beforeAdmitHook, when set (tests only), runs at the start of every
+	// create before any deduplication decision, so a test can hold callers at
+	// the boundary and release them together.
+	beforeAdmitHook func()
+
+	// joinedPendingHook, when set (tests only), runs once a create has found
+	// an in-flight claim to share, just before it waits on that claim.
+	joinedPendingHook func()
 }
 
 // NewBrokerDesktopManager creates a flat Runtime Broker desktop manager.
@@ -138,6 +236,10 @@ func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
 		allocations:        make(map[string]*BrokerAllocation),
 		byDesktopID:        make(map[string]*BrokerAllocation),
 		pending:            make(map[string]*pendingAllocation),
+		pendingByAlloc:     make(map[string]*pendingAllocation),
+		ops:                make(map[string]*opRecord),
+		allocOps:           make(map[string]string),
+		tombstones:         make(map[string]tombstone),
 		allocationReleases: make(map[string]int),
 		intents:            make(map[string]map[uint64]struct{}),
 		settled:            make(map[string]struct{}),
@@ -254,11 +356,83 @@ func (m *BrokerDesktopManager) Draining() bool {
 	return m.draining
 }
 
-// ReserveAndCreate atomically checks workload eligibility and capacity,
-// reserves one desktop slot (coalescing concurrent creates for the same
-// desktopID onto one allocation and one slot), starts the single-capture
-// multiplexer, and returns the allocation.
+// CreateSpec identifies one Hub create operation to the broker. The Hub
+// allocates every identifier before dispatch, so a retry of the same
+// operation always carries the same values.
+type CreateSpec struct {
+	OperationID  string
+	AllocationID string
+	Incarnation  int64
+	ProjectID    string
+	DesktopID    string
+	Name         string
+	SessionGen   int64
+	ControlGen   int64
+}
+
+func (c CreateSpec) valid() bool {
+	return c.OperationID != "" && c.AllocationID != "" && c.DesktopID != "" && c.ProjectID != ""
+}
+
+// sameOperation reports whether o is an exact retry of c.
+func (c CreateSpec) sameOperation(o CreateSpec) bool {
+	return c.OperationID == o.OperationID && c.AllocationID == o.AllocationID &&
+		c.Incarnation == o.Incarnation && c.ProjectID == o.ProjectID &&
+		c.DesktopID == o.DesktopID && c.Name == o.Name
+}
+
+// AllocationPresence is the broker's answer about one allocation ID.
+type AllocationPresence int
+
+const (
+	// AllocationUnknown is the only honest answer for an allocation this
+	// process has no record of: an empty manager after a restart, a label or a
+	// missing row never prove absence.
+	AllocationUnknown AllocationPresence = iota
+	// AllocationLive: the allocation exists and holds capacity.
+	AllocationLive
+	// AllocationAbsent: this process released or cancelled the allocation and
+	// holds a durable-for-its-lifetime record of it.
+	AllocationAbsent
+)
+
+// ReserveAndCreate creates an allocation for a caller that has no Hub
+// operation, minting a fresh operation and allocation ID. It coalesces on
+// desktopID: concurrent callers for the same desktop share one allocation, one
+// slot and one source start. It remains for in-process users and tests; Hub
+// dispatch uses Create.
 func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, desktopID, desktopName string, sessionGen, controlGen int64) (*BrokerAllocation, error) {
+	return m.create(ctx, CreateSpec{
+		OperationID: uuid.NewString(), AllocationID: uuid.NewString(), Incarnation: 1,
+		ProjectID: projectID, DesktopID: desktopID, Name: desktopName,
+		SessionGen: sessionGen, ControlGen: controlGen,
+	}, true)
+}
+
+// Create atomically checks workload eligibility and capacity, reserves one
+// desktop slot, starts the single-capture multiplexer, and returns the
+// allocation. It is idempotent on (OperationID, AllocationID): an exact retry
+// or duplicate delivery coalesces onto the same allocation and slot, a
+// mismatched reuse of either identifier is refused with ErrOperationMismatch,
+// and an operation whose allocation was released or cancelled is refused with
+// ErrAllocationReleased so a delayed retry cannot resurrect it.
+func (m *BrokerDesktopManager) Create(ctx context.Context, spec CreateSpec) (*BrokerAllocation, error) {
+	return m.create(ctx, spec, false)
+}
+
+// create implements Create and ReserveAndCreate. Every deduplication decision
+// is made under m.mu together with the in-flight registration, so two callers
+// can never both pass the check and both start a source. coalesceByDesktop
+// (ReserveAndCreate only) joins a live or in-flight allocation of the same
+// desktop; a managed Create instead refuses a desktop that is already live or
+// in flight under a different operation or allocation.
+func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coalesceByDesktop bool) (*BrokerAllocation, error) {
+	if !spec.valid() {
+		return nil, fmt.Errorf("%w: operation, allocation, desktop and project IDs are required", ErrOperationMismatch)
+	}
+	if m.beforeAdmitHook != nil {
+		m.beforeAdmitHook()
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -273,7 +447,7 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 	// A bound source admits only its project, and only before it is retired.
 	// This runs before any capacity reservation or attachment.
 	if m.cfg.Binding != nil {
-		if err := m.cfg.Binding.Admit(projectID); err != nil {
+		if err := m.cfg.Binding.Admit(spec.ProjectID); err != nil {
 			m.mu.Unlock()
 			return nil, err
 		}
@@ -288,14 +462,67 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 		m.mu.Unlock()
 		return nil, ErrIsolatedProviderRequired
 	}
-	if existing, ok := m.byDesktopID[desktopID]; ok {
-		m.mu.Unlock()
-		return existing, nil
+	if coalesceByDesktop {
+		// Only legacy callers share by desktop, and only with another legacy
+		// claim: a desktop-only match never authorizes returning a managed
+		// allocation. Eligibility above has already been enforced.
+		if existing, ok := m.byDesktopID[spec.DesktopID]; ok {
+			legacy := m.legacyClaimLocked(existing.AllocationID)
+			m.mu.Unlock()
+			if !legacy {
+				return nil, fmt.Errorf("%w: desktop %s belongs to a managed operation", ErrOperationMismatch, spec.DesktopID)
+			}
+			return existing, nil
+		}
+		if pend, ok := m.pending[spec.DesktopID]; ok {
+			m.mu.Unlock()
+			if !pend.legacy {
+				return nil, fmt.Errorf("%w: desktop %s belongs to a managed operation", ErrOperationMismatch, spec.DesktopID)
+			}
+			if m.joinedPendingHook != nil {
+				m.joinedPendingHook()
+			}
+			<-pend.ready
+			return pend.alloc, pend.err
+		}
 	}
-	if pend, ok := m.pending[desktopID]; ok {
+	if rec, ok := m.ops[spec.OperationID]; ok {
+		if !rec.spec.sameOperation(spec) {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("%w: operation %s was bound to a different allocation or parameters", ErrOperationMismatch, spec.OperationID)
+		}
+		if _, gone := m.tombstones[spec.AllocationID]; gone {
+			m.mu.Unlock()
+			return nil, ErrAllocationReleased
+		}
+		if alloc, ok := m.allocations[spec.AllocationID]; ok {
+			m.mu.Unlock()
+			return alloc, nil
+		}
+		if pend, ok := m.pendingByAlloc[spec.AllocationID]; ok {
+			m.mu.Unlock()
+			if m.joinedPendingHook != nil {
+				m.joinedPendingHook()
+			}
+			<-pend.ready
+			return pend.alloc, pend.err
+		}
+	}
+	if owner, ok := m.allocOps[spec.AllocationID]; ok && owner != spec.OperationID {
 		m.mu.Unlock()
-		<-pend.ready
-		return pend.alloc, pend.err
+		return nil, fmt.Errorf("%w: allocation %s belongs to another operation", ErrOperationMismatch, spec.AllocationID)
+	}
+	if _, gone := m.tombstones[spec.AllocationID]; gone {
+		m.mu.Unlock()
+		return nil, ErrAllocationReleased
+	}
+	if other, ok := m.byDesktopID[spec.DesktopID]; ok && other.AllocationID != spec.AllocationID {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("%w: desktop %s already has allocation %s", ErrOperationMismatch, spec.DesktopID, other.AllocationID)
+	}
+	if pend, ok := m.pending[spec.DesktopID]; ok && m.pendingByAlloc[spec.AllocationID] != pend {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("%w: desktop %s already has a create in flight under another allocation", ErrOperationMismatch, spec.DesktopID)
 	}
 	// Drain is checked under m.mu after the idempotent lookups above, so a
 	// retry of an already accepted desktop still returns its allocation
@@ -312,9 +539,17 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 	// Atomically reserve the slot and insert an in-flight placeholder before
 	// releasing lock for source startup.
 	m.usedSlots++
-	pend := &pendingAllocation{ready: make(chan struct{})}
-	m.pending[desktopID] = pend
-	allocationID := uuid.NewString()
+	c := &claim{
+		spec: spec,
+		pend: &pendingAllocation{ready: make(chan struct{}), legacy: coalesceByDesktop},
+		rec:  &opRecord{spec: spec, legacy: coalesceByDesktop},
+	}
+	m.pending[spec.DesktopID] = c.pend
+	m.pendingByAlloc[spec.AllocationID] = c.pend
+	m.ops[spec.OperationID] = c.rec
+	m.allocOps[spec.AllocationID] = spec.OperationID
+	allocationID := spec.AllocationID
+	desktopID := spec.DesktopID
 	factory := m.cfg.SourceFactory
 	brokerID := m.cfg.BrokerID
 	targetID := m.cfg.TargetID
@@ -323,30 +558,32 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 	src, err := factory(ctx, desktopID, allocationID)
 	if err != nil {
 		wrapped := fmt.Errorf("create desktop capture source: %w", err)
-		m.mu.Lock()
-		m.usedSlots--
-		delete(m.pending, desktopID)
-		m.markSettledLocked(desktopID)
-		pend.err = wrapped
-		close(pend.ready)
-		m.mu.Unlock()
+		m.abortClaim(c, wrapped)
 		return nil, wrapped
 	}
 
 	m.mu.Lock()
 	if m.closed {
-		if m.usedSlots > 0 {
-			m.usedSlots--
-		}
-		delete(m.pending, desktopID)
-		m.markSettledLocked(desktopID)
-		pend.err = ErrBrokerDesktopManagerClosed
-		close(pend.ready)
+		m.abortClaimLocked(c, ErrBrokerDesktopManagerClosed)
 		m.mu.Unlock()
 		_ = src.Close()
 		return nil, ErrBrokerDesktopManagerClosed
 	}
-	mux := NewSessionMultiplexer(allocationID, desktopName, sessionGen, controlGen, src)
+	if _, cancelled := m.tombstones[allocationID]; cancelled {
+		// Cancelled while the source was starting: never resurrect.
+		m.abortClaimLocked(c, ErrAllocationReleased)
+		m.mu.Unlock()
+		_ = src.Close()
+		return nil, ErrAllocationReleased
+	}
+	if m.pending[desktopID] != c.pend {
+		// This claim was superseded; publishing would overwrite a newer one.
+		m.abortClaimLocked(c, ErrOperationMismatch)
+		m.mu.Unlock()
+		_ = src.Close()
+		return nil, ErrOperationMismatch
+	}
+	mux := NewSessionMultiplexer(allocationID, spec.Name, spec.SessionGen, spec.ControlGen, src)
 	mux.Start(context.Background())
 
 	alloc := &BrokerAllocation{
@@ -361,8 +598,8 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, projectID, 
 	m.byDesktopID[desktopID] = alloc
 	delete(m.pending, desktopID)
 	delete(m.settled, desktopID)
-	pend.alloc = alloc
-	close(pend.ready)
+	delete(m.pendingByAlloc, allocationID)
+	c.pend.finish(alloc, nil)
 	m.mu.Unlock()
 	return alloc, nil
 }
@@ -409,6 +646,23 @@ func (m *BrokerDesktopManager) DesktopSettledAbsent(desktopID string) bool {
 	return ok
 }
 
+// Presence reports what this process knows about allocationID. After a
+// restart every previous allocation is AllocationUnknown, never Absent.
+func (m *BrokerDesktopManager) Presence(allocationID string) AllocationPresence {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.allocations[allocationID]; ok {
+		return AllocationLive
+	}
+	if _, ok := m.pendingByAlloc[allocationID]; ok {
+		return AllocationLive
+	}
+	if t, ok := m.tombstones[allocationID]; ok && t == tombstoneReleased {
+		return AllocationAbsent
+	}
+	return AllocationUnknown
+}
+
 // GetByDesktopID looks up an active allocation by Desktop ID.
 func (m *BrokerDesktopManager) GetByDesktopID(desktopID string) (*BrokerAllocation, bool) {
 	m.mu.Lock()
@@ -433,11 +687,26 @@ func (m *BrokerDesktopManager) DeleteAllocation(allocationID string) (released b
 		}
 	}
 	m.mu.Lock()
+	// A create still starting its source is waited for, then released like
+	// any other allocation, so a cancellation cannot race a late success.
+	if pend, inflight := m.pendingByAlloc[allocationID]; inflight {
+		m.mu.Unlock()
+		<-pend.ready
+		m.mu.Lock()
+	}
 	alloc, ok := m.allocations[allocationID]
 	if !ok || alloc.released {
+		// Unknown here is not proof of absence (an empty manager after a
+		// restart looks the same), so report released=false. Record a
+		// cancellation so a late or replayed create of this allocation is
+		// refused rather than resurrecting it.
+		if _, known := m.tombstones[allocationID]; !known {
+			m.tombstones[allocationID] = tombstoneCancelled
+		}
 		m.mu.Unlock()
 		return false, nil
 	}
+	m.tombstones[allocationID] = tombstoneReleased
 	alloc.released = true
 	delete(m.allocations, allocationID)
 	if m.byDesktopID[alloc.DesktopID] == alloc {
@@ -466,6 +735,7 @@ func (m *BrokerDesktopManager) Close() error {
 	for id, alloc := range m.allocations {
 		if !alloc.released {
 			alloc.released = true
+			m.tombstones[id] = tombstoneReleased
 			if m.usedSlots > 0 {
 				m.usedSlots--
 			}

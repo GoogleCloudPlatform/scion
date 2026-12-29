@@ -102,7 +102,7 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 
 	// Unregistered broker on default Hub is refused early with the stable
 	// isolated-provider code (never a late 502 and never a fake desktop).
-	failBody, _ := json.Marshal(desktops.CreateDesktopRequest{Name: "Unregistered Fail Closed"})
+	failBody, _ := json.Marshal(desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "Unregistered Fail Closed"})
 	failReq, err := http.NewRequest(http.MethodPost, defaultHTTPSrv.URL+"/api/v1/projects/"+proj.ID+"/desktops", bytes.NewReader(failBody))
 	require.NoError(t, err)
 	failReq.Header.Set("Authorization", "Bearer "+defaultCfg.DevAuthToken)
@@ -163,7 +163,7 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 	}
 
 	// 1. Create desktop via real Hub Server route (no 503 broker_unavailable).
-	resp := doReq(http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+	resp := doReq(http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(),
 		Name: "Real Hub Linux Desktop",
 	})
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
@@ -430,7 +430,7 @@ func TestComponent_RealHubServer_AdminManagementAndBoundaryIsolation(t *testing.
 	}
 
 	// Creator (dev auth) creates desktop.
-	createResp := doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+	createResp := doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(),
 		Name: "Admin Boundary Desk",
 	})
 	require.Equal(t, http.StatusCreated, createResp.StatusCode)
@@ -626,7 +626,7 @@ func TestComponent_RealHubServer_ScopedTokensRejectedOnDesktopRoutes(t *testing.
 	}
 
 	// Alice creates a desktop with her interactive session JWT (enrolled as owner).
-	createResp := doReqWithToken(aliceJWT, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+	createResp := doReqWithToken(aliceJWT, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(),
 		Name: "Alice Desk",
 	})
 	require.Equal(t, http.StatusCreated, createResp.StatusCode)
@@ -811,7 +811,7 @@ func TestComponent_RealHubServer_RemovedProjectMemberDeniedEvenWithStaleParticip
 	}
 
 	// Bob creates desktop (so Bob has an owner DesktopParticipant row).
-	createResp := doReqWithToken(bobJWT, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+	createResp := doReqWithToken(bobJWT, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(),
 		Name: "Bob Desk",
 	})
 	require.Equal(t, http.StatusCreated, createResp.StatusCode)
@@ -953,7 +953,7 @@ func TestComponent_RealHubServer_AdminSelfEnrollForbiddenAndServerDerivedGrantSo
 	}
 
 	// Creator (dev auth) creates desktop.
-	createResp := doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+	createResp := doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(),
 		Name: "Self Enroll Desk",
 	})
 	require.Equal(t, http.StatusCreated, createResp.StatusCode)
@@ -1195,7 +1195,7 @@ func TestComponent_RealHubServer_ControlAuthAfterDisconnect_AndUnavailableTarget
 	}
 
 	// Owner creates desktop and enrolls Bob (operator, owner_grant) and Carol (viewer, owner_grant).
-	createResp := doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+	createResp := doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(),
 		Name: "Member Resume Desk",
 	})
 	require.Equal(t, http.StatusCreated, createResp.StatusCode)
@@ -1394,7 +1394,7 @@ func TestComponent_RealHubServer_SessionGenerationConvergesOnCaptureRecovery(t *
 		return d.SessionGeneration
 	}
 
-	resp := doReq(http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{Name: "SessGen"})
+	resp := doReq(http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "SessGen"})
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	var created desktops.DesktopResponse
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&created))

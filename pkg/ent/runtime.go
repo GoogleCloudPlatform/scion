@@ -54,6 +54,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopcreateintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
@@ -2162,12 +2163,36 @@ func init() {
 	desktopDescCreatedByID := desktopFields[15].Descriptor()
 	// desktop.DefaultCreatedByID holds the default value on creation for the created_by_id field.
 	desktop.DefaultCreatedByID = desktopDescCreatedByID.Default.(string)
+	// desktopDescIncarnation is the schema descriptor for incarnation field.
+	desktopDescIncarnation := desktopFields[16].Descriptor()
+	// desktop.DefaultIncarnation holds the default value on creation for the incarnation field.
+	desktop.DefaultIncarnation = desktopDescIncarnation.Default.(int64)
+	// desktopDescOperationID is the schema descriptor for operation_id field.
+	desktopDescOperationID := desktopFields[17].Descriptor()
+	// desktop.DefaultOperationID holds the default value on creation for the operation_id field.
+	desktop.DefaultOperationID = desktopDescOperationID.Default.(string)
+	// desktopDescRevision is the schema descriptor for revision field.
+	desktopDescRevision := desktopFields[18].Descriptor()
+	// desktop.DefaultRevision holds the default value on creation for the revision field.
+	desktop.DefaultRevision = desktopDescRevision.Default.(int64)
+	// desktopDescDispatchState is the schema descriptor for dispatch_state field.
+	desktopDescDispatchState := desktopFields[19].Descriptor()
+	// desktop.DefaultDispatchState holds the default value on creation for the dispatch_state field.
+	desktop.DefaultDispatchState = desktopDescDispatchState.Default.(string)
+	// desktopDescQuarantined is the schema descriptor for quarantined field.
+	desktopDescQuarantined := desktopFields[20].Descriptor()
+	// desktop.DefaultQuarantined holds the default value on creation for the quarantined field.
+	desktop.DefaultQuarantined = desktopDescQuarantined.Default.(bool)
+	// desktopDescQuarantineReason is the schema descriptor for quarantine_reason field.
+	desktopDescQuarantineReason := desktopFields[21].Descriptor()
+	// desktop.DefaultQuarantineReason holds the default value on creation for the quarantine_reason field.
+	desktop.DefaultQuarantineReason = desktopDescQuarantineReason.Default.(string)
 	// desktopDescCreatedAt is the schema descriptor for created_at field.
-	desktopDescCreatedAt := desktopFields[16].Descriptor()
+	desktopDescCreatedAt := desktopFields[22].Descriptor()
 	// desktop.DefaultCreatedAt holds the default value on creation for the created_at field.
 	desktop.DefaultCreatedAt = desktopDescCreatedAt.Default.(func() time.Time)
 	// desktopDescUpdatedAt is the schema descriptor for updated_at field.
-	desktopDescUpdatedAt := desktopFields[17].Descriptor()
+	desktopDescUpdatedAt := desktopFields[23].Descriptor()
 	// desktop.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	desktop.DefaultUpdatedAt = desktopDescUpdatedAt.Default.(func() time.Time)
 	// desktop.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
@@ -2176,6 +2201,78 @@ func init() {
 	desktopDescID := desktopFields[0].Descriptor()
 	// desktop.IDValidator is a validator for the "id" field. It is called by the builders before save.
 	desktop.IDValidator = desktopDescID.Validators[0].(func(string) error)
+	desktopcreateintentFields := schema.DesktopCreateIntent{}.Fields()
+	_ = desktopcreateintentFields
+	// desktopcreateintentDescProjectID is the schema descriptor for project_id field.
+	desktopcreateintentDescProjectID := desktopcreateintentFields[1].Descriptor()
+	// desktopcreateintent.ProjectIDValidator is a validator for the "project_id" field. It is called by the builders before save.
+	desktopcreateintent.ProjectIDValidator = desktopcreateintentDescProjectID.Validators[0].(func(string) error)
+	// desktopcreateintentDescCallerKind is the schema descriptor for caller_kind field.
+	desktopcreateintentDescCallerKind := desktopcreateintentFields[2].Descriptor()
+	// desktopcreateintent.CallerKindValidator is a validator for the "caller_kind" field. It is called by the builders before save.
+	desktopcreateintent.CallerKindValidator = desktopcreateintentDescCallerKind.Validators[0].(func(string) error)
+	// desktopcreateintentDescCallerID is the schema descriptor for caller_id field.
+	desktopcreateintentDescCallerID := desktopcreateintentFields[3].Descriptor()
+	// desktopcreateintent.CallerIDValidator is a validator for the "caller_id" field. It is called by the builders before save.
+	desktopcreateintent.CallerIDValidator = desktopcreateintentDescCallerID.Validators[0].(func(string) error)
+	// desktopcreateintentDescRequestID is the schema descriptor for request_id field.
+	desktopcreateintentDescRequestID := desktopcreateintentFields[4].Descriptor()
+	// desktopcreateintent.RequestIDValidator is a validator for the "request_id" field. It is called by the builders before save.
+	desktopcreateintent.RequestIDValidator = desktopcreateintentDescRequestID.Validators[0].(func(string) error)
+	// desktopcreateintentDescParamsHash is the schema descriptor for params_hash field.
+	desktopcreateintentDescParamsHash := desktopcreateintentFields[5].Descriptor()
+	// desktopcreateintent.ParamsHashValidator is a validator for the "params_hash" field. It is called by the builders before save.
+	desktopcreateintent.ParamsHashValidator = desktopcreateintentDescParamsHash.Validators[0].(func(string) error)
+	// desktopcreateintentDescDesktopID is the schema descriptor for desktop_id field.
+	desktopcreateintentDescDesktopID := desktopcreateintentFields[7].Descriptor()
+	// desktopcreateintent.DesktopIDValidator is a validator for the "desktop_id" field. It is called by the builders before save.
+	desktopcreateintent.DesktopIDValidator = desktopcreateintentDescDesktopID.Validators[0].(func(string) error)
+	// desktopcreateintentDescAllocationID is the schema descriptor for allocation_id field.
+	desktopcreateintentDescAllocationID := desktopcreateintentFields[8].Descriptor()
+	// desktopcreateintent.AllocationIDValidator is a validator for the "allocation_id" field. It is called by the builders before save.
+	desktopcreateintent.AllocationIDValidator = desktopcreateintentDescAllocationID.Validators[0].(func(string) error)
+	// desktopcreateintentDescIncarnation is the schema descriptor for incarnation field.
+	desktopcreateintentDescIncarnation := desktopcreateintentFields[9].Descriptor()
+	// desktopcreateintent.DefaultIncarnation holds the default value on creation for the incarnation field.
+	desktopcreateintent.DefaultIncarnation = desktopcreateintentDescIncarnation.Default.(int64)
+	// desktopcreateintentDescBrokerID is the schema descriptor for broker_id field.
+	desktopcreateintentDescBrokerID := desktopcreateintentFields[10].Descriptor()
+	// desktopcreateintent.BrokerIDValidator is a validator for the "broker_id" field. It is called by the builders before save.
+	desktopcreateintent.BrokerIDValidator = desktopcreateintentDescBrokerID.Validators[0].(func(string) error)
+	// desktopcreateintentDescTargetID is the schema descriptor for target_id field.
+	desktopcreateintentDescTargetID := desktopcreateintentFields[11].Descriptor()
+	// desktopcreateintent.DefaultTargetID holds the default value on creation for the target_id field.
+	desktopcreateintent.DefaultTargetID = desktopcreateintentDescTargetID.Default.(string)
+	// desktopcreateintentDescDesiredState is the schema descriptor for desired_state field.
+	desktopcreateintentDescDesiredState := desktopcreateintentFields[12].Descriptor()
+	// desktopcreateintent.DefaultDesiredState holds the default value on creation for the desired_state field.
+	desktopcreateintent.DefaultDesiredState = desktopcreateintentDescDesiredState.Default.(string)
+	// desktopcreateintentDescCapacityIntent is the schema descriptor for capacity_intent field.
+	desktopcreateintentDescCapacityIntent := desktopcreateintentFields[13].Descriptor()
+	// desktopcreateintent.DefaultCapacityIntent holds the default value on creation for the capacity_intent field.
+	desktopcreateintent.DefaultCapacityIntent = desktopcreateintentDescCapacityIntent.Default.(string)
+	// desktopcreateintentDescFailureCode is the schema descriptor for failure_code field.
+	desktopcreateintentDescFailureCode := desktopcreateintentFields[14].Descriptor()
+	// desktopcreateintent.DefaultFailureCode holds the default value on creation for the failure_code field.
+	desktopcreateintent.DefaultFailureCode = desktopcreateintentDescFailureCode.Default.(string)
+	// desktopcreateintentDescFailureStatus is the schema descriptor for failure_status field.
+	desktopcreateintentDescFailureStatus := desktopcreateintentFields[15].Descriptor()
+	// desktopcreateintent.DefaultFailureStatus holds the default value on creation for the failure_status field.
+	desktopcreateintent.DefaultFailureStatus = desktopcreateintentDescFailureStatus.Default.(int)
+	// desktopcreateintentDescCreatedAt is the schema descriptor for created_at field.
+	desktopcreateintentDescCreatedAt := desktopcreateintentFields[16].Descriptor()
+	// desktopcreateintent.DefaultCreatedAt holds the default value on creation for the created_at field.
+	desktopcreateintent.DefaultCreatedAt = desktopcreateintentDescCreatedAt.Default.(func() time.Time)
+	// desktopcreateintentDescUpdatedAt is the schema descriptor for updated_at field.
+	desktopcreateintentDescUpdatedAt := desktopcreateintentFields[17].Descriptor()
+	// desktopcreateintent.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	desktopcreateintent.DefaultUpdatedAt = desktopcreateintentDescUpdatedAt.Default.(func() time.Time)
+	// desktopcreateintent.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	desktopcreateintent.UpdateDefaultUpdatedAt = desktopcreateintentDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// desktopcreateintentDescID is the schema descriptor for id field.
+	desktopcreateintentDescID := desktopcreateintentFields[0].Descriptor()
+	// desktopcreateintent.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	desktopcreateintent.IDValidator = desktopcreateintentDescID.Validators[0].(func(string) error)
 	desktopparticipantFields := schema.DesktopParticipant{}.Fields()
 	_ = desktopparticipantFields
 	// desktopparticipantDescDesktopID is the schema descriptor for desktop_id field.

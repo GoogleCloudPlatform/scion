@@ -91,7 +91,7 @@ func (r *ReadOnlyStore) AdvanceDesktopControl(_ context.Context, _ string, _ int
 	return nil, ErrReadOnly
 }
 
-func (r *ReadOnlyStore) AdvanceDesktopSessionGeneration(_ context.Context, _ string, _ string, _ int64) (*store.Desktop, bool, error) {
+func (r *ReadOnlyStore) AdvanceDesktopSessionGenerationGuarded(_ context.Context, _ string, _ store.DesktopWriteGuard, _ int64) (*store.Desktop, bool, error) {
 	return nil, false, ErrReadOnly
 }
 
@@ -176,6 +176,10 @@ func (r *ReadOnlyStore) BackfillRunIntent(_ context.Context) (int, error) {
 
 func (r *ReadOnlyStore) BackfillUsageGroupMemberRollupsDaily(_ context.Context) (int64, error) {
 	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) BeginDesktopCreate(_ context.Context, _ *store.DesktopCreateIntent, _ *store.Desktop, _ *store.DesktopParticipant) (*store.DesktopCreateIntent, bool, error) {
+	return nil, false, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) BeginLaunch(_ context.Context, _ string, _ string, _ time.Duration) (string, error) {
@@ -2130,6 +2134,14 @@ func (r *ReadOnlyStore) GetDelegationEdgesForDelegator(p0 context.Context, p1 st
 }
 
 func (r *ReadOnlyStore) GetDesktop(_ context.Context, _ string) (*store.Desktop, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetDesktopCreateIntent(_ context.Context, _ string, _ string, _ string, _ string) (*store.DesktopCreateIntent, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetDesktopCreateIntentByDesktop(_ context.Context, _ string) (*store.DesktopCreateIntent, error) {
 	return nil, ErrReadOnly
 }
 
@@ -5786,6 +5798,10 @@ func (r *ReadOnlyStore) TransitionCommandRunToRunning(_ context.Context, _ strin
 
 func (r *ReadOnlyStore) TransitionCommandRunToWaking(_ context.Context, _ string, _ string) (bool, error) {
 	return false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) TransitionDesktop(_ context.Context, _ string, _ store.DesktopWriteGuard, _ store.DesktopTransition) (*store.Desktop, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) TransitionMCPAuthAttempt(_ context.Context, _ store.MCPAuthAttemptTransition) (*store.MCPAuthAttempt, error) {

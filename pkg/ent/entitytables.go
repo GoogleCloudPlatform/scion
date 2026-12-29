@@ -51,6 +51,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopcreateintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
@@ -479,6 +480,12 @@ var EntityTables = []EntityTable{
 		Table:   desktop.Table,
 		PK:      desktop.FieldID,
 		Columns: desktop.Columns,
+	},
+	{
+		Client:  "DesktopCreateIntent",
+		Table:   desktopcreateintent.Table,
+		PK:      desktopcreateintent.FieldID,
+		Columns: desktopcreateintent.Columns,
 	},
 	{
 		Client:  "DesktopParticipant",

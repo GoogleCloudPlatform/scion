@@ -2081,6 +2081,12 @@ var (
 		{Name: "control_paused", Type: field.TypeBool, Default: true},
 		{Name: "capacity_released", Type: field.TypeBool, Default: false},
 		{Name: "created_by_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "incarnation", Type: field.TypeInt64, Default: 1},
+		{Name: "operation_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "dispatch_state", Type: field.TypeString, Default: "none"},
+		{Name: "quarantined", Type: field.TypeBool, Default: false},
+		{Name: "quarantine_reason", Type: field.TypeString, Nullable: true, Default: ""},
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "updated_at", Type: field.TypeTime},
 		{Name: "deleted_at", Type: field.TypeTime, Nullable: true},
@@ -2099,12 +2105,56 @@ var (
 			{
 				Name:    "desktop_project_id_deleted_at",
 				Unique:  false,
-				Columns: []*schema.Column{DesktopsColumns[1], DesktopsColumns[18]},
+				Columns: []*schema.Column{DesktopsColumns[1], DesktopsColumns[24]},
 			},
 			{
 				Name:    "desktop_broker_id",
 				Unique:  false,
 				Columns: []*schema.Column{DesktopsColumns[4]},
+			},
+		},
+	}
+	// DesktopCreateIntentsColumns holds the columns for the "desktop_create_intents" table.
+	DesktopCreateIntentsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeString},
+		{Name: "project_id", Type: field.TypeString},
+		{Name: "caller_kind", Type: field.TypeString},
+		{Name: "caller_id", Type: field.TypeString},
+		{Name: "request_id", Type: field.TypeString},
+		{Name: "params_hash", Type: field.TypeString},
+		{Name: "params_json", Type: field.TypeString},
+		{Name: "desktop_id", Type: field.TypeString},
+		{Name: "allocation_id", Type: field.TypeString},
+		{Name: "incarnation", Type: field.TypeInt64, Default: 1},
+		{Name: "broker_id", Type: field.TypeString},
+		{Name: "target_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "desired_state", Type: field.TypeString, Default: "running"},
+		{Name: "capacity_intent", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "failure_code", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "failure_status", Type: field.TypeInt, Nullable: true, Default: 0},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// DesktopCreateIntentsTable holds the schema information for the "desktop_create_intents" table.
+	DesktopCreateIntentsTable = &schema.Table{
+		Name:       "desktop_create_intents",
+		Columns:    DesktopCreateIntentsColumns,
+		PrimaryKey: []*schema.Column{DesktopCreateIntentsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "desktopcreateintent_project_id_caller_kind_caller_id_request_id",
+				Unique:  true,
+				Columns: []*schema.Column{DesktopCreateIntentsColumns[1], DesktopCreateIntentsColumns[2], DesktopCreateIntentsColumns[3], DesktopCreateIntentsColumns[4]},
+			},
+			{
+				Name:    "desktopcreateintent_desktop_id",
+				Unique:  true,
+				Columns: []*schema.Column{DesktopCreateIntentsColumns[7]},
+			},
+			{
+				Name:    "desktopcreateintent_allocation_id",
+				Unique:  true,
+				Columns: []*schema.Column{DesktopCreateIntentsColumns[8]},
 			},
 		},
 	}
@@ -7374,6 +7424,7 @@ var (
 		DelegationAdoptionsTable,
 		DelegationEdgesTable,
 		DesktopsTable,
+		DesktopCreateIntentsTable,
 		DesktopParticipantsTable,
 		DurableQueueItemsTable,
 		EntitlementBindingsTable,
@@ -7621,6 +7672,9 @@ func init() {
 	}
 	DesktopsTable.Annotation = &entsql.Annotation{
 		Table: "desktops",
+	}
+	DesktopCreateIntentsTable.Annotation = &entsql.Annotation{
+		Table: "desktop_create_intents",
 	}
 	DesktopParticipantsTable.Annotation = &entsql.Annotation{
 		Table: "desktop_participants",

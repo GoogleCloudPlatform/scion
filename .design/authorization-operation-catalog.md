@@ -24641,7 +24641,7 @@
 ### Tests
 
 - `pkg/hub/desktops:TestComponent_BrokerEligibility_AgentOnlyRejected_DesktopOnlyZeroAgentsAdmitted`
-- `pkg/hub/desktops:TestComponent_CreateDesktop_OwnerUpsertFailureCompensatesWithoutLeak`
+- `pkg/hub/desktops:TestComponent_CreateDesktop_AtomicIntentFailureLeavesNoSideEffects`
 
 ### Exemptions
 

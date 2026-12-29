@@ -54,7 +54,7 @@ var desktopOperations = []OperationSpec{
 		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
 		TestRefs: []TestRef{
 			{Package: "pkg/hub/desktops", Function: "TestComponent_BrokerEligibility_AgentOnlyRejected_DesktopOnlyZeroAgentsAdmitted"},
-			{Package: "pkg/hub/desktops", Function: "TestComponent_CreateDesktop_OwnerUpsertFailureCompensatesWithoutLeak"},
+			{Package: "pkg/hub/desktops", Function: "TestComponent_CreateDesktop_AtomicIntentFailureLeavesNoSideEffects"},
 		},
 		Exemptions: []Exemption{{
 			Kind:   ExemptionAuthenticationOnly,

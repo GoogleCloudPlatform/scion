@@ -208,7 +208,7 @@ func TestComponent_RealHubServer_SEC7Eligibility_LastOwner_GrantSource_AndPrinci
 	hubAdminToken := mintToken(hubAdminNonMember)
 
 	// directOwner creates the desktop (becomes sole owner).
-	createResp := doReq(ownerToken, http.MethodPost, "/api/v1/projects/"+projA.ID+"/desktops", desktops.CreateDesktopRequest{Name: "SEC7 E2E"})
+	createResp := doReq(ownerToken, http.MethodPost, "/api/v1/projects/"+projA.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "SEC7 E2E"})
 	require.Equal(t, http.StatusCreated, createResp.StatusCode)
 	var created desktops.DesktopResponse
 	require.NoError(t, json.NewDecoder(createResp.Body).Decode(&created))

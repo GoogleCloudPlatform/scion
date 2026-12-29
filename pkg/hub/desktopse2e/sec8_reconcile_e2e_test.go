@@ -169,7 +169,7 @@ func newReconcileFixture(
 	f.bindProjectRole(f.owner.ID, store.RoleBindingPrincipalUser, store.ProjectRoleOwner, nil)
 	f.ownerTok = f.mintToken(f.owner)
 
-	resp := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{Name: "Reconcile Desk"})
+	resp := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "Reconcile Desk"})
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&f.desk))
 	_ = resp.Body.Close()
@@ -941,7 +941,7 @@ func TestSEC8Reconcile_DelayedExpirySweeper_RevokesPreExpiryGrantAfterReentry_Pr
 	// Create a second desktop so we can verify BOTH:
 	//   - desk 1: user has ONLY an old pre-expiry grant (must be revoked by delayed sweep)
 	//   - desk 2: user receives a fresh post-return grant after expiry (must survive delayed sweep)
-	resp2 := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/desktops", desktops.CreateDesktopRequest{Name: "Reconcile Desk 2"})
+	resp2 := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "Reconcile Desk 2"})
 	require.Equal(t, http.StatusCreated, resp2.StatusCode)
 	var desk2 desktops.DesktopResponse
 	require.NoError(t, json.NewDecoder(resp2.Body).Decode(&desk2))
@@ -1068,7 +1068,7 @@ func TestSEC8Reconcile_DirectBindingExpiry_ReentryViaPreExistingGroup_FirstUseAn
 	f.bindProjectRole(preExistingGrp.ID, store.RoleBindingPrincipalGroup, store.ProjectRoleMember, nil)
 
 	// Second desktop to verify delayed sweep without prior Watch/Take.
-	resp2 := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/desktops", desktops.CreateDesktopRequest{Name: "Sweep-Only Desk"})
+	resp2 := f.doReq(f.ownerTok, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(), Name: "Sweep-Only Desk"})
 	require.Equal(t, http.StatusCreated, resp2.StatusCode)
 	var desk2 desktops.DesktopResponse
 	require.NoError(t, json.NewDecoder(resp2.Body).Decode(&desk2))
@@ -1377,7 +1377,7 @@ func TestSEC8Reconcile_NestedGroupExcludedFailClosed(t *testing.T) {
 		assert.Equal(t, "participant_not_eligible", errObj["code"])
 	}
 
-	createResp := f.doReq(nestedOnlyTok, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/desktops", desktops.CreateDesktopRequest{
+	createResp := f.doReq(nestedOnlyTok, http.MethodPost, "/api/v1/projects/"+f.proj.ID+"/desktops", desktops.CreateDesktopRequest{RequestID: newRequestID(),
 		Name: "nested-only-desktop",
 	})
 	defer func() { _ = createResp.Body.Close() }()

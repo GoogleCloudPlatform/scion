@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/knadh/koanf/v2"
@@ -104,6 +105,10 @@ func TestComponent_RealHubServer_BrokerBudgetAdmissionDrainAndRestart(t *testing
 	do := func(t *testing.T, httpSrv *httptest.Server, cfg *hub.ServerConfig, method, path string, body any) (int, map[string]any) {
 		t.Helper()
 		var buf bytes.Buffer
+		if cr, ok := body.(desktops.CreateDesktopRequest); ok && cr.RequestID == "" {
+			cr.RequestID = newRequestID()
+			body = cr
+		}
 		if body != nil {
 			require.NoError(t, json.NewEncoder(&buf).Encode(body))
 		}
@@ -214,6 +219,8 @@ func TestComponent_RealHubServer_BrokerBudgetAdmissionDrainAndRestart(t *testing
 	// handing back its charge. The new server reconciles at startup, so
 	// the stale charge is released once and a desktop fits again; the
 	// retried DELETE of D2 releases nothing more.
+	_, err = st.MarkDesktopDeleting(ctx, ids[1], time.Now())
+	require.NoError(t, err)
 	_, newly, err := st.MarkDesktopCapacityReleased(ctx, ids[1])
 	require.NoError(t, err)
 	require.True(t, newly)

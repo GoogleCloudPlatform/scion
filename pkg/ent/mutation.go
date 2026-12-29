@@ -61,6 +61,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopcreateintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
@@ -252,6 +253,7 @@ const (
 	TypeDelegationAdoption            = "DelegationAdoption"
 	TypeDelegationEdge                = "DelegationEdge"
 	TypeDesktop                       = "Desktop"
+	TypeDesktopCreateIntent           = "DesktopCreateIntent"
 	TypeDesktopParticipant            = "DesktopParticipant"
 	TypeDurableQueueItem              = "DurableQueueItem"
 	TypeEntitlementBinding            = "EntitlementBinding"
@@ -60493,6 +60495,14 @@ type DesktopMutation struct {
 	control_paused        *bool
 	capacity_released     *bool
 	created_by_id         *string
+	incarnation           *int64
+	addincarnation        *int64
+	operation_id          *string
+	revision              *int64
+	addrevision           *int64
+	dispatch_state        *string
+	quarantined           *bool
+	quarantine_reason     *string
 	created_at            *time.Time
 	updated_at            *time.Time
 	deleted_at            *time.Time
@@ -61290,6 +61300,288 @@ func (m *DesktopMutation) ResetCreatedByID() {
 	delete(m.clearedFields, desktop.FieldCreatedByID)
 }
 
+// SetIncarnation sets the "incarnation" field.
+func (m *DesktopMutation) SetIncarnation(i int64) {
+	m.incarnation = &i
+	m.addincarnation = nil
+}
+
+// Incarnation returns the value of the "incarnation" field in the mutation.
+func (m *DesktopMutation) Incarnation() (r int64, exists bool) {
+	v := m.incarnation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIncarnation returns the old "incarnation" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldIncarnation(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIncarnation is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIncarnation requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIncarnation: %w", err)
+	}
+	return oldValue.Incarnation, nil
+}
+
+// AddIncarnation adds i to the "incarnation" field.
+func (m *DesktopMutation) AddIncarnation(i int64) {
+	if m.addincarnation != nil {
+		*m.addincarnation += i
+	} else {
+		m.addincarnation = &i
+	}
+}
+
+// AddedIncarnation returns the value that was added to the "incarnation" field in this mutation.
+func (m *DesktopMutation) AddedIncarnation() (r int64, exists bool) {
+	v := m.addincarnation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetIncarnation resets all changes to the "incarnation" field.
+func (m *DesktopMutation) ResetIncarnation() {
+	m.incarnation = nil
+	m.addincarnation = nil
+}
+
+// SetOperationID sets the "operation_id" field.
+func (m *DesktopMutation) SetOperationID(s string) {
+	m.operation_id = &s
+}
+
+// OperationID returns the value of the "operation_id" field in the mutation.
+func (m *DesktopMutation) OperationID() (r string, exists bool) {
+	v := m.operation_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOperationID returns the old "operation_id" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldOperationID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOperationID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOperationID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOperationID: %w", err)
+	}
+	return oldValue.OperationID, nil
+}
+
+// ClearOperationID clears the value of the "operation_id" field.
+func (m *DesktopMutation) ClearOperationID() {
+	m.operation_id = nil
+	m.clearedFields[desktop.FieldOperationID] = struct{}{}
+}
+
+// OperationIDCleared returns if the "operation_id" field was cleared in this mutation.
+func (m *DesktopMutation) OperationIDCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldOperationID]
+	return ok
+}
+
+// ResetOperationID resets all changes to the "operation_id" field.
+func (m *DesktopMutation) ResetOperationID() {
+	m.operation_id = nil
+	delete(m.clearedFields, desktop.FieldOperationID)
+}
+
+// SetRevision sets the "revision" field.
+func (m *DesktopMutation) SetRevision(i int64) {
+	m.revision = &i
+	m.addrevision = nil
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *DesktopMutation) Revision() (r int64, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// AddRevision adds i to the "revision" field.
+func (m *DesktopMutation) AddRevision(i int64) {
+	if m.addrevision != nil {
+		*m.addrevision += i
+	} else {
+		m.addrevision = &i
+	}
+}
+
+// AddedRevision returns the value that was added to the "revision" field in this mutation.
+func (m *DesktopMutation) AddedRevision() (r int64, exists bool) {
+	v := m.addrevision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *DesktopMutation) ResetRevision() {
+	m.revision = nil
+	m.addrevision = nil
+}
+
+// SetDispatchState sets the "dispatch_state" field.
+func (m *DesktopMutation) SetDispatchState(s string) {
+	m.dispatch_state = &s
+}
+
+// DispatchState returns the value of the "dispatch_state" field in the mutation.
+func (m *DesktopMutation) DispatchState() (r string, exists bool) {
+	v := m.dispatch_state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDispatchState returns the old "dispatch_state" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldDispatchState(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDispatchState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDispatchState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDispatchState: %w", err)
+	}
+	return oldValue.DispatchState, nil
+}
+
+// ResetDispatchState resets all changes to the "dispatch_state" field.
+func (m *DesktopMutation) ResetDispatchState() {
+	m.dispatch_state = nil
+}
+
+// SetQuarantined sets the "quarantined" field.
+func (m *DesktopMutation) SetQuarantined(b bool) {
+	m.quarantined = &b
+}
+
+// Quarantined returns the value of the "quarantined" field in the mutation.
+func (m *DesktopMutation) Quarantined() (r bool, exists bool) {
+	v := m.quarantined
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldQuarantined returns the old "quarantined" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldQuarantined(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldQuarantined is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldQuarantined requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldQuarantined: %w", err)
+	}
+	return oldValue.Quarantined, nil
+}
+
+// ResetQuarantined resets all changes to the "quarantined" field.
+func (m *DesktopMutation) ResetQuarantined() {
+	m.quarantined = nil
+}
+
+// SetQuarantineReason sets the "quarantine_reason" field.
+func (m *DesktopMutation) SetQuarantineReason(s string) {
+	m.quarantine_reason = &s
+}
+
+// QuarantineReason returns the value of the "quarantine_reason" field in the mutation.
+func (m *DesktopMutation) QuarantineReason() (r string, exists bool) {
+	v := m.quarantine_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldQuarantineReason returns the old "quarantine_reason" field's value of the Desktop entity.
+// If the Desktop object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopMutation) OldQuarantineReason(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldQuarantineReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldQuarantineReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldQuarantineReason: %w", err)
+	}
+	return oldValue.QuarantineReason, nil
+}
+
+// ClearQuarantineReason clears the value of the "quarantine_reason" field.
+func (m *DesktopMutation) ClearQuarantineReason() {
+	m.quarantine_reason = nil
+	m.clearedFields[desktop.FieldQuarantineReason] = struct{}{}
+}
+
+// QuarantineReasonCleared returns if the "quarantine_reason" field was cleared in this mutation.
+func (m *DesktopMutation) QuarantineReasonCleared() bool {
+	_, ok := m.clearedFields[desktop.FieldQuarantineReason]
+	return ok
+}
+
+// ResetQuarantineReason resets all changes to the "quarantine_reason" field.
+func (m *DesktopMutation) ResetQuarantineReason() {
+	m.quarantine_reason = nil
+	delete(m.clearedFields, desktop.FieldQuarantineReason)
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (m *DesktopMutation) SetCreatedAt(t time.Time) {
 	m.created_at = &t
@@ -61445,7 +61737,7 @@ func (m *DesktopMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *DesktopMutation) Fields() []string {
-	fields := make([]string, 0, 18)
+	fields := make([]string, 0, 24)
 	if m.project_id != nil {
 		fields = append(fields, desktop.FieldProjectID)
 	}
@@ -61490,6 +61782,24 @@ func (m *DesktopMutation) Fields() []string {
 	}
 	if m.created_by_id != nil {
 		fields = append(fields, desktop.FieldCreatedByID)
+	}
+	if m.incarnation != nil {
+		fields = append(fields, desktop.FieldIncarnation)
+	}
+	if m.operation_id != nil {
+		fields = append(fields, desktop.FieldOperationID)
+	}
+	if m.revision != nil {
+		fields = append(fields, desktop.FieldRevision)
+	}
+	if m.dispatch_state != nil {
+		fields = append(fields, desktop.FieldDispatchState)
+	}
+	if m.quarantined != nil {
+		fields = append(fields, desktop.FieldQuarantined)
+	}
+	if m.quarantine_reason != nil {
+		fields = append(fields, desktop.FieldQuarantineReason)
 	}
 	if m.created_at != nil {
 		fields = append(fields, desktop.FieldCreatedAt)
@@ -61538,6 +61848,18 @@ func (m *DesktopMutation) Field(name string) (ent.Value, bool) {
 		return m.CapacityReleased()
 	case desktop.FieldCreatedByID:
 		return m.CreatedByID()
+	case desktop.FieldIncarnation:
+		return m.Incarnation()
+	case desktop.FieldOperationID:
+		return m.OperationID()
+	case desktop.FieldRevision:
+		return m.Revision()
+	case desktop.FieldDispatchState:
+		return m.DispatchState()
+	case desktop.FieldQuarantined:
+		return m.Quarantined()
+	case desktop.FieldQuarantineReason:
+		return m.QuarantineReason()
 	case desktop.FieldCreatedAt:
 		return m.CreatedAt()
 	case desktop.FieldUpdatedAt:
@@ -61583,6 +61905,18 @@ func (m *DesktopMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldCapacityReleased(ctx)
 	case desktop.FieldCreatedByID:
 		return m.OldCreatedByID(ctx)
+	case desktop.FieldIncarnation:
+		return m.OldIncarnation(ctx)
+	case desktop.FieldOperationID:
+		return m.OldOperationID(ctx)
+	case desktop.FieldRevision:
+		return m.OldRevision(ctx)
+	case desktop.FieldDispatchState:
+		return m.OldDispatchState(ctx)
+	case desktop.FieldQuarantined:
+		return m.OldQuarantined(ctx)
+	case desktop.FieldQuarantineReason:
+		return m.OldQuarantineReason(ctx)
 	case desktop.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	case desktop.FieldUpdatedAt:
@@ -61703,6 +62037,48 @@ func (m *DesktopMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetCreatedByID(v)
 		return nil
+	case desktop.FieldIncarnation:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIncarnation(v)
+		return nil
+	case desktop.FieldOperationID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOperationID(v)
+		return nil
+	case desktop.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
+	case desktop.FieldDispatchState:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDispatchState(v)
+		return nil
+	case desktop.FieldQuarantined:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetQuarantined(v)
+		return nil
+	case desktop.FieldQuarantineReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetQuarantineReason(v)
+		return nil
 	case desktop.FieldCreatedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -61738,6 +62114,12 @@ func (m *DesktopMutation) AddedFields() []string {
 	if m.addcontrol_generation != nil {
 		fields = append(fields, desktop.FieldControlGeneration)
 	}
+	if m.addincarnation != nil {
+		fields = append(fields, desktop.FieldIncarnation)
+	}
+	if m.addrevision != nil {
+		fields = append(fields, desktop.FieldRevision)
+	}
 	return fields
 }
 
@@ -61750,6 +62132,10 @@ func (m *DesktopMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedSessionGeneration()
 	case desktop.FieldControlGeneration:
 		return m.AddedControlGeneration()
+	case desktop.FieldIncarnation:
+		return m.AddedIncarnation()
+	case desktop.FieldRevision:
+		return m.AddedRevision()
 	}
 	return nil, false
 }
@@ -61772,6 +62158,20 @@ func (m *DesktopMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddControlGeneration(v)
+		return nil
+	case desktop.FieldIncarnation:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIncarnation(v)
+		return nil
+	case desktop.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRevision(v)
 		return nil
 	}
 	return fmt.Errorf("unknown Desktop numeric field %s", name)
@@ -61804,6 +62204,12 @@ func (m *DesktopMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(desktop.FieldCreatedByID) {
 		fields = append(fields, desktop.FieldCreatedByID)
+	}
+	if m.FieldCleared(desktop.FieldOperationID) {
+		fields = append(fields, desktop.FieldOperationID)
+	}
+	if m.FieldCleared(desktop.FieldQuarantineReason) {
+		fields = append(fields, desktop.FieldQuarantineReason)
 	}
 	if m.FieldCleared(desktop.FieldDeletedAt) {
 		fields = append(fields, desktop.FieldDeletedAt)
@@ -61845,6 +62251,12 @@ func (m *DesktopMutation) ClearField(name string) error {
 		return nil
 	case desktop.FieldCreatedByID:
 		m.ClearCreatedByID()
+		return nil
+	case desktop.FieldOperationID:
+		m.ClearOperationID()
+		return nil
+	case desktop.FieldQuarantineReason:
+		m.ClearQuarantineReason()
 		return nil
 	case desktop.FieldDeletedAt:
 		m.ClearDeletedAt()
@@ -61901,6 +62313,24 @@ func (m *DesktopMutation) ResetField(name string) error {
 		return nil
 	case desktop.FieldCreatedByID:
 		m.ResetCreatedByID()
+		return nil
+	case desktop.FieldIncarnation:
+		m.ResetIncarnation()
+		return nil
+	case desktop.FieldOperationID:
+		m.ResetOperationID()
+		return nil
+	case desktop.FieldRevision:
+		m.ResetRevision()
+		return nil
+	case desktop.FieldDispatchState:
+		m.ResetDispatchState()
+		return nil
+	case desktop.FieldQuarantined:
+		m.ResetQuarantined()
+		return nil
+	case desktop.FieldQuarantineReason:
+		m.ResetQuarantineReason()
 		return nil
 	case desktop.FieldCreatedAt:
 		m.ResetCreatedAt()
@@ -61961,6 +62391,1351 @@ func (m *DesktopMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *DesktopMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown Desktop edge %s", name)
+}
+
+// DesktopCreateIntentMutation represents an operation that mutates the DesktopCreateIntent nodes in the graph.
+type DesktopCreateIntentMutation struct {
+	config
+	op                Op
+	typ               string
+	id                *string
+	project_id        *string
+	caller_kind       *string
+	caller_id         *string
+	request_id        *string
+	params_hash       *string
+	params_json       *string
+	desktop_id        *string
+	allocation_id     *string
+	incarnation       *int64
+	addincarnation    *int64
+	broker_id         *string
+	target_id         *string
+	desired_state     *string
+	capacity_intent   *string
+	failure_code      *string
+	failure_status    *int
+	addfailure_status *int
+	created_at        *time.Time
+	updated_at        *time.Time
+	clearedFields     map[string]struct{}
+	done              bool
+	oldValue          func(context.Context) (*DesktopCreateIntent, error)
+	predicates        []predicate.DesktopCreateIntent
+}
+
+var _ ent.Mutation = (*DesktopCreateIntentMutation)(nil)
+
+// desktopcreateintentOption allows management of the mutation configuration using functional options.
+type desktopcreateintentOption func(*DesktopCreateIntentMutation)
+
+// newDesktopCreateIntentMutation creates new mutation for the DesktopCreateIntent entity.
+func newDesktopCreateIntentMutation(c config, op Op, opts ...desktopcreateintentOption) *DesktopCreateIntentMutation {
+	m := &DesktopCreateIntentMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeDesktopCreateIntent,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withDesktopCreateIntentID sets the ID field of the mutation.
+func withDesktopCreateIntentID(id string) desktopcreateintentOption {
+	return func(m *DesktopCreateIntentMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *DesktopCreateIntent
+		)
+		m.oldValue = func(ctx context.Context) (*DesktopCreateIntent, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().DesktopCreateIntent.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withDesktopCreateIntent sets the old DesktopCreateIntent of the mutation.
+func withDesktopCreateIntent(node *DesktopCreateIntent) desktopcreateintentOption {
+	return func(m *DesktopCreateIntentMutation) {
+		m.oldValue = func(context.Context) (*DesktopCreateIntent, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m DesktopCreateIntentMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m DesktopCreateIntentMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of DesktopCreateIntent entities.
+func (m *DesktopCreateIntentMutation) SetID(id string) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *DesktopCreateIntentMutation) ID() (id string, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *DesktopCreateIntentMutation) IDs(ctx context.Context) ([]string, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []string{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().DesktopCreateIntent.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *DesktopCreateIntentMutation) SetProjectID(s string) {
+	m.project_id = &s
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *DesktopCreateIntentMutation) ProjectID() (r string, exists bool) {
+	v := m.project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldProjectID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *DesktopCreateIntentMutation) ResetProjectID() {
+	m.project_id = nil
+}
+
+// SetCallerKind sets the "caller_kind" field.
+func (m *DesktopCreateIntentMutation) SetCallerKind(s string) {
+	m.caller_kind = &s
+}
+
+// CallerKind returns the value of the "caller_kind" field in the mutation.
+func (m *DesktopCreateIntentMutation) CallerKind() (r string, exists bool) {
+	v := m.caller_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCallerKind returns the old "caller_kind" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldCallerKind(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCallerKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCallerKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCallerKind: %w", err)
+	}
+	return oldValue.CallerKind, nil
+}
+
+// ResetCallerKind resets all changes to the "caller_kind" field.
+func (m *DesktopCreateIntentMutation) ResetCallerKind() {
+	m.caller_kind = nil
+}
+
+// SetCallerID sets the "caller_id" field.
+func (m *DesktopCreateIntentMutation) SetCallerID(s string) {
+	m.caller_id = &s
+}
+
+// CallerID returns the value of the "caller_id" field in the mutation.
+func (m *DesktopCreateIntentMutation) CallerID() (r string, exists bool) {
+	v := m.caller_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCallerID returns the old "caller_id" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldCallerID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCallerID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCallerID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCallerID: %w", err)
+	}
+	return oldValue.CallerID, nil
+}
+
+// ResetCallerID resets all changes to the "caller_id" field.
+func (m *DesktopCreateIntentMutation) ResetCallerID() {
+	m.caller_id = nil
+}
+
+// SetRequestID sets the "request_id" field.
+func (m *DesktopCreateIntentMutation) SetRequestID(s string) {
+	m.request_id = &s
+}
+
+// RequestID returns the value of the "request_id" field in the mutation.
+func (m *DesktopCreateIntentMutation) RequestID() (r string, exists bool) {
+	v := m.request_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRequestID returns the old "request_id" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldRequestID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRequestID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRequestID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRequestID: %w", err)
+	}
+	return oldValue.RequestID, nil
+}
+
+// ResetRequestID resets all changes to the "request_id" field.
+func (m *DesktopCreateIntentMutation) ResetRequestID() {
+	m.request_id = nil
+}
+
+// SetParamsHash sets the "params_hash" field.
+func (m *DesktopCreateIntentMutation) SetParamsHash(s string) {
+	m.params_hash = &s
+}
+
+// ParamsHash returns the value of the "params_hash" field in the mutation.
+func (m *DesktopCreateIntentMutation) ParamsHash() (r string, exists bool) {
+	v := m.params_hash
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldParamsHash returns the old "params_hash" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldParamsHash(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldParamsHash is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldParamsHash requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldParamsHash: %w", err)
+	}
+	return oldValue.ParamsHash, nil
+}
+
+// ResetParamsHash resets all changes to the "params_hash" field.
+func (m *DesktopCreateIntentMutation) ResetParamsHash() {
+	m.params_hash = nil
+}
+
+// SetParamsJSON sets the "params_json" field.
+func (m *DesktopCreateIntentMutation) SetParamsJSON(s string) {
+	m.params_json = &s
+}
+
+// ParamsJSON returns the value of the "params_json" field in the mutation.
+func (m *DesktopCreateIntentMutation) ParamsJSON() (r string, exists bool) {
+	v := m.params_json
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldParamsJSON returns the old "params_json" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldParamsJSON(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldParamsJSON is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldParamsJSON requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldParamsJSON: %w", err)
+	}
+	return oldValue.ParamsJSON, nil
+}
+
+// ResetParamsJSON resets all changes to the "params_json" field.
+func (m *DesktopCreateIntentMutation) ResetParamsJSON() {
+	m.params_json = nil
+}
+
+// SetDesktopID sets the "desktop_id" field.
+func (m *DesktopCreateIntentMutation) SetDesktopID(s string) {
+	m.desktop_id = &s
+}
+
+// DesktopID returns the value of the "desktop_id" field in the mutation.
+func (m *DesktopCreateIntentMutation) DesktopID() (r string, exists bool) {
+	v := m.desktop_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDesktopID returns the old "desktop_id" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldDesktopID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDesktopID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDesktopID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDesktopID: %w", err)
+	}
+	return oldValue.DesktopID, nil
+}
+
+// ResetDesktopID resets all changes to the "desktop_id" field.
+func (m *DesktopCreateIntentMutation) ResetDesktopID() {
+	m.desktop_id = nil
+}
+
+// SetAllocationID sets the "allocation_id" field.
+func (m *DesktopCreateIntentMutation) SetAllocationID(s string) {
+	m.allocation_id = &s
+}
+
+// AllocationID returns the value of the "allocation_id" field in the mutation.
+func (m *DesktopCreateIntentMutation) AllocationID() (r string, exists bool) {
+	v := m.allocation_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAllocationID returns the old "allocation_id" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldAllocationID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAllocationID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAllocationID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAllocationID: %w", err)
+	}
+	return oldValue.AllocationID, nil
+}
+
+// ResetAllocationID resets all changes to the "allocation_id" field.
+func (m *DesktopCreateIntentMutation) ResetAllocationID() {
+	m.allocation_id = nil
+}
+
+// SetIncarnation sets the "incarnation" field.
+func (m *DesktopCreateIntentMutation) SetIncarnation(i int64) {
+	m.incarnation = &i
+	m.addincarnation = nil
+}
+
+// Incarnation returns the value of the "incarnation" field in the mutation.
+func (m *DesktopCreateIntentMutation) Incarnation() (r int64, exists bool) {
+	v := m.incarnation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIncarnation returns the old "incarnation" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldIncarnation(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIncarnation is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIncarnation requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIncarnation: %w", err)
+	}
+	return oldValue.Incarnation, nil
+}
+
+// AddIncarnation adds i to the "incarnation" field.
+func (m *DesktopCreateIntentMutation) AddIncarnation(i int64) {
+	if m.addincarnation != nil {
+		*m.addincarnation += i
+	} else {
+		m.addincarnation = &i
+	}
+}
+
+// AddedIncarnation returns the value that was added to the "incarnation" field in this mutation.
+func (m *DesktopCreateIntentMutation) AddedIncarnation() (r int64, exists bool) {
+	v := m.addincarnation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetIncarnation resets all changes to the "incarnation" field.
+func (m *DesktopCreateIntentMutation) ResetIncarnation() {
+	m.incarnation = nil
+	m.addincarnation = nil
+}
+
+// SetBrokerID sets the "broker_id" field.
+func (m *DesktopCreateIntentMutation) SetBrokerID(s string) {
+	m.broker_id = &s
+}
+
+// BrokerID returns the value of the "broker_id" field in the mutation.
+func (m *DesktopCreateIntentMutation) BrokerID() (r string, exists bool) {
+	v := m.broker_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBrokerID returns the old "broker_id" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldBrokerID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBrokerID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBrokerID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBrokerID: %w", err)
+	}
+	return oldValue.BrokerID, nil
+}
+
+// ResetBrokerID resets all changes to the "broker_id" field.
+func (m *DesktopCreateIntentMutation) ResetBrokerID() {
+	m.broker_id = nil
+}
+
+// SetTargetID sets the "target_id" field.
+func (m *DesktopCreateIntentMutation) SetTargetID(s string) {
+	m.target_id = &s
+}
+
+// TargetID returns the value of the "target_id" field in the mutation.
+func (m *DesktopCreateIntentMutation) TargetID() (r string, exists bool) {
+	v := m.target_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTargetID returns the old "target_id" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldTargetID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTargetID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTargetID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTargetID: %w", err)
+	}
+	return oldValue.TargetID, nil
+}
+
+// ClearTargetID clears the value of the "target_id" field.
+func (m *DesktopCreateIntentMutation) ClearTargetID() {
+	m.target_id = nil
+	m.clearedFields[desktopcreateintent.FieldTargetID] = struct{}{}
+}
+
+// TargetIDCleared returns if the "target_id" field was cleared in this mutation.
+func (m *DesktopCreateIntentMutation) TargetIDCleared() bool {
+	_, ok := m.clearedFields[desktopcreateintent.FieldTargetID]
+	return ok
+}
+
+// ResetTargetID resets all changes to the "target_id" field.
+func (m *DesktopCreateIntentMutation) ResetTargetID() {
+	m.target_id = nil
+	delete(m.clearedFields, desktopcreateintent.FieldTargetID)
+}
+
+// SetDesiredState sets the "desired_state" field.
+func (m *DesktopCreateIntentMutation) SetDesiredState(s string) {
+	m.desired_state = &s
+}
+
+// DesiredState returns the value of the "desired_state" field in the mutation.
+func (m *DesktopCreateIntentMutation) DesiredState() (r string, exists bool) {
+	v := m.desired_state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDesiredState returns the old "desired_state" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldDesiredState(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDesiredState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDesiredState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDesiredState: %w", err)
+	}
+	return oldValue.DesiredState, nil
+}
+
+// ResetDesiredState resets all changes to the "desired_state" field.
+func (m *DesktopCreateIntentMutation) ResetDesiredState() {
+	m.desired_state = nil
+}
+
+// SetCapacityIntent sets the "capacity_intent" field.
+func (m *DesktopCreateIntentMutation) SetCapacityIntent(s string) {
+	m.capacity_intent = &s
+}
+
+// CapacityIntent returns the value of the "capacity_intent" field in the mutation.
+func (m *DesktopCreateIntentMutation) CapacityIntent() (r string, exists bool) {
+	v := m.capacity_intent
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCapacityIntent returns the old "capacity_intent" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldCapacityIntent(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCapacityIntent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCapacityIntent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCapacityIntent: %w", err)
+	}
+	return oldValue.CapacityIntent, nil
+}
+
+// ClearCapacityIntent clears the value of the "capacity_intent" field.
+func (m *DesktopCreateIntentMutation) ClearCapacityIntent() {
+	m.capacity_intent = nil
+	m.clearedFields[desktopcreateintent.FieldCapacityIntent] = struct{}{}
+}
+
+// CapacityIntentCleared returns if the "capacity_intent" field was cleared in this mutation.
+func (m *DesktopCreateIntentMutation) CapacityIntentCleared() bool {
+	_, ok := m.clearedFields[desktopcreateintent.FieldCapacityIntent]
+	return ok
+}
+
+// ResetCapacityIntent resets all changes to the "capacity_intent" field.
+func (m *DesktopCreateIntentMutation) ResetCapacityIntent() {
+	m.capacity_intent = nil
+	delete(m.clearedFields, desktopcreateintent.FieldCapacityIntent)
+}
+
+// SetFailureCode sets the "failure_code" field.
+func (m *DesktopCreateIntentMutation) SetFailureCode(s string) {
+	m.failure_code = &s
+}
+
+// FailureCode returns the value of the "failure_code" field in the mutation.
+func (m *DesktopCreateIntentMutation) FailureCode() (r string, exists bool) {
+	v := m.failure_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFailureCode returns the old "failure_code" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldFailureCode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFailureCode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFailureCode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFailureCode: %w", err)
+	}
+	return oldValue.FailureCode, nil
+}
+
+// ClearFailureCode clears the value of the "failure_code" field.
+func (m *DesktopCreateIntentMutation) ClearFailureCode() {
+	m.failure_code = nil
+	m.clearedFields[desktopcreateintent.FieldFailureCode] = struct{}{}
+}
+
+// FailureCodeCleared returns if the "failure_code" field was cleared in this mutation.
+func (m *DesktopCreateIntentMutation) FailureCodeCleared() bool {
+	_, ok := m.clearedFields[desktopcreateintent.FieldFailureCode]
+	return ok
+}
+
+// ResetFailureCode resets all changes to the "failure_code" field.
+func (m *DesktopCreateIntentMutation) ResetFailureCode() {
+	m.failure_code = nil
+	delete(m.clearedFields, desktopcreateintent.FieldFailureCode)
+}
+
+// SetFailureStatus sets the "failure_status" field.
+func (m *DesktopCreateIntentMutation) SetFailureStatus(i int) {
+	m.failure_status = &i
+	m.addfailure_status = nil
+}
+
+// FailureStatus returns the value of the "failure_status" field in the mutation.
+func (m *DesktopCreateIntentMutation) FailureStatus() (r int, exists bool) {
+	v := m.failure_status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFailureStatus returns the old "failure_status" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldFailureStatus(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFailureStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFailureStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFailureStatus: %w", err)
+	}
+	return oldValue.FailureStatus, nil
+}
+
+// AddFailureStatus adds i to the "failure_status" field.
+func (m *DesktopCreateIntentMutation) AddFailureStatus(i int) {
+	if m.addfailure_status != nil {
+		*m.addfailure_status += i
+	} else {
+		m.addfailure_status = &i
+	}
+}
+
+// AddedFailureStatus returns the value that was added to the "failure_status" field in this mutation.
+func (m *DesktopCreateIntentMutation) AddedFailureStatus() (r int, exists bool) {
+	v := m.addfailure_status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearFailureStatus clears the value of the "failure_status" field.
+func (m *DesktopCreateIntentMutation) ClearFailureStatus() {
+	m.failure_status = nil
+	m.addfailure_status = nil
+	m.clearedFields[desktopcreateintent.FieldFailureStatus] = struct{}{}
+}
+
+// FailureStatusCleared returns if the "failure_status" field was cleared in this mutation.
+func (m *DesktopCreateIntentMutation) FailureStatusCleared() bool {
+	_, ok := m.clearedFields[desktopcreateintent.FieldFailureStatus]
+	return ok
+}
+
+// ResetFailureStatus resets all changes to the "failure_status" field.
+func (m *DesktopCreateIntentMutation) ResetFailureStatus() {
+	m.failure_status = nil
+	m.addfailure_status = nil
+	delete(m.clearedFields, desktopcreateintent.FieldFailureStatus)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *DesktopCreateIntentMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *DesktopCreateIntentMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *DesktopCreateIntentMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *DesktopCreateIntentMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *DesktopCreateIntentMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the DesktopCreateIntent entity.
+// If the DesktopCreateIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DesktopCreateIntentMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *DesktopCreateIntentMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the DesktopCreateIntentMutation builder.
+func (m *DesktopCreateIntentMutation) Where(ps ...predicate.DesktopCreateIntent) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the DesktopCreateIntentMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *DesktopCreateIntentMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.DesktopCreateIntent, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *DesktopCreateIntentMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *DesktopCreateIntentMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (DesktopCreateIntent).
+func (m *DesktopCreateIntentMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *DesktopCreateIntentMutation) Fields() []string {
+	fields := make([]string, 0, 17)
+	if m.project_id != nil {
+		fields = append(fields, desktopcreateintent.FieldProjectID)
+	}
+	if m.caller_kind != nil {
+		fields = append(fields, desktopcreateintent.FieldCallerKind)
+	}
+	if m.caller_id != nil {
+		fields = append(fields, desktopcreateintent.FieldCallerID)
+	}
+	if m.request_id != nil {
+		fields = append(fields, desktopcreateintent.FieldRequestID)
+	}
+	if m.params_hash != nil {
+		fields = append(fields, desktopcreateintent.FieldParamsHash)
+	}
+	if m.params_json != nil {
+		fields = append(fields, desktopcreateintent.FieldParamsJSON)
+	}
+	if m.desktop_id != nil {
+		fields = append(fields, desktopcreateintent.FieldDesktopID)
+	}
+	if m.allocation_id != nil {
+		fields = append(fields, desktopcreateintent.FieldAllocationID)
+	}
+	if m.incarnation != nil {
+		fields = append(fields, desktopcreateintent.FieldIncarnation)
+	}
+	if m.broker_id != nil {
+		fields = append(fields, desktopcreateintent.FieldBrokerID)
+	}
+	if m.target_id != nil {
+		fields = append(fields, desktopcreateintent.FieldTargetID)
+	}
+	if m.desired_state != nil {
+		fields = append(fields, desktopcreateintent.FieldDesiredState)
+	}
+	if m.capacity_intent != nil {
+		fields = append(fields, desktopcreateintent.FieldCapacityIntent)
+	}
+	if m.failure_code != nil {
+		fields = append(fields, desktopcreateintent.FieldFailureCode)
+	}
+	if m.failure_status != nil {
+		fields = append(fields, desktopcreateintent.FieldFailureStatus)
+	}
+	if m.created_at != nil {
+		fields = append(fields, desktopcreateintent.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, desktopcreateintent.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *DesktopCreateIntentMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case desktopcreateintent.FieldProjectID:
+		return m.ProjectID()
+	case desktopcreateintent.FieldCallerKind:
+		return m.CallerKind()
+	case desktopcreateintent.FieldCallerID:
+		return m.CallerID()
+	case desktopcreateintent.FieldRequestID:
+		return m.RequestID()
+	case desktopcreateintent.FieldParamsHash:
+		return m.ParamsHash()
+	case desktopcreateintent.FieldParamsJSON:
+		return m.ParamsJSON()
+	case desktopcreateintent.FieldDesktopID:
+		return m.DesktopID()
+	case desktopcreateintent.FieldAllocationID:
+		return m.AllocationID()
+	case desktopcreateintent.FieldIncarnation:
+		return m.Incarnation()
+	case desktopcreateintent.FieldBrokerID:
+		return m.BrokerID()
+	case desktopcreateintent.FieldTargetID:
+		return m.TargetID()
+	case desktopcreateintent.FieldDesiredState:
+		return m.DesiredState()
+	case desktopcreateintent.FieldCapacityIntent:
+		return m.CapacityIntent()
+	case desktopcreateintent.FieldFailureCode:
+		return m.FailureCode()
+	case desktopcreateintent.FieldFailureStatus:
+		return m.FailureStatus()
+	case desktopcreateintent.FieldCreatedAt:
+		return m.CreatedAt()
+	case desktopcreateintent.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *DesktopCreateIntentMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case desktopcreateintent.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case desktopcreateintent.FieldCallerKind:
+		return m.OldCallerKind(ctx)
+	case desktopcreateintent.FieldCallerID:
+		return m.OldCallerID(ctx)
+	case desktopcreateintent.FieldRequestID:
+		return m.OldRequestID(ctx)
+	case desktopcreateintent.FieldParamsHash:
+		return m.OldParamsHash(ctx)
+	case desktopcreateintent.FieldParamsJSON:
+		return m.OldParamsJSON(ctx)
+	case desktopcreateintent.FieldDesktopID:
+		return m.OldDesktopID(ctx)
+	case desktopcreateintent.FieldAllocationID:
+		return m.OldAllocationID(ctx)
+	case desktopcreateintent.FieldIncarnation:
+		return m.OldIncarnation(ctx)
+	case desktopcreateintent.FieldBrokerID:
+		return m.OldBrokerID(ctx)
+	case desktopcreateintent.FieldTargetID:
+		return m.OldTargetID(ctx)
+	case desktopcreateintent.FieldDesiredState:
+		return m.OldDesiredState(ctx)
+	case desktopcreateintent.FieldCapacityIntent:
+		return m.OldCapacityIntent(ctx)
+	case desktopcreateintent.FieldFailureCode:
+		return m.OldFailureCode(ctx)
+	case desktopcreateintent.FieldFailureStatus:
+		return m.OldFailureStatus(ctx)
+	case desktopcreateintent.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case desktopcreateintent.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown DesktopCreateIntent field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *DesktopCreateIntentMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case desktopcreateintent.FieldProjectID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case desktopcreateintent.FieldCallerKind:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCallerKind(v)
+		return nil
+	case desktopcreateintent.FieldCallerID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCallerID(v)
+		return nil
+	case desktopcreateintent.FieldRequestID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRequestID(v)
+		return nil
+	case desktopcreateintent.FieldParamsHash:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetParamsHash(v)
+		return nil
+	case desktopcreateintent.FieldParamsJSON:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetParamsJSON(v)
+		return nil
+	case desktopcreateintent.FieldDesktopID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDesktopID(v)
+		return nil
+	case desktopcreateintent.FieldAllocationID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAllocationID(v)
+		return nil
+	case desktopcreateintent.FieldIncarnation:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIncarnation(v)
+		return nil
+	case desktopcreateintent.FieldBrokerID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBrokerID(v)
+		return nil
+	case desktopcreateintent.FieldTargetID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTargetID(v)
+		return nil
+	case desktopcreateintent.FieldDesiredState:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDesiredState(v)
+		return nil
+	case desktopcreateintent.FieldCapacityIntent:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCapacityIntent(v)
+		return nil
+	case desktopcreateintent.FieldFailureCode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFailureCode(v)
+		return nil
+	case desktopcreateintent.FieldFailureStatus:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFailureStatus(v)
+		return nil
+	case desktopcreateintent.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case desktopcreateintent.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopCreateIntent field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *DesktopCreateIntentMutation) AddedFields() []string {
+	var fields []string
+	if m.addincarnation != nil {
+		fields = append(fields, desktopcreateintent.FieldIncarnation)
+	}
+	if m.addfailure_status != nil {
+		fields = append(fields, desktopcreateintent.FieldFailureStatus)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *DesktopCreateIntentMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case desktopcreateintent.FieldIncarnation:
+		return m.AddedIncarnation()
+	case desktopcreateintent.FieldFailureStatus:
+		return m.AddedFailureStatus()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *DesktopCreateIntentMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case desktopcreateintent.FieldIncarnation:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddIncarnation(v)
+		return nil
+	case desktopcreateintent.FieldFailureStatus:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddFailureStatus(v)
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopCreateIntent numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *DesktopCreateIntentMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(desktopcreateintent.FieldTargetID) {
+		fields = append(fields, desktopcreateintent.FieldTargetID)
+	}
+	if m.FieldCleared(desktopcreateintent.FieldCapacityIntent) {
+		fields = append(fields, desktopcreateintent.FieldCapacityIntent)
+	}
+	if m.FieldCleared(desktopcreateintent.FieldFailureCode) {
+		fields = append(fields, desktopcreateintent.FieldFailureCode)
+	}
+	if m.FieldCleared(desktopcreateintent.FieldFailureStatus) {
+		fields = append(fields, desktopcreateintent.FieldFailureStatus)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *DesktopCreateIntentMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *DesktopCreateIntentMutation) ClearField(name string) error {
+	switch name {
+	case desktopcreateintent.FieldTargetID:
+		m.ClearTargetID()
+		return nil
+	case desktopcreateintent.FieldCapacityIntent:
+		m.ClearCapacityIntent()
+		return nil
+	case desktopcreateintent.FieldFailureCode:
+		m.ClearFailureCode()
+		return nil
+	case desktopcreateintent.FieldFailureStatus:
+		m.ClearFailureStatus()
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopCreateIntent nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *DesktopCreateIntentMutation) ResetField(name string) error {
+	switch name {
+	case desktopcreateintent.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case desktopcreateintent.FieldCallerKind:
+		m.ResetCallerKind()
+		return nil
+	case desktopcreateintent.FieldCallerID:
+		m.ResetCallerID()
+		return nil
+	case desktopcreateintent.FieldRequestID:
+		m.ResetRequestID()
+		return nil
+	case desktopcreateintent.FieldParamsHash:
+		m.ResetParamsHash()
+		return nil
+	case desktopcreateintent.FieldParamsJSON:
+		m.ResetParamsJSON()
+		return nil
+	case desktopcreateintent.FieldDesktopID:
+		m.ResetDesktopID()
+		return nil
+	case desktopcreateintent.FieldAllocationID:
+		m.ResetAllocationID()
+		return nil
+	case desktopcreateintent.FieldIncarnation:
+		m.ResetIncarnation()
+		return nil
+	case desktopcreateintent.FieldBrokerID:
+		m.ResetBrokerID()
+		return nil
+	case desktopcreateintent.FieldTargetID:
+		m.ResetTargetID()
+		return nil
+	case desktopcreateintent.FieldDesiredState:
+		m.ResetDesiredState()
+		return nil
+	case desktopcreateintent.FieldCapacityIntent:
+		m.ResetCapacityIntent()
+		return nil
+	case desktopcreateintent.FieldFailureCode:
+		m.ResetFailureCode()
+		return nil
+	case desktopcreateintent.FieldFailureStatus:
+		m.ResetFailureStatus()
+		return nil
+	case desktopcreateintent.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case desktopcreateintent.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown DesktopCreateIntent field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *DesktopCreateIntentMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *DesktopCreateIntentMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *DesktopCreateIntentMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *DesktopCreateIntentMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *DesktopCreateIntentMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *DesktopCreateIntentMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *DesktopCreateIntentMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown DesktopCreateIntent unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *DesktopCreateIntentMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown DesktopCreateIntent edge %s", name)
 }
 
 // DesktopParticipantMutation represents an operation that mutates the DesktopParticipant nodes in the graph.

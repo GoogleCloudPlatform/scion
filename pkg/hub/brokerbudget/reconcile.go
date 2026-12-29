@@ -465,11 +465,18 @@ func workloadStateOf(ctx context.Context, tx store.Store, brokerID string, kind 
 		if d, ok := liveDesktops[id]; ok && d.BrokerID == brokerID && !d.CapacityReleased {
 			return workloadLive, nil
 		}
-		if _, err := tx.GetDesktop(ctx, id); err != nil {
+		d, err := tx.GetDesktop(ctx, id)
+		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return workloadMissing, nil
 			}
 			return workloadGone, fmt.Errorf("brokerbudget: read desktop %s: %w", id, err)
+		}
+		if d.PendingAdmission() {
+			// A recorded create that has not finished admission may be
+			// mid-charge in a request: its charge is neither live nor gone,
+			// so it stays unresolved until the create settles or is deleted.
+			return workloadMissing, nil
 		}
 		return workloadGone, nil
 	case budget.KindAgent:

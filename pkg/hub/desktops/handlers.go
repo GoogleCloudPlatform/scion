@@ -26,8 +26,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop/budget"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
@@ -120,6 +118,10 @@ func (h *Handlers) SetBeforeControlCommitHook(fn func()) {
 type CreateDesktopRequest struct {
 	Name     string `json:"name"`
 	BrokerID string `json:"broker_id,omitempty"`
+	// RequestID is the client-generated opaque ID of one deliberate create.
+	// It is preserved across transport retries and is required
+	// (ptone/scion#13139); it confers no authority.
+	RequestID string `json:"request_id"`
 }
 
 // AddParticipantRequest is the JSON payload for POST /api/v1/desktops/{id}/participants.
@@ -328,6 +330,7 @@ func (h *Handlers) syncHostPause(desktopID string, ack desktop.ControlAck) {
 			return
 		}
 		_, err = h.deps.Store().SyncDesktopControlGeneration(ctx, desktopID, cur.ControlGeneration, ack.ControlGeneration, store.DesktopControlUpdate{
+			Guard:         cur.GuardFor(liveDesktopStatuses...),
 			ControlPaused: true,
 			Status:        store.DesktopStatusPaused,
 		})
@@ -347,12 +350,21 @@ func (h *Handlers) syncHostPause(desktopID string, ack desktop.ControlAck) {
 func (h *Handlers) syncSessionGeneration(desktopID, allocationID string, sessionGen int64) {
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
-		_, _, err := h.deps.Store().AdvanceDesktopSessionGeneration(ctx, desktopID, allocationID, sessionGen)
+		cur, err := h.deps.Store().GetDesktop(ctx, desktopID)
+		if err != nil || cur.AllocationID != allocationID {
+			return
+		}
+		_, _, err = h.deps.Store().AdvanceDesktopSessionGenerationGuarded(ctx, desktopID, *cur.GuardFor(liveDesktopStatuses...), sessionGen)
 		if err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 			return
 		}
 	}
 }
+
+// liveDesktopStatuses are the source states from which command, heartbeat and
+// restart writers may act. Provisioning, deleting and deleted rows never take
+// them.
+var liveDesktopStatuses = []string{store.DesktopStatusRunning, store.DesktopStatusPaused}
 
 // reconcileSessionGeneration converges a stale Hub row to the live broker gate
 // when the broker (never a browser) is ahead for the same allocation. It
@@ -361,7 +373,7 @@ func (h *Handlers) reconcileSessionGeneration(ctx context.Context, d *store.Desk
 	if d.DeletedAt != nil || d.AllocationID == "" || host.InstanceID != d.AllocationID || host.SessionGeneration <= d.SessionGeneration {
 		return d
 	}
-	cur, _, err := h.deps.Store().AdvanceDesktopSessionGeneration(ctx, d.ID, d.AllocationID, host.SessionGeneration)
+	cur, _, err := h.deps.Store().AdvanceDesktopSessionGenerationGuarded(ctx, d.ID, *d.GuardFor(liveDesktopStatuses...), host.SessionGeneration)
 	if err != nil {
 		return d
 	}
@@ -650,190 +662,6 @@ func (h *Handlers) sourceUnverified(d *store.Desktop) bool {
 	return ok && d.BrokerID != "" && rep.DesktopSourceUnverified(d.BrokerID)
 }
 
-func (h *Handlers) createProjectDesktop(w http.ResponseWriter, r *http.Request, project *store.Project, caller Caller) {
-	var req CreateDesktopRequest
-	if err := decodeBoundedJSON(w, r, &req, false); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid request body")
-		return
-	}
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Name == "" {
-		writeErr(w, http.StatusBadRequest, "invalid_input", "desktop name is required")
-		return
-	}
-
-	if !caller.IsDevUser {
-		eligible, err := h.verifyParticipantEligible(r.Context(), project.ID, caller.PrincipalID, caller.PrincipalKind)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, "store_error", "failed to verify creator eligibility")
-			return
-		}
-		if !eligible {
-			writeErr(w, http.StatusForbidden, "participant_not_eligible", "caller is not an eligible desktop participant in this project")
-			return
-		}
-	}
-
-	broker, errCode, errMsg, status := h.resolveEligibleBroker(r.Context(), project.ID, req.BrokerID)
-	if errCode != "" {
-		writeErr(w, status, errCode, errMsg)
-		return
-	}
-
-	adapter := h.deps.BrokerAdapter()
-	if adapter == nil {
-		writeErr(w, http.StatusServiceUnavailable, "broker_unavailable", "desktop broker adapter is not configured")
-		return
-	}
-
-	desktopID := uuid.NewString()
-	targetID := broker.ID
-	if broker.RuntimeTarget != nil && broker.RuntimeTarget.Type != "" {
-		targetID = broker.RuntimeTarget.Type + ":" + broker.ID
-	}
-
-	// Placement readiness is decided before anything is registered,
-	// charged, dispatched or persisted: resolveEligibleBroker already
-	// refused a broker without an isolated provider for explicit and
-	// automatic selection alike, and this re-check at the point of use
-	// keeps that order local to the side effects below. No setting or
-	// environment variable overrides it.
-	if err := adapter.PlacementReady(broker.ID); err != nil {
-		writeErr(w, http.StatusUnprocessableEntity, ErrCodeIsolatedProviderRequired, fmt.Sprintf("runtime broker %q has no isolated desktop provider; desktop sessions never run on the Hub or Runtime Broker host", broker.ID))
-		return
-	}
-
-	// The budget charge, keyed by the desktop ID, precedes the broker
-	// allocation. The placement intent registered first, and withdrawn
-	// only when this handler returns (after the allocation or its
-	// compensation) or once a failed create is being settled, keeps
-	// reconciliation from reading the desktop as absent in between
-	// (ptone/scion#13027).
-	withdrawIntent := func() {}
-	if pc, ok := adapter.(PlacementIntentController); ok {
-		if withdraw, ok := pc.BeginDesktopPlacement(broker.ID, desktopID); ok {
-			withdrawIntent = withdraw
-			defer withdraw()
-		}
-	}
-	charged, errCode, errMsg, status := h.admitDesktopBudget(r.Context(), adapter, broker, desktopID)
-	if errCode != "" {
-		writeErr(w, status, errCode, errMsg)
-		return
-	}
-	releaseCharge := func() {
-		if charged {
-			h.releaseDesktopBudget(r.Context(), broker.ID, desktopID)
-		}
-	}
-	if charged {
-		h.hookMu.RLock()
-		hook := h.afterBudgetAdmitHook
-		h.hookMu.RUnlock()
-		if hook != nil {
-			hook(broker.ID, desktopID)
-		}
-	}
-
-	allocationID, err := adapter.CreateDesktop(r.Context(), broker.ID, targetID, project.ID, desktopID, req.Name, 1, 1)
-	if err != nil {
-		// The charge is handed back only when no allocation can exist:
-		// the broker refused before reserving anything (a typed refusal,
-		// preAllocationRefusal), or, once this request's own intent is
-		// withdrawn, the adapter positively confirms the desktop settled
-		// without an allocation. Any other failure leaves the outcome
-		// uncertain (a lost create reply, an unreachable broker): the
-		// charge stays, reconciliation reports it unresolved, and only an
-		// authoritative inspection settles it (ptone/scion#13120).
-		if charged {
-			withdrawIntent()
-			if preAllocationRefusal(err) || allocationConfirmedAbsent(r.Context(), adapter, broker.ID, desktopID) {
-				releaseCharge()
-			} else {
-				slog.Warn("desktop budget charge retained: allocation outcome uncertain after a failed create",
-					"broker_id", broker.ID, "desktop_id", desktopID, "error", err)
-			}
-		}
-		switch {
-		case errors.Is(err, desktop.ErrUnverifiedSource):
-			writeErr(w, http.StatusUnprocessableEntity, ErrCodeSourceUnverified, sourceUnverifiedMessage)
-		case errors.Is(err, desktop.ErrIsolatedProviderRequired):
-			writeErr(w, http.StatusUnprocessableEntity, ErrCodeIsolatedProviderRequired, "runtime broker has no isolated desktop provider; desktop sessions never run on the Hub or Runtime Broker host")
-		case errors.Is(err, desktop.ErrBrokerDraining):
-			writeErr(w, http.StatusServiceUnavailable, "broker_draining", "runtime broker is draining desktops; no new desktop placement")
-		case errors.Is(err, desktop.ErrDesktopWorkloadUnsupported):
-			writeErr(w, http.StatusUnprocessableEntity, "desktop_workload_unsupported", "runtime broker target does not support desktops workload")
-		case errors.Is(err, desktop.ErrDesktopWorkloadDisabled):
-			writeErr(w, http.StatusUnprocessableEntity, "desktop_workload_disabled", "runtime broker has not locally opted in to desktops workload")
-		case errors.Is(err, desktop.ErrDesktopCapacityExhausted):
-			writeErr(w, http.StatusConflict, "desktop_capacity_exhausted", "runtime broker desktop capacity exhausted")
-		case errors.Is(err, desktop.ErrProjectBindingMismatch):
-			writeErr(w, http.StatusForbidden, "project_binding_mismatch", "runtime broker desktop source is bound to a different project")
-		case errors.Is(err, desktop.ErrBindingRetired):
-			writeErr(w, http.StatusConflict, "binding_retired", "runtime broker desktop source binding is retired; the operator must reprovision it")
-		default:
-			writeErr(w, http.StatusBadGateway, "broker_create_failed", "failed to provision desktop on runtime broker")
-		}
-		return
-	}
-
-	d := &store.Desktop{
-		ID:                desktopID,
-		ProjectID:         project.ID,
-		Name:              req.Name,
-		Status:            store.DesktopStatusRunning,
-		BrokerID:          broker.ID,
-		TargetID:          targetID,
-		AllocationID:      allocationID,
-		SessionGeneration: 1,
-		ControlGeneration: 1,
-		ControlPaused:     true,
-		CreatedByID:       caller.PrincipalID,
-	}
-	if err := h.deps.Store().CreateDesktop(r.Context(), d); err != nil {
-		// The charge follows the allocation: it is handed back only once
-		// the broker confirms the teardown; otherwise it stays held until
-		// reconciliation confirms the allocation is gone.
-		if _, delErr := adapter.DeleteDesktop(r.Context(), broker.ID, allocationID); delErr == nil {
-			releaseCharge()
-		} else {
-			slog.Warn("desktop allocation teardown failed after a failed insert; budget charge kept",
-				"broker_id", broker.ID, "desktop_id", desktopID, "error", delErr)
-		}
-		writeErr(w, http.StatusInternalServerError, "store_error", "failed to persist desktop")
-		return
-	}
-
-	owner := &store.DesktopParticipant{
-		DesktopID:     d.ID,
-		PrincipalID:   caller.PrincipalID,
-		PrincipalKind: caller.PrincipalKind,
-		Role:          store.DesktopRoleOwner,
-		GrantSource:   "creator",
-	}
-	if err := h.deps.Store().UpsertDesktopParticipant(r.Context(), owner); err != nil {
-		// Compensate so no ownerless desktop or leaked broker capacity
-		// remains. The budget charge follows the capacity: it is handed
-		// back once the row says capacity_released, and otherwise stays
-		// with the deleting row for a later DELETE or reconciliation.
-		_, _ = h.deps.Store().MarkDesktopDeleting(r.Context(), d.ID, h.deps.Now())
-		if _, delErr := adapter.DeleteDesktop(r.Context(), broker.ID, allocationID); delErr == nil {
-			if _, _, markErr := h.deps.Store().MarkDesktopCapacityReleased(r.Context(), d.ID); markErr == nil {
-				releaseCharge()
-			}
-		}
-		writeErr(w, http.StatusInternalServerError, "store_error", "failed to persist desktop owner")
-		return
-	}
-
-	resp, err := h.buildDesktopResponse(r.Context(), d, caller, nil)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "store_error", "failed to build desktop response")
-		return
-	}
-	writeJSON(w, http.StatusCreated, resp)
-}
-
 // resolveEligibleBroker enforces:
 // eligibility = target support ∩ local opt-in ∩ project permission ∩ readiness.
 func (h *Handlers) resolveEligibleBroker(ctx context.Context, projectID, explicitBrokerID string) (broker *store.RuntimeBroker, errCode, errMsg string, status int) {
@@ -1116,35 +944,16 @@ func (h *Handlers) deleteDesktop(w http.ResponseWriter, r *http.Request, d *stor
 		return
 	}
 
-	brokerReleased := false
-	if deleting.BrokerID != "" && deleting.AllocationID != "" {
-		adapter := h.deps.BrokerAdapter()
-		if adapter == nil {
-			writeErr(w, http.StatusServiceUnavailable, "broker_teardown_failed", "desktop broker adapter unavailable; retry delete to release capacity")
-			return
-		}
-		rel, delErr := adapter.DeleteDesktop(r.Context(), deleting.BrokerID, deleting.AllocationID)
-		if delErr != nil {
-			writeErr(w, http.StatusServiceUnavailable, "broker_teardown_failed", "runtime broker unreachable during teardown; retry delete to release capacity")
-			return
-		}
-		brokerReleased = rel
-	}
-
-	finalized, newlyReleased, err := h.deps.Store().MarkDesktopCapacityReleased(r.Context(), deleting.ID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "store_error", "failed to finalize desktop capacity release")
+	res, terr := h.teardown(r.Context(), deleting)
+	if terr != nil {
+		writeErr(w, terr.status, terr.code, terr.msg)
 		return
 	}
-	if finalized.BrokerID != "" {
-		h.releaseDesktopBudget(r.Context(), finalized.BrokerID, finalized.ID)
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":                finalized.ID,
-		"status":            finalized.Status,
-		"capacity_released": newlyReleased && brokerReleased,
-		"already_deleted":   !newlyReleased,
+		"id":                res.Desktop.ID,
+		"status":            res.Desktop.Status,
+		"capacity_released": res.NewlyReleased && res.BrokerReleased,
+		"already_deleted":   !res.NewlyReleased,
 	})
 }
 
@@ -1169,6 +978,7 @@ func (h *Handlers) pauseControlIfPrincipalActive(ctx context.Context, desktopID,
 			return nil
 		}
 		paused, err := h.deps.Store().AdvanceDesktopControl(ctx, desktopID, cur.ControlGeneration, store.DesktopControlUpdate{
+			Guard:         cur.GuardFor(liveDesktopStatuses...),
 			ControlPaused: true,
 			Status:        store.DesktopStatusPaused,
 		})
@@ -2077,6 +1887,7 @@ func (h *Handlers) handleControlAckObservation(w http.ResponseWriter, r *http.Re
 //     scheduling full-frame renewal).
 func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Request, d *store.Desktop, expectedGen int64, targetID, targetKind, drivingConnID string, pauseOnly bool, opts controlTransitionOpts) {
 	updated, err := h.deps.Store().AdvanceDesktopControl(r.Context(), d.ID, expectedGen, store.DesktopControlUpdate{
+		Guard:                   d.GuardFor(liveDesktopStatuses...),
 		ActiveOperatorID:        "",
 		ActiveOperatorKind:      "",
 		PendingOperatorID:       targetID,
@@ -2178,6 +1989,7 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 	// Conditional commit: succeeds ONLY if control_generation == updated.ControlGeneration,
 	// pending_operator_id == targetID, and deleted_at IS NULL.
 	committed, err := h.deps.Store().CommitDesktopControl(r.Context(), updated.ID, updated.ControlGeneration, targetID, store.DesktopControlUpdate{
+		Guard:               updated.GuardFor(liveDesktopStatuses...),
 		ActiveOperatorID:    targetID,
 		ActiveOperatorKind:  targetKind,
 		PendingOperatorID:   "",
@@ -2201,6 +2013,7 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 // helper performs zero host mutations.
 func (h *Handlers) supersedeAbandonedPending(ctx context.Context, updated *store.Desktop, adapter BrokerAdapter) {
 	superseded, err := h.deps.Store().AdvanceDesktopControl(ctx, updated.ID, updated.ControlGeneration, store.DesktopControlUpdate{
+		Guard:               updated.GuardFor(liveDesktopStatuses...),
 		ActiveOperatorID:    "",
 		ActiveOperatorKind:  "",
 		PendingOperatorID:   "",
@@ -2231,6 +2044,7 @@ func (h *Handlers) activateCommittedControl(w http.ResponseWriter, r *http.Reque
 		// Host activation failed after commit: conditionally supersede to a
 		// higher paused generation so DB and host converge to paused.
 		superseded, supErr := h.deps.Store().AdvanceDesktopControl(r.Context(), committed.ID, committed.ControlGeneration, store.DesktopControlUpdate{
+			Guard:               committed.GuardFor(liveDesktopStatuses...),
 			ActiveOperatorID:    "",
 			ActiveOperatorKind:  "",
 			PendingOperatorID:   "",

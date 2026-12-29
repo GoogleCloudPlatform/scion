@@ -585,6 +585,18 @@ func (f DesktopFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, err
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DesktopMutation", m)
 }
 
+// The DesktopCreateIntentFunc type is an adapter to allow the use of ordinary
+// function as DesktopCreateIntent mutator.
+type DesktopCreateIntentFunc func(context.Context, *ent.DesktopCreateIntentMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f DesktopCreateIntentFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.DesktopCreateIntentMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DesktopCreateIntentMutation", m)
+}
+
 // The DesktopParticipantFunc type is an adapter to allow the use of ordinary
 // function as DesktopParticipant mutator.
 type DesktopParticipantFunc func(context.Context, *ent.DesktopParticipantMutation) (ent.Value, error)
