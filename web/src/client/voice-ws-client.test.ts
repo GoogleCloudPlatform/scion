@@ -1473,10 +1473,15 @@ describe('VoiceWSClient', () => {
       }
     );
 
-    // 1. Legacy subprotocol (scion.voice.v1) never grants proactive_catchup_recap_v1.
+    // 1. Legacy subprotocol (scion.voice.v1) omits proactive_catchup_recap_v1 from session.hello
+    // and never grants proactive_catchup_recap_v1 even if echoed.
     const p1 = client.connect();
     sockets[0].protocol = 'scion.voice.v1';
     sockets[0].triggerOpen();
+    expect(JSON.parse(sockets[0].sent[0] as string)).toMatchObject({
+      type: 'session.hello',
+      capabilities: ['proactive'],
+    });
     sockets[0].triggerMessage(
       JSON.stringify({
         v: 1,
@@ -1494,6 +1499,45 @@ describe('VoiceWSClient', () => {
     await p1;
     expect(client.proactiveCatchupRecapGranted).toBe(false);
     client.close('client_exit');
+
+    // 1b. scion.voice.v1.ext without proactive in requested capabilities omits proactive_catchup_recap_v1 from session.hello.
+    const noProSockets: FakeWebSocket[] = [];
+    const noProClient = new VoiceWSClient(
+      {},
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (u, p) => {
+          const s = new FakeWebSocket(u, p);
+          noProSockets.push(s);
+          return s as unknown as WebSocket;
+        },
+        getCapabilities: () => ['proactive_catchup_recap_v1'],
+      }
+    );
+    const pNoPro = noProClient.connect();
+    noProSockets[0].protocol = 'scion.voice.v1.ext';
+    noProSockets[0].triggerOpen();
+    const noProHello = JSON.parse(noProSockets[0].sent[0] as string) as {
+      capabilities?: string[];
+    };
+    expect(noProHello.capabilities ?? []).not.toContain('proactive_catchup_recap_v1');
+    noProSockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_pcr_nopro',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['proactive_catchup_recap_v1'],
+      })
+    );
+    await pNoPro;
+    expect(noProClient.proactiveCatchupRecapGranted).toBe(false);
+    noProClient.close('client_exit');
 
     // 2. scion.voice.v1.ext with proactive_catchup_recap_v1 alone (missing proactive) does NOT grant.
     const p2 = client.connect();

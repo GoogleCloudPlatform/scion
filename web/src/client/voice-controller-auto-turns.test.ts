@@ -896,7 +896,6 @@ describe('hands-free listening', () => {
         'help_catalog_v1',
         'inbox_read_v1',
         'proactive',
-        'proactive_catchup_recap_v1',
         'app_readiness_v1',
         'auto_turns',
       ]);
@@ -919,7 +918,6 @@ describe('hands-free listening', () => {
         'help_catalog_v1',
         'inbox_read_v1',
         'proactive',
-        'proactive_catchup_recap_v1',
         'app_readiness_v1',
       ]);
     });

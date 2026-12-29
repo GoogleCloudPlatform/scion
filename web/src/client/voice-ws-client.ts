@@ -777,7 +777,8 @@ export class VoiceWSClient {
     const subprotocols =
       requestedCaps.includes('memory') ||
       requestedCaps.includes('continuity') ||
-      requestedCaps.includes(DEBUG_TRANSCRIPT_CAPABILITY)
+      requestedCaps.includes(DEBUG_TRANSCRIPT_CAPABILITY) ||
+      requestedCaps.includes('proactive_catchup_recap_v1')
         ? [...VOICE_WS_EXT_SUBPROTOCOLS]
         : [...VOICE_WS_SUBPROTOCOLS];
     let socket: WebSocket;
@@ -797,12 +798,16 @@ export class VoiceWSClient {
     socket.onopen = () => {
       if (this.ws !== socket) return;
       this.negotiatedSubprotocol = typeof socket.protocol === 'string' ? socket.protocol : '';
-      // debug_transcript_v1 is an extension capability: never requested without ext.
-      const capabilities = this.getCapabilities().filter(
-        (c) =>
-          c !== DEBUG_TRANSCRIPT_CAPABILITY ||
-          this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL
-      );
+      const rawCapabilities = this.getCapabilities();
+      const isExtSubprotocol = this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL;
+      const hasProactive = rawCapabilities.includes('proactive');
+      // Extension-only capabilities are never requested without scion.voice.v1.ext
+      // (and proactive_catchup_recap_v1 also requires proactive).
+      const capabilities = rawCapabilities.filter((c) => {
+        if (c === DEBUG_TRANSCRIPT_CAPABILITY) return isExtSubprotocol;
+        if (c === 'proactive_catchup_recap_v1') return isExtSubprotocol && hasProactive;
+        return true;
+      });
       const continuityHello =
         this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL
           ? this.getContinuityHello?.()

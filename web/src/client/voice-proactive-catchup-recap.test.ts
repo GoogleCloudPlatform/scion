@@ -287,23 +287,53 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
     }
   }
 
-  it('requests proactive_catchup_recap_v1 in session.hello.capabilities by default', async () => {
-    const { hello } = await createConnectedHarness();
-    expect(hello?.capabilities).toContain('proactive');
-    expect(hello?.capabilities).toContain('proactive_catchup_recap_v1');
+  it('requests proactive_catchup_recap_v1 in session.hello.capabilities on scion.voice.v1.ext and omits it on non-ext fallback', async () => {
+    const ext = await createConnectedHarness({ subprotocol: VOICE_WS_EXT_SUBPROTOCOL });
+    expect(ext.hello?.capabilities).toContain('proactive');
+    expect(ext.hello?.capabilities).toContain('proactive_catchup_recap_v1');
+
+    const v1 = await createConnectedHarness({ subprotocol: 'scion.voice.v1' });
+    expect(v1.hello?.capabilities).toContain('proactive');
+    expect(v1.hello?.capabilities).not.toContain('proactive_catchup_recap_v1');
   });
 
-  it('refuses unnegotiated proactive_catchup_recap when server does not grant the token', async () => {
+  it('refuses unnegotiated proactive_catchup_recap and suppresses its captions (including late frames/captions after end) without affecting a healthy next turn', async () => {
     const { controller, audio, sock } = await createConnectedHarness({
       grantedCapabilities: ['spoken_confirm_v1', 'proactive'],
     });
     sock.sent = [];
 
-    startRecapStream(sock, { generation: 1, playbackId: 'pb_unneg', frames: 2, end: true });
+    startRecapStream(sock, {
+      generation: 1,
+      playbackId: 'pb_unneg',
+      captionText: 'DENIED_UNNEG_RECAP',
+      frames: 2,
+      end: true,
+    });
+    // Late caption and late audio frame arriving after playback.end for the rejected attempt.
+    sock.receiveControl({
+      type: 'caption.update',
+      epoch: 1,
+      speaker: 'assistant',
+      span_id: 'sp_pb_unneg_late',
+      seq: 2,
+      text: 'LATE_DENIED_UNNEG_RECAP',
+      final: true,
+      playback_id: 'pb_unneg',
+      generation: 1,
+    });
+    sock.receivePlaybackFrame(1, 1, 9, 0x99);
 
     expect(controller.getState().playbackActive).toBe(false);
     expect(audio.enqueuedFrames).toEqual([]);
     expect(audio.flushedMinGenerations).toContain(2);
+    expect(
+      controller
+        .getState()
+        .captions.some(
+          (c) => c.text === 'DENIED_UNNEG_RECAP' || c.text === 'LATE_DENIED_UNNEG_RECAP'
+        )
+    ).toBe(false);
     const sent = sock.sentJson();
     expect(
       sent.filter(
@@ -315,6 +345,67 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
       )
     ).toHaveLength(1);
     expect(sent.filter((m) => m.type === 'playback.ack')).toEqual([]);
+
+    // Healthy next turn on the same epoch renders captions and plays normally.
+    sock.receiveControl({
+      type: 'caption.update',
+      epoch: 1,
+      speaker: 'user',
+      span_id: 'sp_user_next',
+      seq: 1,
+      text: 'Status check',
+      final: true,
+    });
+    sock.receiveControl({
+      type: 'playback.start',
+      epoch: 1,
+      playback_id: 'pb_healthy_next',
+      stream_id: 2,
+      generation: 2,
+      kind: 'reply',
+      message_ids: ['msg_healthy_1'],
+      audio: defaultAudioFormat(),
+      start_seq: 0,
+    });
+    sock.receiveControl({
+      type: 'caption.update',
+      epoch: 1,
+      speaker: 'assistant',
+      span_id: 'sp_healthy_next',
+      seq: 1,
+      text: 'All builds are green.',
+      final: true,
+      playback_id: 'pb_healthy_next',
+      generation: 2,
+    });
+    sock.receivePlaybackFrame(1, 2, 0, 0x22);
+    sock.receiveControl({
+      type: 'playback.end',
+      epoch: 1,
+      playback_id: 'pb_healthy_next',
+      generation: 2,
+      reason: 'generated',
+      last_sent_seq: 0,
+    });
+
+    expect(controller.getState().playbackActive).toBe(true);
+    expect(audio.enqueuedFrames.map((f) => f.generation)).toEqual([2]);
+    expect(controller.getState().captions.some((c) => c.text === 'Status check')).toBe(true);
+    expect(controller.getState().captions.some((c) => c.text === 'All builds are green.')).toBe(
+      true
+    );
+    audio.renderFrame(2, 0);
+    expect(controller.getState().playbackActive).toBe(false);
+    expect(
+      sock
+        .sentJson()
+        .filter(
+          (m) =>
+            m.type === 'playback.ack' &&
+            m.playback_id === 'pb_healthy_next' &&
+            m.status === 'completed'
+        )
+    ).toHaveLength(1);
   });
 
   it('refuses proactive_catchup_recap when negotiated on legacy subprotocol or without proactive', async () => {
@@ -323,9 +414,17 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
       grantedCapabilities: ['proactive', 'proactive_catchup_recap_v1'],
     });
     legacy.sock.sent = [];
-    startRecapStream(legacy.sock, { generation: 1, playbackId: 'pb_legacy', frames: 2 });
+    startRecapStream(legacy.sock, {
+      generation: 1,
+      playbackId: 'pb_legacy',
+      captionText: 'DENIED_LEGACY_RECAP',
+      frames: 2,
+    });
     expect(legacy.controller.getState().playbackActive).toBe(false);
     expect(legacy.audio.enqueuedFrames).toEqual([]);
+    expect(
+      legacy.controller.getState().captions.some((c) => c.text === 'DENIED_LEGACY_RECAP')
+    ).toBe(false);
     expect(
       legacy.sock
         .sentJson()
@@ -337,9 +436,17 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
       grantedCapabilities: ['proactive_catchup_recap_v1'],
     });
     noProactive.sock.sent = [];
-    startRecapStream(noProactive.sock, { generation: 1, playbackId: 'pb_nopro', frames: 2 });
+    startRecapStream(noProactive.sock, {
+      generation: 1,
+      playbackId: 'pb_nopro',
+      captionText: 'DENIED_NOPRO_RECAP',
+      frames: 2,
+    });
     expect(noProactive.controller.getState().playbackActive).toBe(false);
     expect(noProactive.audio.enqueuedFrames).toEqual([]);
+    expect(
+      noProactive.controller.getState().captions.some((c) => c.text === 'DENIED_NOPRO_RECAP')
+    ).toBe(false);
     expect(
       noProactive.sock
         .sentJson()
@@ -347,7 +454,7 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
     ).toHaveLength(1);
   });
 
-  it('revokes capability immediately on resume/reconnect when server drops the grant', async () => {
+  it('revokes capability immediately on resume/reconnect when server drops the grant and preserves a healthy next turn', async () => {
     const { controller, audio, sockets, sock } = await createConnectedHarness({
       sessionId: 'vs_resume_1',
       epoch: 1,
@@ -359,11 +466,15 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
       epoch: 1,
       generation: 1,
       playbackId: 'pb_ep1',
+      captionText: 'Epoch 1 granted recap.',
       frames: 1,
       end: true,
     });
     expect(controller.getState().playbackActive).toBe(true);
     expect(audio.enqueuedFrames).toHaveLength(1);
+    expect(controller.getState().captions.some((c) => c.text === 'Epoch 1 granted recap.')).toBe(
+      true
+    );
     audio.renderFrame(1, 0);
     expect(controller.getState().playbackActive).toBe(false);
 
@@ -391,12 +502,31 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
       epoch: 2,
       generation: 2,
       playbackId: 'pb_ep2_revoked',
+      captionText: 'REVOKED_ON_RESUME',
       frames: 2,
       end: true,
     });
+    // Late caption & frame after end on epoch 2 for the rejected recap.
+    sock2.receiveControl({
+      type: 'caption.update',
+      epoch: 2,
+      speaker: 'assistant',
+      span_id: 'sp_pb_ep2_revoked_late',
+      seq: 2,
+      text: 'LATE_REVOKED_ON_RESUME',
+      final: true,
+      playback_id: 'pb_ep2_revoked',
+      generation: 2,
+    });
+    sock2.receivePlaybackFrame(2, 2, 7, 0x88);
 
     expect(controller.getState().playbackActive).toBe(false);
     expect(audio.enqueuedFrames).toEqual([]);
+    expect(
+      controller
+        .getState()
+        .captions.some((c) => c.text === 'REVOKED_ON_RESUME' || c.text === 'LATE_REVOKED_ON_RESUME')
+    ).toBe(false);
     expect(
       sock2
         .sentJson()
@@ -409,10 +539,61 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
         )
     ).toHaveLength(1);
     expect(sock2.sentJson().filter((m) => m.type === 'playback.ack')).toEqual([]);
+
+    // Healthy next turn on epoch 2 works normally.
+    sock2.receiveControl({
+      type: 'playback.start',
+      epoch: 2,
+      playback_id: 'pb_ep2_healthy',
+      stream_id: 2,
+      generation: 3,
+      kind: 'reply',
+      message_ids: ['msg_ep2_1'],
+      audio: defaultAudioFormat(),
+      start_seq: 0,
+    });
+    sock2.receiveControl({
+      type: 'caption.update',
+      epoch: 2,
+      speaker: 'assistant',
+      span_id: 'sp_ep2_healthy',
+      seq: 1,
+      text: 'Epoch 2 healthy reply.',
+      final: true,
+      playback_id: 'pb_ep2_healthy',
+      generation: 3,
+    });
+    sock2.receivePlaybackFrame(2, 3, 0, 0x33);
+    sock2.receiveControl({
+      type: 'playback.end',
+      epoch: 2,
+      playback_id: 'pb_ep2_healthy',
+      generation: 3,
+      reason: 'generated',
+      last_sent_seq: 0,
+    });
+
+    expect(controller.getState().playbackActive).toBe(true);
+    expect(audio.enqueuedFrames.map((f) => f.generation)).toEqual([3]);
+    expect(controller.getState().captions.some((c) => c.text === 'Epoch 2 healthy reply.')).toBe(
+      true
+    );
+    audio.renderFrame(3, 0);
+    expect(controller.getState().playbackActive).toBe(false);
+    expect(
+      sock2
+        .sentJson()
+        .filter(
+          (m) =>
+            m.type === 'playback.ack' &&
+            m.playback_id === 'pb_ep2_healthy' &&
+            m.status === 'completed'
+        )
+    ).toHaveLength(1);
   });
 
-  it('cancels muted proactive_catchup_recap starts before enqueue and plays truthfully when unmuted', async () => {
-    // Muted device: cancelled before any frame is enqueued.
+  it('cancels muted proactive_catchup_recap starts before enqueue (preserving user mute caption policy) and plays truthfully when unmuted', async () => {
+    // Muted device with negotiated capability: audio cancelled before enqueue; user mute caption policy preserved.
     const muted = await createConnectedHarness({ deviceMuted: true });
     expect(getVoiceProactiveStore().getState().muted).toBe(true);
     muted.sock.sent = [];
@@ -420,6 +601,7 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
     startRecapStream(muted.sock, {
       generation: 1,
       playbackId: 'pb_muted_recap',
+      captionText: 'Muted device negotiated recap caption.',
       frames: 2,
       end: true,
     });
@@ -427,6 +609,11 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
     expect(muted.controller.getState().playbackActive).toBe(false);
     expect(muted.audio.enqueuedFrames).toEqual([]);
     expect(muted.audio.flushedMinGenerations).toContain(2);
+    expect(
+      muted.controller
+        .getState()
+        .captions.some((c) => c.text === 'Muted device negotiated recap caption.')
+    ).toBe(true);
     expect(
       muted.sock
         .sentJson()
