@@ -56,6 +56,13 @@ func (s *Session) providerCanVerifySpokenAnswerLocked() bool {
 	return true
 }
 
+func (s *Session) callerCanOpenInboxLocked() bool {
+	if !s.hasCatalog {
+		return false
+	}
+	return s.catalogFacts.CallerCanOpenInbox
+}
+
 // spokenSendVerificationLocked returns the provider's verified-speech-input
 // capability only when an authoritative source (catalog facts or an explicit
 // reporter) exists; otherwise it returns nil (unknown).
@@ -294,10 +301,15 @@ func (s *Session) askInboxConfirmLocked(
 	now := s.clock().UTC()
 	if !s.providerCanVerifySpokenAnswerLocked() {
 		s.recall.pendingInboxConfirm = nil
+		answerKind := AnswerKindRecall
+		if s.inboxReadV1 && s.callerCanOpenInboxLocked() {
+			answerKind = AnswerKindInbox
+		}
 		s.emitAnswerSourceLocked(in.UtteranceID, reqID, recallOutcome{
-			state: AnswerSourceAmbiguous,
-			text:  InboxUnverifiedRequestText,
-			asOf:  now,
+			state:      AnswerSourceAmbiguous,
+			answerKind: answerKind,
+			text:       InboxUnverifiedRequestText,
+			asOf:       now,
 		})
 		return s.emitInboxConfirmSpeechLocked(
 			ctx,

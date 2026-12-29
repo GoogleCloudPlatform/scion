@@ -82,6 +82,17 @@ const (
 	SendModeBlankComposer SendMode = "blank_composer" // EnforcePreSendGround == true, unbound speech + client draft cap
 )
 
+// InboxMode describes the actual Scion Inbox behavior active in the session,
+// derived from Inbox read availability and whether the provider supplies
+// verified speech input for audio-only turns.
+type InboxMode string
+
+const (
+	InboxModeUnavailable     InboxMode = "unavailable"      // Inbox read not available in session
+	InboxModeSpoken          InboxMode = "spoken"           // verified speech input available
+	InboxModeUnverifiedVoice InboxMode = "unverified_voice" // audio-only turns cannot verify Inbox requests
+)
+
 // MaxWebHelpItems caps the number of items projected to /voice "What can I ask?".
 const MaxWebHelpItems = 8
 
@@ -152,6 +163,7 @@ type Snapshot struct {
 	Revision         uint64
 	Provider         string
 	SendMode         SendMode
+	InboxMode        InboxMode
 	CallerCanOpenBox bool
 	Tasks            []ResolvedTask
 	AllowedKinds     []recall.Kind
@@ -163,6 +175,16 @@ const BlankComposerSpokenPhrase = "I can open a blank message. You choose the re
 
 // DraftConfirmSpokenPhrase is the spoken phrase for verified-speech draft confirmation.
 const DraftConfirmSpokenPhrase = "I can prepare a draft for you to review."
+
+// UnverifiedVoiceInboxLimitationPhrase is the spoken help limitation when
+// audio-only turns cannot verify an Inbox request and the caller cannot open
+// the Scion Inbox page.
+const UnverifiedVoiceInboxLimitationPhrase = "I can’t check your Scion Inbox by voice here."
+
+// UnverifiedVoiceInboxOpenPhrase is the spoken help guidance when audio-only
+// turns cannot verify an Inbox request and the caller is authorized to open
+// the Scion Inbox page.
+const UnverifiedVoiceInboxOpenPhrase = "I can’t check your Scion Inbox by voice here. Open Scion Inbox to review it."
 
 var registry = []TaskDef{
 	{
@@ -306,8 +328,8 @@ var registry = []TaskDef{
 // missing prerequisite resolves to AvailabilityUnavailable.
 func Resolve(facts SessionFacts) Snapshot {
 	sendMode := resolveSendMode(facts)
+	inboxMode := resolveInboxMode(facts)
 	recallBase := facts.RecallEnabled && facts.ProviderSupportsRecall && facts.ClientSupportsRecall
-	inboxAvail := facts.InboxReadAvailable && facts.ProviderSupportsRecall && facts.ClientSupportsRecall
 
 	resolved := make([]ResolvedTask, 0, len(registry))
 	var allowedKinds []recall.Kind
@@ -320,8 +342,21 @@ func Resolve(facts SessionFacts) Snapshot {
 		case TaskHelp:
 			avail = AvailabilityAvailable
 		case TaskInboxSummary:
-			if inboxAvail {
+			switch inboxMode {
+			case InboxModeSpoken:
 				avail = AvailabilityAvailable
+			case InboxModeUnverifiedVoice:
+				avail = AvailabilityAvailable
+				d.Label = "Scion Inbox"
+				d.SpokenPhrase = ""
+				d.ExampleAsk = ""
+				d.BoundaryPhrase = UnverifiedVoiceInboxLimitationPhrase
+				if facts.CallerCanOpenInbox {
+					d.Label = "Open Scion Inbox"
+					d.BoundaryPhrase = UnverifiedVoiceInboxOpenPhrase
+				}
+			default:
+				avail = AvailabilityUnavailable
 			}
 		case TaskContactAgent:
 			switch sendMode {
@@ -397,6 +432,7 @@ func Resolve(facts SessionFacts) Snapshot {
 		Revision:         facts.Revision,
 		Provider:         facts.Provider,
 		SendMode:         sendMode,
+		InboxMode:        inboxMode,
 		CallerCanOpenBox: facts.CallerCanOpenInbox,
 		Tasks:            resolved,
 		AllowedKinds:     normalizeAllowedKinds(allowedKinds),
@@ -414,6 +450,16 @@ func normalizeAllowedKinds(allowed []recall.Kind) []recall.Kind {
 		}
 	}
 	return out
+}
+
+func resolveInboxMode(facts SessionFacts) InboxMode {
+	if !facts.InboxReadAvailable || !facts.ProviderSupportsRecall || !facts.ClientSupportsRecall {
+		return InboxModeUnavailable
+	}
+	if facts.ProviderHasVerifiedSpeechInput {
+		return InboxModeSpoken
+	}
+	return InboxModeUnverifiedVoice
 }
 
 func resolveSendMode(facts SessionFacts) SendMode {
@@ -505,24 +551,28 @@ func (s Snapshot) AvailableTasks(includeHelp bool) []ResolvedTask {
 // WebHelpItems returns the sanitized, text-only items for /voice "What can I ask?".
 func (s Snapshot) WebHelpItems() []WebHelpItem {
 	avail := s.AvailableTasks(false)
-	limit := len(avail)
-	if limit > MaxWebHelpItems {
-		limit = MaxWebHelpItems
-	}
-	items := make([]WebHelpItem, 0, limit)
-	for _, t := range avail[:limit] {
+	items := make([]WebHelpItem, 0, min(len(avail), MaxWebHelpItems))
+	for _, t := range avail {
+		if t.Def.ID == TaskInboxSummary && s.InboxMode == InboxModeUnverifiedVoice {
+			// Inbox cannot be queried by voice here; surface the limitation
+			// once in WebHelpBoundary rather than as a quoted voice example.
+			continue
+		}
 		items = append(items, WebHelpItem{
 			TaskID:     string(t.Def.ID),
 			Label:      t.Def.Label,
 			ExampleAsk: t.Def.ExampleAsk,
 		})
+		if len(items) == MaxWebHelpItems {
+			break
+		}
 	}
 	return items
 }
 
 // WebHelpStatus returns "ready" if at least one user task is available, else "limited".
 func (s Snapshot) WebHelpStatus() string {
-	if len(s.AvailableTasks(false)) > 0 {
+	if len(s.WebHelpItems()) > 0 {
 		return "ready"
 	}
 	return "limited"
@@ -530,6 +580,12 @@ func (s Snapshot) WebHelpStatus() string {
 
 // WebHelpBoundary returns a single plain boundary sentence for /voice.
 func (s Snapshot) WebHelpBoundary() string {
+	if s.InboxMode == InboxModeUnverifiedVoice {
+		if s.CallerCanOpenBox {
+			return UnverifiedVoiceInboxOpenPhrase + " I can’t approve a decision for you."
+		}
+		return UnverifiedVoiceInboxLimitationPhrase + " I can’t approve a decision for you."
+	}
 	if s.AllowsTask(TaskInboxSummary) {
 		return "I can’t approve a decision for you."
 	}

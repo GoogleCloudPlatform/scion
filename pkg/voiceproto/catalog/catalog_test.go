@@ -195,6 +195,194 @@ func TestResolve_InboxGatedIndependentlyOfRecall(t *testing.T) {
 	}
 }
 
+func TestResolve_InboxModeAdaptsToVerifiedSpeechInput(t *testing.T) {
+	base := SessionFacts{
+		Revision:               1,
+		RecallEnabled:          true,
+		InboxReadAvailable:     true,
+		AuthorizedAgentCount:   1,
+		EnforcePreSendGround:   true,
+		ProviderSupportsRecall: true,
+		ClientSupportsDraft:    true,
+		ClientSupportsRecall:   true,
+	}
+
+	t.Run("verified_speech_keeps_spoken_inbox_help", func(t *testing.T) {
+		facts := base
+		facts.Provider = "openai"
+		facts.CallerCanOpenInbox = true
+		facts.ProviderHasVerifiedSpeechInput = true
+
+		snap := Resolve(facts)
+		if snap.InboxMode != InboxModeSpoken {
+			t.Fatalf("InboxMode = %q, want %q", snap.InboxMode, InboxModeSpoken)
+		}
+		if !snap.AllowsReadKind(recall.KindInbox) {
+			t.Fatal("expected KindInbox allowed")
+		}
+		pos := RenderSpokenHelp(snap, false)
+		if !strings.Contains(pos, "check your Scion Inbox") {
+			t.Fatalf("positive help %q missing spoken Inbox clause", pos)
+		}
+		if !strings.Contains(pos, "Try asking: What needs my attention?") {
+			t.Fatalf("positive help %q missing spoken Inbox example", pos)
+		}
+		neg := RenderSpokenHelp(snap, true)
+		if !strings.Contains(neg, "I can tell you what’s waiting in your Inbox.") {
+			t.Fatalf("negative help %q missing spoken Inbox line", neg)
+		}
+		var inboxItem *WebHelpItem
+		for _, it := range snap.WebHelpItems() {
+			if it.TaskID == string(TaskInboxSummary) {
+				cp := it
+				inboxItem = &cp
+				break
+			}
+		}
+		if inboxItem == nil || inboxItem.Label != "Check your Scion Inbox" || inboxItem.ExampleAsk != "What needs my attention?" {
+			t.Fatalf("web inbox item = %+v", inboxItem)
+		}
+	})
+
+	t.Run("unverified_speech_with_open_inbox_uses_limitation_and_open_route", func(t *testing.T) {
+		facts := base
+		facts.Provider = "gemini"
+		facts.CallerCanOpenInbox = true
+		facts.ProviderHasVerifiedSpeechInput = false
+
+		snap := Resolve(facts)
+		if snap.InboxMode != InboxModeUnverifiedVoice {
+			t.Fatalf("InboxMode = %q, want %q", snap.InboxMode, InboxModeUnverifiedVoice)
+		}
+		// Trusted-input Inbox reads must remain allowed internally in AllowedReadKinds.
+		if !snap.AllowsReadKind(recall.KindInbox) {
+			t.Fatal("expected KindInbox to remain allowed for trusted-input requests")
+		}
+		pos := RenderSpokenHelp(snap, false)
+		if !strings.Contains(pos, UnverifiedVoiceInboxOpenPhrase) {
+			t.Fatalf("positive help %q missing %q", pos, UnverifiedVoiceInboxOpenPhrase)
+		}
+		if strings.Count(pos, UnverifiedVoiceInboxLimitationPhrase) != 1 {
+			t.Fatalf("positive help %q duplicated Inbox limitation", pos)
+		}
+		if strings.Count(pos, "I can’t approve a decision for you.") != 1 {
+			t.Fatalf("positive help %q must include approval boundary once", pos)
+		}
+		if strings.Contains(pos, "Try asking: What needs my attention?") {
+			t.Fatalf("positive help %q must not steer voice users into unverified Inbox ask", pos)
+		}
+		if strings.Contains(pos, "I can check your Scion Inbox") {
+			t.Fatalf("positive help %q must not claim unconditional voice Inbox check", pos)
+		}
+		if !strings.Contains(pos, "Try asking: What did the designer say?") {
+			t.Fatalf("positive help %q should offer a voice-workable example ask", pos)
+		}
+		neg := RenderSpokenHelp(snap, true)
+		wantNeg := UnverifiedVoiceInboxOpenPhrase + " I can’t approve a decision for you."
+		if neg != wantNeg {
+			t.Fatalf("negative help = %q, want %q", neg, wantNeg)
+		}
+		for _, it := range snap.WebHelpItems() {
+			if it.TaskID == string(TaskInboxSummary) {
+				t.Fatalf("web help items must omit inbox_summary when voice cannot verify Inbox: %+v", it)
+			}
+		}
+		wantBoundary := UnverifiedVoiceInboxOpenPhrase + " I can’t approve a decision for you."
+		if snap.WebHelpBoundary() != wantBoundary {
+			t.Fatalf("WebHelpBoundary = %q, want %q", snap.WebHelpBoundary(), wantBoundary)
+		}
+		inst := ProviderInstruction(snap)
+		if !strings.Contains(inst, "cannot be checked by voice") || !strings.Contains(inst, "open Scion Inbox to review it") {
+			t.Fatalf("ProviderInstruction = %q, want voice limitation and open route", inst)
+		}
+		for name, text := range map[string]string{
+			"positive_help": pos,
+			"negative_help": neg,
+			"web_boundary":  snap.WebHelpBoundary(),
+			"instruction":   inst,
+		} {
+			if strings.Contains(strings.ToLower(text), "type") || strings.Contains(strings.ToLower(text), "typing") {
+				t.Fatalf("%s must not suggest typing: %q", name, text)
+			}
+		}
+	})
+
+	t.Run("unverified_speech_without_open_inbox_uses_limitation_only", func(t *testing.T) {
+		facts := base
+		facts.Provider = "gemini"
+		facts.CallerCanOpenInbox = false
+		facts.ProviderHasVerifiedSpeechInput = false
+
+		snap := Resolve(facts)
+		if snap.InboxMode != InboxModeUnverifiedVoice {
+			t.Fatalf("InboxMode = %q, want %q", snap.InboxMode, InboxModeUnverifiedVoice)
+		}
+		pos := RenderSpokenHelp(snap, false)
+		if !strings.Contains(pos, UnverifiedVoiceInboxLimitationPhrase) {
+			t.Fatalf("positive help %q missing %q", pos, UnverifiedVoiceInboxLimitationPhrase)
+		}
+		if strings.Count(pos, UnverifiedVoiceInboxLimitationPhrase) != 1 {
+			t.Fatalf("positive help %q duplicated Inbox limitation", pos)
+		}
+		if strings.Count(pos, "I can’t approve a decision for you.") != 1 {
+			t.Fatalf("positive help %q must include approval boundary once", pos)
+		}
+		if strings.Contains(strings.ToLower(pos), "open scion inbox") {
+			t.Fatalf("positive help %q must omit Open Scion Inbox route when CallerCanOpenInbox is false", pos)
+		}
+		neg := RenderSpokenHelp(snap, true)
+		wantNeg := UnverifiedVoiceInboxLimitationPhrase + " I can’t approve a decision for you."
+		if neg != wantNeg {
+			t.Fatalf("negative help = %q, want %q", neg, wantNeg)
+		}
+		for _, it := range snap.WebHelpItems() {
+			if it.TaskID == string(TaskInboxSummary) {
+				t.Fatalf("web help items must omit inbox_summary when voice cannot verify Inbox: %+v", it)
+			}
+		}
+		wantBoundary := UnverifiedVoiceInboxLimitationPhrase + " I can’t approve a decision for you."
+		if snap.WebHelpBoundary() != wantBoundary {
+			t.Fatalf("WebHelpBoundary = %q, want %q", snap.WebHelpBoundary(), wantBoundary)
+		}
+		inst := ProviderInstruction(snap)
+		if !strings.Contains(inst, "cannot be checked by voice") || strings.Contains(strings.ToLower(inst), "open scion inbox") {
+			t.Fatalf("ProviderInstruction = %q, want limitation without open route", inst)
+		}
+		for name, text := range map[string]string{
+			"positive_help": pos,
+			"negative_help": neg,
+			"web_boundary":  snap.WebHelpBoundary(),
+			"instruction":   inst,
+		} {
+			if strings.Contains(strings.ToLower(text), "type") || strings.Contains(strings.ToLower(text), "typing") {
+				t.Fatalf("%s must not suggest typing: %q", name, text)
+			}
+		}
+	})
+
+	t.Run("inbox_unavailable_omits_inbox_task", func(t *testing.T) {
+		facts := base
+		facts.Provider = "gemini"
+		facts.InboxReadAvailable = false
+		facts.CallerCanOpenInbox = false
+		facts.ProviderHasVerifiedSpeechInput = false
+
+		snap := Resolve(facts)
+		if snap.InboxMode != InboxModeUnavailable {
+			t.Fatalf("InboxMode = %q, want %q", snap.InboxMode, InboxModeUnavailable)
+		}
+		if snap.AllowsReadKind(recall.KindInbox) {
+			t.Fatal("expected KindInbox disallowed")
+		}
+		if strings.Contains(RenderSpokenHelp(snap, false), "Inbox") {
+			t.Fatalf("positive help must not mention unavailable Inbox: %q", RenderSpokenHelp(snap, false))
+		}
+		if !strings.Contains(RenderSpokenHelp(snap, true), "I can’t access your Scion Inbox here.") {
+			t.Fatalf("negative help = %q", RenderSpokenHelp(snap, true))
+		}
+	})
+}
+
 func TestMatchHelpIntent_PositiveNegativeAndQuotedGuard(t *testing.T) {
 	if ok, neg := MatchHelpIntent("What can you help me with?"); !ok || neg {
 		t.Fatalf("expected positive help, got ok=%v neg=%v", ok, neg)
