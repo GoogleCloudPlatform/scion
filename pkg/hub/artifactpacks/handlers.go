@@ -355,8 +355,8 @@ func (h *Handlers) serveAdminExport(w http.ResponseWriter, r *http.Request, scop
 }
 
 func readBoundedUpload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, packfmt.MaxCompressedBytes+1)
-	raw, err := io.ReadAll(io.LimitReader(r.Body, packfmt.MaxCompressedBytes+1))
+	r.Body = http.MaxBytesReader(w, r.Body, packfmt.MaxCompressedBytes)
+	raw, err := io.ReadAll(r.Body)
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
@@ -365,11 +365,6 @@ func readBoundedUpload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 			return nil, false
 		}
 		apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeInvalidRequest, "failed to read archive upload body", nil)
-		return nil, false
-	}
-	if len(raw) > packfmt.MaxCompressedBytes {
-		apierr.WriteError(w, http.StatusRequestEntityTooLarge, "payload_too_large",
-			fmt.Sprintf("archive exceeds maximum compressed size of %d bytes", packfmt.MaxCompressedBytes), nil)
 		return nil, false
 	}
 	return raw, true

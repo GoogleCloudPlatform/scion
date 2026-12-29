@@ -348,6 +348,13 @@ func TestValidateHTMLAndCSSReferences(t *testing.T) {
 			},
 		},
 		{
+			name: "unclosed inline style tag with external import rejected",
+			files: map[string][]byte{
+				"scion-build-pack.json": []byte(baseManifest),
+				"source/index.html":     []byte(`<html><head><style>@import url("https://fonts.example.com/a.css");`),
+			},
+		},
+		{
 			name: "html pack rejects scion-review.json sidecar",
 			files: map[string][]byte{
 				"scion-build-pack.json":    []byte(baseManifest),

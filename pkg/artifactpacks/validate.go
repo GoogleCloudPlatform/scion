@@ -245,6 +245,9 @@ func validateHTMLReferences(relPath string, raw []byte, sourceRelFiles map[strin
 		tt := z.Next()
 		switch tt {
 		case xhtml.ErrorToken:
+			if inStyle && styleBuf.Len() > 0 {
+				issues = append(issues, validateCSSReferences(relPath, styleBuf.String(), sourceRelFiles)...)
+			}
 			return issues, hasInlineScript
 
 		case xhtml.TextToken:
