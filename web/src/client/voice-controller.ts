@@ -884,6 +884,11 @@ export class VoiceController {
   private playbackAttemptIds: Record<string, string> = {};
   private supersededAttemptIds = new Set<string>();
   private failedAttemptIds = new Set<string>();
+  private rejectedUnnegotiatedRecapAttempts: Array<{
+    epoch: number;
+    playbackId: string;
+    generation: number;
+  }> = [];
 
   // Per-card Play/Try again attempt state
   private readonly cardPlayTimeoutMs: number;
@@ -1077,6 +1082,7 @@ export class VoiceController {
               'help_catalog_v1',
               'inbox_read_v1',
               'proactive',
+              'proactive_catchup_recap_v1',
               'app_readiness_v1',
             ];
             if (this.autoTurnsEnabled()) {
@@ -6491,12 +6497,17 @@ export class VoiceController {
         }
       }
     }
-    if (
-      (msg.kind === 'proactive_update' || msg.kind === 'proactive_digest') &&
-      getVoiceProactiveStore().getState().muted
-    ) {
+    if (msg.kind === 'proactive_catchup_recap' && !this.wsClient.proactiveCatchupRecapGranted) {
+      this.recordRejectedUnnegotiatedRecapAttempt(msg.epoch, msg.playback_id, msg.generation);
+      this.flushPlaybackOutput(msg.generation + 1);
+      this.wsClient.sendSessionCancel(msg.generation, 'unsupported_capability', msg.playback_id);
+      this.wsClient.fencePlaybackGeneration(msg.generation + 1);
+      return;
+    }
+    if (this.isProactivePlaybackKind(msg.kind) && getVoiceProactiveStore().getState().muted) {
       this.flushPlaybackOutput(msg.generation + 1);
       this.wsClient.sendSessionCancel(msg.generation, 'device_muted', msg.playback_id);
+      this.wsClient.fencePlaybackGeneration(msg.generation + 1);
       return;
     }
     if (msg.generation > this.activePlaybackGeneration) {
@@ -6605,10 +6616,25 @@ export class VoiceController {
     this.notify();
   }
 
+  private isProactivePlaybackKind(kind: string | null): boolean {
+    return (
+      kind === 'proactive_update' ||
+      kind === 'proactive_digest' ||
+      kind === 'proactive_catchup_recap'
+    );
+  }
+
   private handlePlaybackFrame(frame: AudioFrame): void {
     if (frame.generation < this.activePlaybackGeneration) return;
     // Nothing is played while the tab is hidden in hands-free mode.
     if (this.awayWhileHidden) return;
+    if (
+      this.isProactivePlaybackKind(this.activePlaybackKind) &&
+      getVoiceProactiveStore().getState().muted
+    ) {
+      this.interruptPlayback('device_muted');
+      return;
+    }
     if (frame.sequence > this.bufferedSeq) {
       const now = Date.now();
       const wasEmpty = this.bufferedSeq <= this.lastAckedSeq;
@@ -7060,6 +7086,7 @@ export class VoiceController {
     this.playbackLastSentSeq = -1;
     this.completedPlaybackIds = [];
     this.supersededPlaybackIds = [];
+    this.rejectedUnnegotiatedRecapAttempts = [];
   }
 
   private transitionPlayingReplyCards(nextState: 'interrupted' | 'pending'): boolean {
@@ -7171,7 +7198,45 @@ export class VoiceController {
     return true;
   }
 
+  private recordRejectedUnnegotiatedRecapAttempt(
+    epoch: number,
+    playbackId: string,
+    generation: number
+  ): void {
+    const exists = this.rejectedUnnegotiatedRecapAttempts.some(
+      (r) => r.epoch === epoch && r.playbackId === playbackId && r.generation === generation
+    );
+    if (exists) return;
+    this.rejectedUnnegotiatedRecapAttempts.push({ epoch, playbackId, generation });
+    if (this.rejectedUnnegotiatedRecapAttempts.length > MAX_PLAYBACK_MESSAGE_IDS) {
+      this.rejectedUnnegotiatedRecapAttempts =
+        this.rejectedUnnegotiatedRecapAttempts.slice(-MAX_PLAYBACK_MESSAGE_IDS);
+    }
+  }
+
+  private isRejectedUnnegotiatedRecapCaption(msg: CaptionUpdateMessage): boolean {
+    if (msg.speaker !== 'assistant' || this.rejectedUnnegotiatedRecapAttempts.length === 0) {
+      return false;
+    }
+    if (msg.playback_id === undefined && msg.generation === undefined) {
+      return false;
+    }
+    return this.rejectedUnnegotiatedRecapAttempts.some((r) => {
+      if (r.epoch !== msg.epoch) return false;
+      if (msg.playback_id !== undefined && msg.generation !== undefined) {
+        return r.playbackId === msg.playback_id && r.generation === msg.generation;
+      }
+      if (msg.playback_id !== undefined) {
+        return r.playbackId === msg.playback_id;
+      }
+      return r.generation === msg.generation;
+    });
+  }
+
   private handleCaptionUpdate(msg: CaptionUpdateMessage): void {
+    if (this.isRejectedUnnegotiatedRecapCaption(msg)) {
+      return;
+    }
     if (msg.recap_id !== undefined || msg.recap_status !== undefined) {
       this.handleRecapCaptionUpdate(msg);
       return;
