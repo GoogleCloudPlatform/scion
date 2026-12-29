@@ -659,3 +659,132 @@ func TestTranscriptVerification_ApostropheHomographPlaybackControls(t *testing.T
 		})
 	}
 }
+
+// TestTranscriptVerification_NumericSignPlaybackControls exercises offline
+// synthetic playback through both Session.DeliverDelayedReply and manual
+// Session.HandleCardAction(CardActionSelected) for faithful numeric-sign
+// controls versus dropped/flipped/moved-sign transcripts.
+func TestTranscriptVerification_NumericSignPlaybackControls(t *testing.T) {
+	tests := []struct {
+		name         string
+		summary      string
+		transform    func(spoken string) string
+		wantReleased bool
+	}{
+		{
+			name:    "faithful unicode minus to ASCII minus releases audio",
+			summary: "Latency changed by \u22125% across all services today.",
+			transform: func(s string) string {
+				return strings.ReplaceAll(s, "\u2212", "-")
+			},
+			wantReleased: true,
+		},
+		{
+			name:    "faithful range hyphen to en-dash releases audio",
+			summary: "Expect 5-10 minutes for the staging rollout.",
+			transform: func(s string) string {
+				return strings.Replace(s, "5-10", "5\u201310", 1)
+			},
+			wantReleased: true,
+		},
+		{
+			name:    "faithful hyphenated ID releases audio",
+			summary: "Agent build-team-1 finished the staging check.",
+			transform: func(s string) string {
+				return strings.Replace(s, "build-team-1", "build team 1", 1)
+			},
+			wantReleased: true,
+		},
+		{
+			name:    "dropped minus on percent withholds audio",
+			summary: "Latency changed by -5% across all services today.",
+			transform: func(s string) string {
+				return strings.Replace(s, "-5%", "5%", 1)
+			},
+			wantReleased: false,
+		},
+		{
+			name:    "flipped sign on percent withholds audio",
+			summary: "Latency changed by -5% across all services today.",
+			transform: func(s string) string {
+				return strings.Replace(s, "-5%", "+5%", 1)
+			},
+			wantReleased: false,
+		},
+		{
+			name:    "moved sign across repeated equal values withholds audio",
+			summary: "The two deltas were -5 and 5 across the staging nodes.",
+			transform: func(s string) string {
+				return strings.Replace(s, "-5 and 5", "5 and -5", 1)
+			},
+			wantReleased: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run("reply_summary/"+tc.name, func(t *testing.T) {
+			sess, _ := newTranscriptSession(t, tc.transform)
+			err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+				MessageID: "msg_sign", Sender: "build-red", Project: "red", Summary: tc.summary, FrameCount: 4,
+			})
+			if err != nil {
+				t.Fatalf("DeliverDelayedReply: %v", err)
+			}
+			cues, starts, frames, card := verifyOutcome(sess)
+			if card.Summary != tc.summary {
+				t.Errorf("card summary = %q, want byte-identical %q", card.Summary, tc.summary)
+			}
+			if tc.wantReleased {
+				if starts != 1 || frames != 4 || cues != 1 {
+					t.Errorf("faithful playback: starts=%d frames=%d cues=%d, want 1/4/1", starts, frames, cues)
+				}
+				if card.PlaybackState != CardPlaybackPlaying {
+					t.Errorf("card state = %q, want %q", card.PlaybackState, CardPlaybackPlaying)
+				}
+			} else {
+				if starts != 0 || frames != 0 || cues != 1 {
+					t.Errorf("rejected playback: starts=%d frames=%d cues=%d, want 0/0/1", starts, frames, cues)
+				}
+				if card.PlaybackState != CardPlaybackSpeechFailed {
+					t.Errorf("card state = %q, want %q", card.PlaybackState, CardPlaybackSpeechFailed)
+				}
+			}
+		})
+
+		t.Run("reply_card_manual_play/"+tc.name, func(t *testing.T) {
+			sess, _, ep := newTranscriptSessionWithCaps(t, tc.transform, CapabilityDiagnosticsV1)
+			if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+				MessageID: "msg_sign_manual", Sender: "build-red", Project: "red", Summary: tc.summary, FrameCount: 4,
+			}); err != nil {
+				t.Fatalf("DeliverDelayedReply: %v", err)
+			}
+			sess.DrainOutboundOrdered()
+
+			if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+				V: ProtocolVersion, Type: TypeCardAction, Epoch: ep,
+				MessageID: "msg_sign_manual", Action: CardActionSelected,
+			}); err != nil {
+				t.Fatalf("HandleCardAction: %v", err)
+			}
+			cues, starts, frames, card := verifyOutcome(sess)
+			if cues != 0 {
+				t.Errorf("manual Play emitted %d cues, want 0", cues)
+			}
+			if tc.wantReleased {
+				if starts != 1 || frames != 4 {
+					t.Errorf("manual Play faithful: starts=%d frames=%d, want 1/4", starts, frames)
+				}
+				if card.PlaybackState != CardPlaybackPlaying {
+					t.Errorf("manual Play card state = %q, want %q", card.PlaybackState, CardPlaybackPlaying)
+				}
+			} else {
+				if starts != 0 || frames != 0 {
+					t.Errorf("manual Play rejected: starts=%d frames=%d, want 0/0", starts, frames)
+				}
+				if card.PlaybackState != CardPlaybackSpeechFailed || card.SpeechFailedReason != "transcript_mismatch" {
+					t.Errorf("manual Play card = (%q, %q), want (%q, %q)", card.PlaybackState, card.SpeechFailedReason, CardPlaybackSpeechFailed, "transcript_mismatch")
+				}
+			}
+		})
+	}
+}

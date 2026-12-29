@@ -66,7 +66,7 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 		return VerifyMismatch
 	}
 	exactWant, exactGot := exactTokens(approved), exactTokens(transcript)
-	if !numbersEqual(want, got) || !slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) || !slices.Equal(polarityOf(want), polarityOf(got)) {
+	if !numbersEqual(want, got) || !slices.Equal(numericSignsOf(approved), numericSignsOf(transcript)) || !slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) || !slices.Equal(polarityOf(want), polarityOf(got)) {
 		return VerifyMismatch
 	}
 	endsDiffer := got[0] != want[0] || got[len(got)-1] != want[len(want)-1]
@@ -155,32 +155,43 @@ var apostropheHomographWords = map[string]bool{
 }
 
 func rawTokensOf(s string) []string {
-	raw, _ := rawTokensWithHomographKeys(s)
+	raw, _, _ := rawTokensWithKeys(s)
 	return raw
 }
 
-func rawTokensWithHomographKeys(s string) ([]string, []string) {
+func rawTokensWithKeys(s string) ([]string, []string, []string) {
 	var raw []string
-	var keys []string
+	var homographKeys []string
+	var signKeys []string
 	var cur []rune
 	var curApos []rune
+	curStart := -1
+	rs := []rune(s)
 	flush := func() {
 		if len(cur) > 0 {
 			tok := string(cur)
 			raw = append(raw, tok)
 			if apostropheHomographWords[tok] {
-				keys = append(keys, string(curApos))
+				homographKeys = append(homographKeys, string(curApos))
 			} else {
-				keys = append(keys, "")
+				homographKeys = append(homographKeys, "")
+			}
+			if isNumberToken(tok) && curStart >= 0 {
+				signKeys = append(signKeys, unarySignBefore(rs, curStart))
+			} else {
+				signKeys = append(signKeys, "")
 			}
 			cur = cur[:0]
 			curApos = curApos[:0]
+			curStart = -1
 		}
 	}
-	rs := []rune(s)
 	for i, r := range rs {
 		switch {
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			if len(cur) == 0 {
+				curStart = i
+			}
 			cur = append(cur, r)
 			curApos = append(curApos, r)
 		case (r == '\'' || r == '’') && i > 0 && i+1 < len(rs) &&
@@ -202,7 +213,62 @@ func rawTokensWithHomographKeys(s string) ([]string, []string) {
 		}
 	}
 	flush()
-	return raw, keys
+	return raw, homographKeys, signKeys
+}
+
+func isSignPrefixCurrency(r rune) bool {
+	switch r {
+	case '$', '€', '£', '¥':
+		return true
+	}
+	return false
+}
+
+// unarySignBefore inspects raw runes immediately preceding a numeric token at
+// rs[start] and returns its canonical unary sign ("-", "+", or ""). Unicode
+// minus (U+2212) is normalized to "-". Infix signs preceded by a letter or
+// digit (ranges like 5-10, ISO dates like 2026-12-29, hyphenated IDs like
+// build-team-1/pr-1234/owner/repo-2, and UTC/GMT offsets guarded by
+// signedZoneAt) return "".
+func unarySignBefore(rs []rune, start int) string {
+	k := start - 1
+	if k >= 0 && rs[k] == '.' {
+		k--
+	}
+	if k >= 0 && isSignPrefixCurrency(rs[k]) {
+		k--
+	}
+	if k < 0 {
+		return ""
+	}
+	var sign string
+	switch rs[k] {
+	case '-', '\u2212':
+		sign = "-"
+	case '+':
+		sign = "+"
+	default:
+		return ""
+	}
+	if k > 0 && (unicode.IsLetter(rs[k-1]) || unicode.IsDigit(rs[k-1])) {
+		return ""
+	}
+	return sign
+}
+
+// numericSignsOf returns the canonical unary sign ("", "-", or "+") for each
+// numeric occurrence in s, aligned 1:1 with numbersOf(tokenize(s)).
+func numericSignsOf(s string) []string {
+	raw, _, rawSignKeys := rawTokensWithKeys(strings.ToLower(stripPrivate(s)))
+	folded := foldNumbers(raw)
+	foldedSigns := foldTokenKeys(raw, rawSignKeys)
+	var signs []string
+	for i, tok := range folded {
+		if isNumberToken(tok) {
+			signs = append(signs, foldedSigns[i])
+		}
+	}
+	return signs
 }
 
 // foldNumbers turns runs of number words into digit tokens: tens followed by
@@ -848,7 +914,7 @@ func ownerRepoTokenKeys(s string) ([]string, []ownerRepoSpan) {
 // homographTokenKeys extracts per-token pre-apostrophe-strip homograph keys
 // aligned 1:1 with tokenize(s).
 func homographTokenKeys(s string) []string {
-	raw, rawKeys := rawTokensWithHomographKeys(strings.ToLower(stripPrivate(s)))
+	raw, rawKeys, _ := rawTokensWithKeys(strings.ToLower(stripPrivate(s)))
 	return foldTokenKeys(raw, rawKeys)
 }
 
