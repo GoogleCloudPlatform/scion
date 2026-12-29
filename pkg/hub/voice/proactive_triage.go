@@ -114,6 +114,17 @@ func (t *HubProactiveTriager) checkAccess(ctx context.Context, snap AuthSnapshot
 // the linked source message/report via #12544's Deps.ReadRecall path.
 // Zero sends, zero approvals.
 func (t *HubProactiveTriager) CheckAndReadUpdate(ctx context.Context, ref voiceproto.ProactiveUpdateRef) (voiceproto.ProactiveSourceDetail, error) {
+	return t.checkAndReadUpdate(ctx, ref, true)
+}
+
+// CheckUpdateSummary re-verifies live source visibility, expiry, and
+// sensitivity for summary-only callers (such as digest highlight acceptance)
+// without fetching quoted detail via Deps.ReadRecall.
+func (t *HubProactiveTriager) CheckUpdateSummary(ctx context.Context, ref voiceproto.ProactiveUpdateRef) (voiceproto.ProactiveSourceDetail, error) {
+	return t.checkAndReadUpdate(ctx, ref, false)
+}
+
+func (t *HubProactiveTriager) checkAndReadUpdate(ctx context.Context, ref voiceproto.ProactiveUpdateRef, includeRecall bool) (voiceproto.ProactiveSourceDetail, error) {
 	if t == nil || t.store == nil || strings.TrimSpace(ref.UpdateID) == "" {
 		return voiceproto.ProactiveSourceDetail{Allowed: false}, nil
 	}
@@ -139,16 +150,20 @@ func (t *HubProactiveTriager) CheckAndReadUpdate(ctx context.Context, ref voicep
 		project = row.ProjectSlug
 	}
 
+	sensitive := ref.Sensitive || acc.Sensitive
 	detail := voiceproto.ProactiveSourceDetail{
 		Allowed:         true,
 		Sender:          sender,
 		Project:         project,
 		Category:        row.Category,
 		DecisionPending: row.Category == store.VoiceProactiveCategoryDecision && acc.DecisionStatus == "pending",
-		Sensitive:       acc.Sensitive,
-		Summary:         row.Summary,
+		Sensitive:       sensitive,
 	}
-	if acc.Sensitive {
+	if sensitive {
+		return detail, nil
+	}
+	detail.Summary = row.Summary
+	if !includeRecall {
 		return detail, nil
 	}
 
@@ -222,15 +237,16 @@ func (t *HubProactiveTriager) ReadExactSource(ctx context.Context, ref voiceprot
 		project = row.ProjectSlug
 	}
 
+	sensitive := ref.Sensitive || acc.Sensitive
 	detail := voiceproto.ProactiveSourceDetail{
 		Allowed:         true,
 		Sender:          sender,
 		Project:         project,
 		Category:        row.Category,
 		DecisionPending: row.Category == store.VoiceProactiveCategoryDecision && acc.DecisionStatus == "pending",
-		Sensitive:       acc.Sensitive,
+		Sensitive:       sensitive,
 	}
-	if acc.Sensitive || !acc.FullBodyAuthorized {
+	if sensitive || !acc.FullBodyAuthorized {
 		return detail, nil
 	}
 	if body := strings.TrimSpace(acc.SourceMessageBody); body != "" {

@@ -1250,3 +1250,121 @@ func TestProactiveManualPlay_DirectPlayPendingManual_EnforcesBindingAndEvaluatin
 	require.Equal(t, string(ProactiveSpeechOutcomeSkippedBusy), schedWakes[0].Reason)
 	wakeMu.Unlock()
 }
+
+func TestProactiveManualPlay_WithReplyRenderer_FullBodyUnauthorizedAndSensitive(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("full_body_unauthorized_with_renderer_speaks_preview_zero_model_calls", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		sr := newScriptedReplyRendererHTTP(t, "gemini", proactiveSafeSummary)
+		h.sched.replyRenderer = sr.renderer
+		h.sched.replyRendererEnabled = func() bool { return true }
+
+		u := seedUpdateWithStatus(t, h, store.VoiceProactiveStatusCardOnly, proactiveShortPreview, h.clock())
+		h.mu.Lock()
+		h.accessResult = SourceAccessResult{
+			Allowed:            true,
+			SenderAgentSlug:    "scout",
+			ProjectSlug:        "atlas",
+			Sensitive:          false,
+			FullBodyAuthorized: false,
+			SourceMessageBody:  proactiveLongFullBody,
+		}
+		h.mu.Unlock()
+
+		deps := newManualPlayTestDeps(h.ps, h.ownerID)
+		httpHandler := NewProactiveHTTPHandler(deps)
+		postPlayAction(t, httpHandler, u.ID, u.Revision, bindingForHarness(h))
+		wakes := deps.drainWakes()
+
+		require.True(t, dispatchProactiveWake(ctx, h.sched, wakes[0]))
+		require.Equal(t, int64(0), sr.hits.Load(), "FullBodyAuthorized=false must make 0 renderer calls on manual Play")
+
+		_, prompts, tools := h.mock.snapshot()
+		require.Len(t, prompts, 1)
+		require.Equal(t, "Quick heads-up from scout. "+proactiveShortPreview, prompts[0])
+		require.NotContains(t, prompts[0], "staging metrics", "manual Play must disclose zero full body when FullBodyAuthorized=false")
+		require.Equal(t, []int{0}, tools)
+	})
+
+	t.Run("sensitive_with_renderer_speaks_generic_notice_and_scrubs_history", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		sr := newScriptedReplyRendererHTTP(t, "gemini", proactiveSafeSummary)
+		h.sched.replyRenderer = sr.renderer
+		h.sched.replyRendererEnabled = func() bool { return true }
+
+		const secretSummary = "CANARY_MANUAL_PLAY_SENSITIVE_SUMMARY"
+		u := seedUpdateWithStatus(t, h, store.VoiceProactiveStatusCardOnly, secretSummary, h.clock())
+		h.mu.Lock()
+		h.accessResult = SourceAccessResult{
+			Allowed:            true,
+			SenderAgentSlug:    "scout",
+			ProjectSlug:        "atlas",
+			Sensitive:          true,
+			FullBodyAuthorized: true,
+			SourceMessageBody:  proactiveLongFullBody,
+		}
+		h.mu.Unlock()
+
+		deps := newManualPlayTestDeps(h.ps, h.ownerID)
+		httpHandler := NewProactiveHTTPHandler(deps)
+		postPlayAction(t, httpHandler, u.ID, u.Revision, bindingForHarness(h))
+		wakes := deps.drainWakes()
+
+		require.True(t, dispatchProactiveWake(ctx, h.sched, wakes[0]))
+		require.Equal(t, int64(0), sr.hits.Load(), "Sensitive=true must make 0 renderer calls on manual Play")
+
+		_, prompts, tools := h.mock.snapshot()
+		require.Len(t, prompts, 1)
+		require.Equal(t, "Quick heads-up from scout. There is a new update to review.", prompts[0])
+		require.NotContains(t, prompts[0], secretSummary)
+		require.NotContains(t, prompts[0], "staging metrics")
+		require.Equal(t, []int{0}, tools)
+
+		au, ok := h.rec.Session.ActiveUpdateRef()
+		require.True(t, ok)
+		require.True(t, au.Sensitive)
+		require.Empty(t, au.Summary, "RecordSpokenProactiveUpdate must not retain sensitive summary in session history")
+	})
+
+	t.Run("preview_path_mid_flight_sensitive_flip_aborts_claim", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		sr := newScriptedReplyRendererHTTP(t, "gemini", proactiveSafeSummary)
+		h.sched.replyRenderer = sr.renderer
+		h.sched.replyRendererEnabled = func() bool { return true }
+
+		u := seedUpdateWithStatus(t, h, store.VoiceProactiveStatusCardOnly, proactiveShortPreview, h.clock())
+		h.mu.Lock()
+		h.accessResult = SourceAccessResult{
+			Allowed:            true,
+			SenderAgentSlug:    "scout",
+			ProjectSlug:        "atlas",
+			Sensitive:          false,
+			FullBodyAuthorized: false,
+			SourceMessageBody:  proactiveLongFullBody,
+		}
+		h.onVerifyAccess = func(callNum int, _ *store.VoiceProactiveUpdate) {
+			if callNum == 1 {
+				// Flip Sensitive=true before claim recheck on preview-path manual Play.
+				h.mu.Lock()
+				h.accessResult.Sensitive = true
+				h.mu.Unlock()
+			}
+		}
+		h.mu.Unlock()
+
+		deps := newManualPlayTestDeps(h.ps, h.ownerID)
+		httpHandler := NewProactiveHTTPHandler(deps)
+		postPlayAction(t, httpHandler, u.ID, u.Revision, bindingForHarness(h))
+		wakes := deps.drainWakes()
+
+		require.False(t, dispatchProactiveWake(ctx, h.sched, wakes[0]), "mid-flight Sensitive flip on preview-path manual Play must abort")
+		require.Equal(t, int64(0), sr.hits.Load())
+		for _, it := range h.rec.Session.DrainOutboundOrdered() {
+			_, isStart := it.Message.(voiceproto.PlaybackStartMessage)
+			require.False(t, isStart, "no playback.start may be emitted after mid-flight Sensitive flip")
+		}
+		_, hasActive := h.rec.Session.ActiveUpdateRef()
+		require.False(t, hasActive)
+	})
+}

@@ -514,14 +514,9 @@ func (h *ProactiveHTTPHandler) HandleListUpdates(w http.ResponseWriter, r *http.
 		if err != nil || !access.Allowed {
 			continue
 		}
-		if access.SenderAgentSlug != "" {
-			row.SenderAgentSlug = access.SenderAgentSlug
-		}
-		if access.ProjectSlug != "" {
-			row.ProjectSlug = access.ProjectSlug
-		}
+		viewRow := redactProactiveUpdateForHTTP(row, access)
 		views = append(views, proactiveUpdateView{
-			VoiceProactiveUpdate: row,
+			VoiceProactiveUpdate: viewRow,
 			DecisionStatus:       access.DecisionStatus,
 		})
 		if isUnreadProactiveBadgeRow(row, now) {
@@ -818,7 +813,27 @@ func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http
 	}
 
 	writeJSONOK(w, postUpdateActionResponse{
-		Update:              updated,
+		Update:              redactProactiveUpdateForHTTP(updated, access),
 		PreferencesRevision: prefsRev,
 	})
+}
+
+// redactProactiveUpdateForHTTP returns a shallow copy of row with live slug
+// overrides applied and Summary scrubbed to "" when access.Sensitive is true,
+// preserving the wire shape and leaving stored rows untouched.
+func redactProactiveUpdateForHTTP(row *store.VoiceProactiveUpdate, access SourceAccessResult) *store.VoiceProactiveUpdate {
+	if row == nil {
+		return nil
+	}
+	cp := *row
+	if access.SenderAgentSlug != "" {
+		cp.SenderAgentSlug = access.SenderAgentSlug
+	}
+	if access.ProjectSlug != "" {
+		cp.ProjectSlug = access.ProjectSlug
+	}
+	if access.Sensitive {
+		cp.Summary = ""
+	}
+	return &cp
 }

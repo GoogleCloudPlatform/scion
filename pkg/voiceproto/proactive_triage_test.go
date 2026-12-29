@@ -784,3 +784,160 @@ func TestProactiveTriage_PrunesPresentedUpdatesOnDismissAndTTLExpiry(t *testing.
 		t.Fatalf("captions = %q, want attributed QA detail after old update TTL expiry", caps)
 	}
 }
+
+func TestRecordSpokenProactiveUpdate_SensitiveScrubsSummary(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(testTriageDirectory())
+	sess, _ := newProactiveTriageTestSession(t, sim, disp)
+
+	const secretSummary = "SENSITIVE_SPOKEN_HISTORY_SECRET"
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID:      "upd-sensitive-spoken",
+		Revision:      1,
+		SenderAgentID: "agent-build",
+		Sender:        "Build",
+		Project:       "Atlas",
+		Category:      "blocker",
+		Summary:       secretSummary,
+		Sensitive:     true,
+	})
+	au, ok := sess.ActiveUpdateRef()
+	if !ok {
+		t.Fatal("expected activeUpdateRef after RecordSpokenProactiveUpdate")
+	}
+	if !au.Sensitive {
+		t.Fatal("expected activeUpdateRef.Sensitive == true")
+	}
+	if au.Summary != "" {
+		t.Fatalf("activeUpdateRef.Summary = %q, want empty when Sensitive=true", au.Summary)
+	}
+
+	sess.PresentProactiveUpdate(ProactiveUpdateRef{
+		UpdateID:      "upd-sensitive-presented",
+		Revision:      1,
+		SenderAgentID: "agent-qa",
+		Sender:        "QA",
+		Project:       "Atlas",
+		Category:      "blocker",
+		Summary:       secretSummary,
+		Sensitive:     true,
+	})
+	au2, ok := sess.ActiveUpdateRef()
+	if !ok {
+		t.Fatal("expected activeUpdateRef after PresentProactiveUpdate")
+	}
+	if !au2.Sensitive || au2.Summary != "" {
+		t.Fatalf("PresentProactiveUpdate activeUpdateRef = %+v, want Sensitive=true and empty Summary", au2)
+	}
+
+	// Non-sensitive update preserves Summary as before.
+	const normalSummary = "Normal non-sensitive summary."
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID:      "upd-normal",
+		Revision:      1,
+		SenderAgentID: "agent-build",
+		Sender:        "Build",
+		Project:       "Atlas",
+		Category:      "completion",
+		Summary:       normalSummary,
+		Sensitive:     false,
+	})
+	au3, ok := sess.ActiveUpdateRef()
+	if !ok || au3.Sensitive || au3.Summary != normalSummary {
+		t.Fatalf("non-sensitive activeUpdateRef = %+v, want Sensitive=false and Summary=%q", au3, normalSummary)
+	}
+}
+
+type summaryOnlyTestTriager struct {
+	stubProactiveTriager
+	summaryCalls int
+	summaryFn    func(ref ProactiveUpdateRef) ProactiveSourceDetail
+}
+
+func (s *summaryOnlyTestTriager) CheckUpdateSummary(_ context.Context, ref ProactiveUpdateRef) (ProactiveSourceDetail, error) {
+	s.summaryCalls++
+	if s.summaryFn != nil {
+		return s.summaryFn(ref), nil
+	}
+	return s.detail, nil
+}
+
+func TestProactiveDigest_AcceptSensitiveDriftAndSummaryOnlyTriager(t *testing.T) {
+	const cachedCanary = "CANARY_CACHED_DIGEST_SUMMARY"
+	const liveCanary = "CANARY_LIVE_DIGEST_SUMMARY"
+
+	for _, tc := range []struct {
+		name          string
+		itemSensitive bool
+		liveSensitive bool
+	}{
+		{name: "item_false_live_true", itemSensitive: false, liveSensitive: true},
+		{name: "item_true_live_false", itemSensitive: true, liveSensitive: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sim := NewSimProvider()
+			disp := NewSimDispatcher(testTriageDirectory())
+			sess := NewSession(sim, disp, SessionConfig{
+				SessionID: "sess-digest-sens-" + tc.name,
+				UserID:    "user-1",
+				Directory: testTriageDirectory(),
+			})
+			sess.SetExtSubprotocol(true)
+			sess.SetProactiveAllowed(true)
+
+			triager := &summaryOnlyTestTriager{
+				summaryFn: func(ref ProactiveUpdateRef) ProactiveSourceDetail {
+					return ProactiveSourceDetail{
+						Allowed:   true,
+						Sender:    ref.Sender,
+						Project:   ref.Project,
+						Category:  ref.Category,
+						Sensitive: tc.liveSensitive,
+						Summary:   liveCanary,
+					}
+				},
+			}
+			sess.SetProactiveTriager(triager)
+			_, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+				V:            ProtocolVersion,
+				Type:         TypeSessionHello,
+				ClientKind:   ClientKindWeb,
+				Capabilities: []string{CapabilityProactive},
+				Audio:        DefaultAudioFormat(),
+			})
+			if err != nil {
+				t.Fatalf("HandleHello: %v", err)
+			}
+			_, _ = sess.DrainOutbound()
+
+			sess.RecordActiveDigestOffer(ProactiveDigestOfferRef{
+				DigestID: "dig-1",
+				Items: []ProactiveUpdateRef{{
+					UpdateID:  "upd-sens-1",
+					Revision:  1,
+					Sender:    "Build",
+					Project:   "Atlas",
+					Category:  "blocker",
+					Summary:   cachedCanary,
+					Sensitive: tc.itemSensitive,
+				}},
+			})
+
+			msgs := runTranscriptTurn(t, sess, "utt-yes", "yes")
+			if triager.summaryCalls != 1 {
+				t.Fatalf("CheckUpdateSummary calls = %d, want 1", triager.summaryCalls)
+			}
+			if triager.readCalls != 0 {
+				t.Fatalf("CheckAndReadUpdate calls = %d, want 0 when ProactiveSummaryTriager is implemented", triager.readCalls)
+			}
+			caps := strings.Join(extractCaptions(msgs), " ")
+			if strings.Contains(caps, cachedCanary) || strings.Contains(caps, liveCanary) {
+				t.Fatalf("digest highlight caption leaked sensitive summary: %q", caps)
+			}
+			au, ok := sess.ActiveUpdateRef()
+			if !ok || !au.Sensitive || au.Summary != "" {
+				t.Fatalf("activeUpdateRef = %+v (ok=%v), want Sensitive=true and empty Summary", au, ok)
+			}
+		})
+	}
+}

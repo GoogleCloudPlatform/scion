@@ -128,6 +128,11 @@ func (s *Session) RecordActiveDigestOffer(ref ProactiveDigestOfferRef) {
 	}
 	itemsCopy := make([]ProactiveUpdateRef, len(ref.Items))
 	copy(itemsCopy, ref.Items)
+	for i := range itemsCopy {
+		if itemsCopy[i].Sensitive {
+			itemsCopy[i].Summary = ""
+		}
+	}
 	ref.Items = itemsCopy
 	s.activeDigestOffer = &ref
 }
@@ -246,12 +251,22 @@ func (s *Session) UpdateActiveUpdateRevision(updateID string, revision int64) {
 	}
 }
 
+// ProactiveSummaryTriager is an optional extension of ProactiveTriager for
+// summary-only callers (such as digest highlight acceptance) that re-verify
+// live access and sensitivity without fetching quoted detail via ReadRecall.
+type ProactiveSummaryTriager interface {
+	CheckUpdateSummary(ctx context.Context, ref ProactiveUpdateRef) (ProactiveSourceDetail, error)
+}
+
 func (s *Session) recordPresentedUpdateLocked(ref ProactiveUpdateRef) {
 	if strings.TrimSpace(ref.UpdateID) == "" {
 		return
 	}
 	if ref.PresentedAt.IsZero() {
 		ref.PresentedAt = s.clock().UTC()
+	}
+	if ref.Sensitive {
+		ref.Summary = ""
 	}
 	cp := ref
 	s.activeUpdateRef = &cp
@@ -662,8 +677,17 @@ func (s *Session) tryHandleProactiveDigestLocked(
 
 		var verifiedItems []ProactiveUpdateRef
 		var highlightItems []speech.DigestHighlightItem
+		summaryTriager, hasSummaryOnly := triager.(ProactiveSummaryTriager)
 		for _, item := range offer.Items {
-			detail, err := triager.CheckAndReadUpdate(turnCtx, item)
+			var (
+				detail ProactiveSourceDetail
+				err    error
+			)
+			if hasSummaryOnly {
+				detail, err = summaryTriager.CheckUpdateSummary(turnCtx, item)
+			} else {
+				detail, err = triager.CheckAndReadUpdate(turnCtx, item)
+			}
 			if err != nil || !detail.Allowed {
 				continue
 			}
@@ -674,7 +698,10 @@ func (s *Session) tryHandleProactiveDigestLocked(
 			sender := firstNonEmpty(detail.Sender, item.Sender)
 			project := firstNonEmpty(detail.Project, item.Project)
 			sensitive := detail.Sensitive || item.Sensitive
-			summary := firstNonEmpty(detail.Summary, item.Summary)
+			summary := ""
+			if !sensitive {
+				summary = firstNonEmpty(detail.Summary, item.Summary)
+			}
 
 			cp := item
 			cp.Sender = sender
