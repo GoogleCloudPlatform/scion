@@ -206,7 +206,7 @@ func authEquivBindProjectRole(t *testing.T, s store.Store, userID, projectID, ro
 
 func authEquivMintWebJWT(t *testing.T, srv *Server, u *store.User, viewAsMember bool) string {
 	t.Helper()
-	tok, _, err := srv.userTokenService.MintAccessToken(UserTokenSubject{
+	tok, _, err := srv.GetUserTokenService().MintAccessToken(UserTokenSubject{
 		UserID:            u.ID,
 		Email:             u.Email,
 		DisplayName:       u.DisplayName,
@@ -743,7 +743,7 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_SendAndTargetAccess(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			srv, s := testServer(t)
 			spy := &authEquivSpyDispatcher{}
-			srv.dispatcher = spy
+			srv.SetDispatcher(spy)
 
 			bearer, voiceCtx, snap, proj, target := tc.setup(t, srv, s)
 			vDeps := voiceDeps{s: srv}
@@ -836,7 +836,7 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_ReplyRecallAndCrossUserIsolati
 		t.Helper()
 		ctx := context.Background()
 		srv, s := testServer(t)
-		srv.dispatcher = &authEquivSpyDispatcher{}
+		srv.SetDispatcher(&authEquivSpyDispatcher{})
 		setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
 
 		role := store.UserRoleMember
@@ -1186,7 +1186,7 @@ func TestAuthEquivalence_HTTPDelegateAndVoiceMode_CredentialsAndProactiveSource(
 		ctx := context.Background()
 		srv, s := testServer(t)
 		spy := &authEquivSpyDispatcher{}
-		srv.dispatcher = spy
+		srv.SetDispatcher(spy)
 		setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
 
 		alice := &store.User{
