@@ -429,6 +429,84 @@ func TestRehearsal12607_DeliverInitialBacklog_FlushesCardsBeforeSynth(t *testing
 	}
 }
 
+func TestRehearsal12607_DeliverInitialBacklog_AbortsSinglePlayOnEpochChangeDuringAccessCheck(t *testing.T) {
+	ctx := context.Background()
+	prov := newRehearsalGatedProvider("msg-bl-epoch", true)
+	close(prov.release)
+
+	sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_backlog_epoch"})
+	ready1, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio:        DefaultAudioFormat(),
+		Capabilities: []string{CapabilityCatchupRecapV1},
+	})
+	if err != nil {
+		t.Fatalf("HandleHello 1: %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	checkEntered := make(chan struct{})
+	checkRelease := make(chan struct{})
+	sess.SetAccessChecker(func(_ context.Context, _ string) bool {
+		close(checkEntered)
+		<-checkRelease
+		return true
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- sess.DeliverInitialBacklog(ctx, []IncomingReply{
+			{
+				MessageID: "msg-bl-epoch", Sender: "build-alpha", SenderAgentID: "agent-alpha",
+				Project: "alpha", Summary: "Single backlog.", FrameCount: 2, ParentVerified: true,
+			},
+		})
+	}()
+
+	select {
+	case <-checkEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("access checker never entered")
+	}
+
+	// Reconnect on the same session ID, advancing the epoch while access check is unlocked.
+	ready2, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, SessionID: ready1.SessionID,
+		ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		Capabilities: []string{CapabilityCatchupRecapV1},
+	})
+	if err != nil {
+		t.Fatalf("HandleHello 2: %v", err)
+	}
+	if ready2.Epoch <= ready1.Epoch {
+		t.Fatalf("epoch did not advance: %d <= %d", ready2.Epoch, ready1.Epoch)
+	}
+	_, _ = sess.DrainOutbound()
+
+	close(checkRelease)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("DeliverInitialBacklog: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("DeliverInitialBacklog did not return after release")
+	}
+
+	msgs, frames := sess.DrainOutbound()
+	if len(frames) != 0 {
+		t.Fatalf("stale-epoch DeliverInitialBacklog emitted %d frames, want 0", len(frames))
+	}
+	for _, m := range msgs {
+		if m.MessageType() == TypePlaybackStart {
+			t.Fatalf("stale-epoch DeliverInitialBacklog emitted unexpected playback.start: %#v", m)
+		}
+	}
+	if got := prov.synthCalls.Load(); got != 0 {
+		t.Fatalf("synthCalls = %d, want 0", got)
+	}
+}
+
 func TestRehearsal12607_DeliverInitialBacklog_FlushesCardsBeforeStalledLinkedRecap(t *testing.T) {
 	ctx := context.Background()
 	prov := newRehearsalGatedProvider("unused", true)

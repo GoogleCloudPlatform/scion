@@ -220,9 +220,15 @@ func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingR
 		if singleEligible.Completed || singleEligible.Dismissed {
 			return nil
 		}
+		startEpoch := s.epoch
 		singleEligible.AwaitExplicitSelection = false
-		if s.accessAllowedWithUnlockLocked(ctx, singleEligible.SenderAgentID) {
-			if !singleEligible.Completed && !singleEligible.Dismissed && s.canEmitAudioLocked() &&
+		allowed := s.accessAllowedWithUnlockLocked(ctx, singleEligible.SenderAgentID)
+		if s.epoch != startEpoch {
+			return nil
+		}
+		if allowed {
+			if !singleEligible.Completed && !singleEligible.Dismissed && !singleEligible.AwaitExplicitSelection &&
+				s.canEmitAudioLocked() &&
 				s.activePlayback == nil && s.activeSynthID == 0 &&
 				s.pendingCardPlay == nil && s.activeCardPlay == nil &&
 				s.pendingReplyPlay == nil && s.activeReplyPlay == nil {
