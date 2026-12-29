@@ -3544,6 +3544,10 @@ func (r *ReadOnlyStore) ListActiveAgentHoldsByProject(p0 context.Context, p1 str
 	return r.inner.ListActiveAgentHoldsByProject(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) ListActiveExhaustedBudgetStates(_ context.Context, _ time.Time, _ int) ([]*store.UsageBudgetState, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ListActiveMCPAuthAttempts(_ context.Context, _ string, _ string) ([]*store.MCPAuthAttempt, error) {
 	return nil, ErrReadOnly
 }

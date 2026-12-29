@@ -1900,3 +1900,146 @@ func (d *budgetInterventionDeps) EvaluateStrongestAction(
 	}
 	return strongest, refs, nil
 }
+
+// ResolveExhaustedScopeCrossing resolves the current effective cap, action,
+// and authoritative consumption for an active exhausted usage_budget_state row.
+func (d *budgetInterventionDeps) ResolveExhaustedScopeCrossing(
+	ctx context.Context,
+	row *store.UsageBudgetState,
+	now time.Time,
+) (*usagequota.InterventionCrossing, error) {
+	if d.h == nil || d.h.store == nil || d.h.quota == nil || row == nil {
+		return nil, nil
+	}
+	if !row.WindowEndUTC.After(now) {
+		return nil, nil
+	}
+	if row.OverrideUntil != nil && row.OverrideUntil.After(now) {
+		return nil, nil
+	}
+
+	def, err := d.h.store.GetLimitDefinition(ctx, row.LimitDefinitionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	spec, ok := store.UsageBudgetLimitSpecByName(def.Name)
+	if !ok {
+		return nil, nil
+	}
+	if spec.Unit == store.LimitUnitUSDMicros && (d.h.server == nil || !d.h.server.experimentEnabled(experiments.TokenomicsPricing)) {
+		return nil, nil
+	}
+
+	strictCache := newStrictTokenLimitEvalCache(d.h.quota)
+	var (
+		capVal int64
+		action string
+	)
+	switch row.ScopeKind {
+	case store.UsageScopeKindAgent:
+		capVal, action, err = strictCache.resolveAgentDefaultByID(ctx, def.ID, row.ProjectScopeID)
+	case store.UsageScopeKindProject:
+		capVal, action, err = strictCache.resolveByID(ctx, def.ID, "", store.QuotaScopeProject, row.ScopeID)
+	case store.UsageScopeKindUser:
+		capVal, action, err = strictCache.resolveByID(ctx, def.ID, row.ScopeID, store.QuotaScopeSystem, "")
+	case store.UsageScopeKindUserProject:
+		capVal, action, err = strictCache.resolveByID(ctx, def.ID, row.ScopeID, store.QuotaScopeProject, row.ProjectScopeID)
+	case store.UsageScopeKindGroup:
+		bindingScope := store.QuotaScopeSystem
+		bindingScopeID := ""
+		if row.ProjectScopeID != "" {
+			bindingScope = store.QuotaScopeProject
+			bindingScopeID = row.ProjectScopeID
+		}
+		capVal, action, err = strictCache.resolveGroupByID(ctx, def.ID, row.ScopeID, bindingScope, bindingScopeID)
+	default:
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if capVal <= 0 || !usagequota.IsRunningWorkAction(action) {
+		return nil, nil
+	}
+
+	var consumed int64
+	if spec.CounterColumn == store.UsageBudgetCounterQuotaMillis {
+		projScope := row.ProjectScopeID
+		if row.ScopeKind == store.UsageScopeKindAgent {
+			projScope = ""
+		}
+		qSum, qErr := d.h.store.SumQuotaUsageWindow(
+			ctx, row.ScopeKind, row.ScopeID, projScope, row.WindowStartUTC, row.WindowEndUTC,
+		)
+		if qErr != nil {
+			return nil, qErr
+		}
+		if qSum != nil {
+			consumed = qSum.TotalWeightedMillis
+		}
+	} else if row.ScopeKind == store.UsageScopeKindGroup {
+		sum, sErr := d.h.store.SumUsageGroupRollupWindow(ctx, row.ScopeID, row.ProjectScopeID, row.WindowStartUTC, row.WindowEndUTC)
+		if sErr != nil {
+			return nil, sErr
+		}
+		consumed = budgetConsumedFromSum(spec.CounterColumn, sum)
+	} else {
+		counterScopeID := row.ScopeID
+		if row.ScopeKind == store.UsageScopeKindUserProject {
+			counterScopeID = row.ScopeID + ":" + row.ProjectScopeID
+		}
+		sum, sErr := d.h.store.SumUsageScopeCounterWindow(ctx, row.ScopeKind, counterScopeID, row.WindowStartUTC, row.WindowEndUTC)
+		if sErr != nil {
+			return nil, sErr
+		}
+		consumed = budgetConsumedFromSum(spec.CounterColumn, sum)
+	}
+	if consumed < capVal {
+		return nil, nil
+	}
+
+	return &usagequota.InterventionCrossing{
+		CrossingID:     fmt.Sprintf("reconcile:%s:%d", row.ID, row.StateVersion),
+		LimitDefID:     def.ID,
+		LimitName:      def.Name,
+		Unit:           spec.Unit,
+		ScopeKind:      row.ScopeKind,
+		ScopeID:        row.ScopeID,
+		ProjectScopeID: row.ProjectScopeID,
+		WindowStartUTC: row.WindowStartUTC.UTC(),
+		WindowEndUTC:   row.WindowEndUTC.UTC(),
+		Consumed:       consumed,
+		Cap:            capVal,
+		Action:         action,
+	}, nil
+}
+
+// FindRunningAgentsInScope enumerates running agents currently in scope of an
+// exhausted rule crossing.
+func (d *budgetInterventionDeps) FindRunningAgentsInScope(
+	ctx context.Context,
+	crossing usagequota.InterventionCrossing,
+) ([]usagequota.InterventionCandidate, error) {
+	if d.h == nil {
+		return nil, nil
+	}
+	cands, err := d.h.findRunningAgentsInScope(ctx, BudgetThresholdCrossing{
+		ScopeKind:      crossing.ScopeKind,
+		ScopeID:        crossing.ScopeID,
+		ProjectScopeID: crossing.ProjectScopeID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]usagequota.InterventionCandidate, len(cands))
+	for i := range cands {
+		out[i] = usagequota.InterventionCandidate{
+			Agent:      cands[i].agent,
+			Generation: cands[i].generation,
+		}
+	}
+	return out, nil
+}

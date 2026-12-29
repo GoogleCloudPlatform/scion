@@ -235,6 +235,7 @@ func (s *UsageLedgerStore) UpsertQuotaIntervention(ctx context.Context, req stor
 				SetDueAt(dueAt).
 				SetLeaseOwner("").
 				ClearLeaseUntil().
+				SetAttemptCount(0).
 				SetRuleRefs(merged).
 				SetNoticedAction("").
 				ClearNoticeSentAt().
@@ -273,6 +274,7 @@ func (s *UsageLedgerStore) UpsertQuotaIntervention(ctx context.Context, req stor
 				SetDueAt(dueAt).
 				SetLeaseOwner("").
 				ClearLeaseUntil().
+				SetAttemptCount(0).
 				SetRuleRefs(refs).
 				SetNoticedAction("").
 				ClearNoticeSentAt().
@@ -317,6 +319,7 @@ func (s *UsageLedgerStore) UpsertQuotaIntervention(ctx context.Context, req stor
 				upd = upd.
 					SetAction(req.Action).
 					SetDueAt(nextDue).
+					SetAttemptCount(0).
 					SetNoticedAction("").
 					ClearNoticeSentAt().
 					SetLeaseOwner("").

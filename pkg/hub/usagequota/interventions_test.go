@@ -36,19 +36,21 @@ import (
 )
 
 type fakeInterventionDeps struct {
-	st        store.Store
-	hubID     string
-	enabled   atomic.Bool
-	nowMu     sync.Mutex
-	now       time.Time
-	evalFn    func(ctx context.Context, agent *store.Agent, billingUserID string, now time.Time) (string, []store.QuotaInterventionRuleRef, error)
-	canSuspFn func(ctx context.Context, agent *store.Agent) (bool, string)
-	stopBlkFn func(agent *store.Agent) bool
-	noticeMu  sync.Mutex
-	notices   []string
-	noticeFn  func(ctx context.Context, agent *store.Agent, message string) error
-	suspFn    func(ctx context.Context, agent *store.Agent) (InterventionExecOutcome, string, error)
-	stopFn    func(ctx context.Context, agentID, runID string) (InterventionExecOutcome, string, error)
+	st          store.Store
+	hubID       string
+	enabled     atomic.Bool
+	nowMu       sync.Mutex
+	now         time.Time
+	evalFn      func(ctx context.Context, agent *store.Agent, billingUserID string, now time.Time) (string, []store.QuotaInterventionRuleRef, error)
+	resolveFn   func(ctx context.Context, row *store.UsageBudgetState, now time.Time) (*InterventionCrossing, error)
+	findScopeFn func(ctx context.Context, crossing InterventionCrossing) ([]InterventionCandidate, error)
+	canSuspFn   func(ctx context.Context, agent *store.Agent) (bool, string)
+	stopBlkFn   func(agent *store.Agent) bool
+	noticeMu    sync.Mutex
+	notices     []string
+	noticeFn    func(ctx context.Context, agent *store.Agent, message string) error
+	suspFn      func(ctx context.Context, agent *store.Agent) (InterventionExecOutcome, string, error)
+	stopFn      func(ctx context.Context, agentID, runID string) (InterventionExecOutcome, string, error)
 }
 
 func (f *fakeInterventionDeps) Store() store.Store             { return f.st }
@@ -70,6 +72,18 @@ func (f *fakeInterventionDeps) EvaluateStrongestAction(ctx context.Context, agen
 		return f.evalFn(ctx, agent, billingUserID, now)
 	}
 	return "", nil, nil
+}
+func (f *fakeInterventionDeps) ResolveExhaustedScopeCrossing(ctx context.Context, row *store.UsageBudgetState, now time.Time) (*InterventionCrossing, error) {
+	if f.resolveFn != nil {
+		return f.resolveFn(ctx, row, now)
+	}
+	return nil, nil
+}
+func (f *fakeInterventionDeps) FindRunningAgentsInScope(ctx context.Context, crossing InterventionCrossing) ([]InterventionCandidate, error) {
+	if f.findScopeFn != nil {
+		return f.findScopeFn(ctx, crossing)
+	}
+	return nil, nil
 }
 func (f *fakeInterventionDeps) CanSuspend(ctx context.Context, agent *store.Agent) (bool, string) {
 	if f.canSuspFn != nil {
@@ -622,4 +636,135 @@ func TestInterventionCoordinator_BoundedConcurrencyNoticesDoNotStarveOrCutGrace(
 		assert.False(t, rows[0].DueAt.Before(rows[0].NoticeSentAt.Add(30*time.Second)),
 			"due_at must be at least notice_sent_at + full grace")
 	}
+}
+
+func TestInterventionCoordinator_ReconcileExhaustedScopesRecoversMissedSchedule(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "Reconcile", Slug: "reconcile-iv"}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+	otherProj := &store.Project{ID: uuid.NewString(), Name: "Other", Slug: "other-iv"}
+	require.NoError(t, cs.CreateProject(ctx, otherProj))
+
+	def, err := cs.CreateLimitDefinition(ctx, &store.LimitDefinition{
+		ID:           uuid.NewString(),
+		Name:         store.LimitLLMUnitsPerProjectWeek,
+		ResourceType: "llm_units",
+		Unit:         store.LimitUnitQuotaMillis,
+	})
+	require.NoError(t, err)
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+
+	// Persist an active exhausted usage_budget_state row WITHOUT calling ScheduleFromCrossing
+	// (simulates a Hub crash or transient error right after the budget-state CAS).
+	_, err = cs.CreateUsageBudgetState(ctx, &store.UsageBudgetState{
+		LimitDefinitionID: def.ID,
+		ScopeKind:         store.UsageScopeKindProject,
+		ScopeID:           proj.ID,
+		WindowStartUTC:    t0.Add(-24 * time.Hour),
+		WindowEndUTC:      t0.Add(24 * time.Hour),
+		State:             store.UsageBudgetStateExhausted,
+		ConsumedAtEval:    40_000,
+		CapAtEval:         40_000,
+	})
+	require.NoError(t, err)
+
+	inScopeAg := store.Agent{
+		ID: uuid.NewString(), Slug: "in-scope-1", Name: "in-scope-1",
+		ProjectID: proj.ID, RuntimeBrokerID: "broker-1",
+		Phase: string(state.PhaseRunning), RunID: "run-in-1",
+	}
+	alreadyDoneAg := store.Agent{
+		ID: uuid.NewString(), Slug: "in-scope-done", Name: "in-scope-done",
+		ProjectID: proj.ID, RuntimeBrokerID: "broker-1",
+		Phase: string(state.PhaseRunning), RunID: "run-done-1",
+	}
+	outOfScopeAg := store.Agent{
+		ID: uuid.NewString(), Slug: "out-scope-1", Name: "out-scope-1",
+		ProjectID: otherProj.ID, RuntimeBrokerID: "broker-1",
+		Phase: string(state.PhaseRunning), RunID: "run-out-1",
+	}
+
+	// Pre-seed a terminal succeeded intervention for alreadyDoneAg to verify suppression.
+	seedRes, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: alreadyDoneAg.ID, RunID: alreadyDoneAg.RunID, Generation: 1,
+		Action: store.TokenActionStopAndPause, DueAt: t0.Add(-10 * time.Second), Now: t0.Add(-40 * time.Second),
+	})
+	require.NoError(t, err)
+	claimed, err := cs.ClaimDueQuotaInterventions(ctx, t0.Add(-5*time.Second), "hub-a", 60*time.Second, 10)
+	require.NoError(t, err)
+	require.Len(t, claimed, 1)
+	_, err = cs.FinalizeQuotaIntervention(ctx, seedRes.Intervention.ID, "hub-a", claimed[0].Revision, store.QuotaInterventionStatusSucceeded, "stopped", "", t0.Add(-4*time.Second))
+	require.NoError(t, err)
+
+	deps := &fakeInterventionDeps{
+		st:    cs,
+		hubID: "hub-a",
+		now:   t0,
+		resolveFn: func(_ context.Context, row *store.UsageBudgetState, _ time.Time) (*InterventionCrossing, error) {
+			if row.ScopeID != proj.ID {
+				return nil, nil
+			}
+			return &InterventionCrossing{
+				CrossingID:     "reconcile:" + row.ID,
+				LimitDefID:     row.LimitDefinitionID,
+				LimitName:      store.LimitLLMUnitsPerProjectWeek,
+				Unit:           store.LimitUnitQuotaMillis,
+				ScopeKind:      row.ScopeKind,
+				ScopeID:        row.ScopeID,
+				WindowStartUTC: row.WindowStartUTC,
+				WindowEndUTC:   row.WindowEndUTC,
+				Consumed:       40_000,
+				Cap:            40_000,
+				Action:         store.TokenActionStopAndPause,
+			}, nil
+		},
+		findScopeFn: func(_ context.Context, crossing InterventionCrossing) ([]InterventionCandidate, error) {
+			if crossing.ScopeID != proj.ID {
+				return nil, nil
+			}
+			return []InterventionCandidate{
+				{Agent: inScopeAg, Generation: 1},
+				{Agent: alreadyDoneAg, Generation: 1},
+			}, nil
+		},
+	}
+	deps.enabled.Store(true)
+	coord := NewInterventionCoordinator(deps)
+	coord.SetGracePeriod(30 * time.Second)
+
+	// 1. First reconciler sweep schedules and notices inScopeAg, suppresses alreadyDoneAg, and ignores outOfScopeAg.
+	n, err := coord.ReconcileExhaustedScopes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	inRows, err := cs.ListQuotaInterventionsByAgent(ctx, inScopeAg.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, inRows, 1)
+	assert.Equal(t, store.QuotaInterventionStatusPending, inRows[0].Status)
+	assert.Equal(t, store.TokenActionStopAndPause, inRows[0].NoticedAction)
+	assert.NotNil(t, inRows[0].NoticeSentAt)
+
+	outRows, err := cs.ListQuotaInterventionsByAgent(ctx, outOfScopeAg.ID, 10)
+	require.NoError(t, err)
+	assert.Empty(t, outRows, "out-of-scope agent must receive no intervention")
+
+	doneRows, err := cs.ListQuotaInterventionsByAgent(ctx, alreadyDoneAg.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, doneRows, 1)
+	assert.Equal(t, store.QuotaInterventionStatusSucceeded, doneRows[0].Status, "terminal row must stay suppressed")
+	assert.Len(t, deps.notices, 1)
+
+	// 2. Second reconciler sweep is completely idempotent: no duplicate rows, no duplicate notices.
+	n2, err := coord.ReconcileExhaustedScopes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n2)
+	assert.Len(t, deps.notices, 1)
+	inRows2, err := cs.ListQuotaInterventionsByAgent(ctx, inScopeAg.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, inRows2, 1)
 }

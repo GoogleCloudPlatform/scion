@@ -1094,3 +1094,117 @@ func TestOperationalQuotas_P4_TuesdayOverlapWithStopAndPauseAndLatency(t *testin
 	t.Logf("LATENCY_SQLITE visibility_p95=%s visibility_samples=%v configured_grace=%s dispatch_only=%s total_grace_plus_dispatch=%s",
 		p95Vis, visLatencies, configuredGrace, dispatchDur, gracePlusDispatch)
 }
+
+// TestOperationalQuotas_P4_ReconcilerRecoversMissedSchedule verifies that when
+// an exhausted usage_budget_state is persisted without an in-process
+// threshold-crossing schedule (e.g. Hub crash or transient enumeration error
+// right after state CAS), the periodic reconciler sweep creates and notices
+// interventions for in-scope running agents, leaves non-members untouched, and
+// is idempotent on repeated ticks (including after terminal completion).
+func TestOperationalQuotas_P4_ReconcilerRecoversMissedSchedule(t *testing.T) {
+	srv, st := testServer(t)
+	p4SetExperiments(t, srv, true, true, false, true, true)
+	ctx := context.Background()
+	disp := newP4TestDispatcher()
+	srv.SetDispatcher(disp)
+
+	t0 := time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC)
+	now := t0
+	nowFn := func() time.Time { return now }
+	srv.usageIngestNowFn = nowFn
+	srv.TokenBudgetEvaluator().nowFn = nowFn
+	srv.BudgetBreachHandler().nowFn = nowFn
+	srv.BudgetBreachHandler().Interventions().SetNowFunc(nowFn)
+	srv.BudgetBreachHandler().Interventions().SetGracePeriod(30 * time.Second)
+
+	broker := &store.RuntimeBroker{ID: uuid.NewString(), Name: "b-reconcile", Slug: "b-reconcile", Status: store.BrokerStatusOnline}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "ReconcileProj", Slug: "reconcile-proj"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	samID := tid("p4-rec-sam")
+	alexID := tid("p4-rec-alex")
+	createTestUserWithRole(t, st, samID, "sam-reconcile@test.local", store.UserRoleMember, store.SystemRoleHubMember)
+	createTestUserWithRole(t, st, alexID, "alex-reconcile@test.local", store.UserRoleMember, store.SystemRoleHubMember)
+	p3GrantProjectMember(t, st, samID, proj.ID)
+	p3GrantProjectMember(t, st, alexID, proj.ID)
+
+	team := &store.Group{ID: uuid.NewString(), Name: "OpsTeam", Slug: "ops-team", GroupType: store.GroupTypeExplicit}
+	require.NoError(t, st.CreateGroup(ctx, team))
+	require.NoError(t, st.AddGroupMember(ctx, &store.GroupMember{
+		GroupID: team.ID, MemberType: store.GroupMemberTypeUser, MemberID: samID, Role: store.GroupMemberRoleMember,
+	}))
+
+	grpDef, err := st.GetLimitDefinitionByName(ctx, store.LimitLLMUnitsPerGroupWeek)
+	require.NoError(t, err)
+	stopAct := store.TokenActionStopAndPause
+	_, err = st.CreateEntitlementBinding(ctx, &store.EntitlementBinding{
+		ID: uuid.NewString(), LimitDefinitionID: grpDef.ID,
+		SubjectType: store.EntitlementSubjectGroup, SubjectID: team.ID,
+		ScopeType: store.QuotaScopeSystem, Value: 20_000, TokenAction: &stopAct,
+	})
+	require.NoError(t, err)
+
+	samAg, samTok := p4CreateRunningAgent(t, ctx, srv, st, proj.ID, samID, "sam-worker", "run-sam-rec", broker.ID, "")
+	alexAg, _ := p4CreateRunningAgent(t, ctx, srv, st, proj.ID, alexID, "alex-worker", "run-alex-rec", broker.ID, "")
+
+	// Simulate Hub crash right after usage_budget_state CAS by clearing the
+	// threshold hook before ingesting the exhausting event.
+	srv.TokenBudgetEvaluator().SetThresholdHook(nil)
+	p4IngestWeightedUnits(t, srv, samAg, samTok, "run-sam-rec", "ev-rec-exhaust", 1, t0, 20)
+
+	// Confirm budget state is exhausted in DB, but no intervention or notice was scheduled yet.
+	states, err := st.ListActiveExhaustedBudgetStates(ctx, t0, 50)
+	require.NoError(t, err)
+	require.NotEmpty(t, states, "exhausted budget state must be persisted")
+	samRows, err := st.ListQuotaInterventionsByAgent(ctx, samAg.ID, 10)
+	require.NoError(t, err)
+	assert.Empty(t, samRows)
+	assert.Zero(t, disp.noticeCalls.Load())
+
+	// 1. Run one reconciler sweep -> schedules and notices in-scope member samAg only.
+	scheduled, err := srv.BudgetBreachHandler().Interventions().ReconcileExhaustedScopes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, scheduled)
+
+	samRows, err = st.ListQuotaInterventionsByAgent(ctx, samAg.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, samRows, 1)
+	assert.Equal(t, store.QuotaInterventionStatusPending, samRows[0].Status)
+	assert.Equal(t, store.TokenActionStopAndPause, samRows[0].Action)
+	assert.Equal(t, store.TokenActionStopAndPause, samRows[0].NoticedAction)
+	assert.NotNil(t, samRows[0].NoticeSentAt)
+	require.Len(t, disp.getMessages(samAg.ID), 1)
+	assert.Contains(t, disp.getMessages(samAg.ID)[0], "gracefully stopped")
+
+	// Non-member alexAg receives NO intervention and NO notice.
+	alexRows, err := st.ListQuotaInterventionsByAgent(ctx, alexAg.ID, 10)
+	require.NoError(t, err)
+	assert.Empty(t, alexRows)
+	assert.Empty(t, disp.getMessages(alexAg.ID))
+
+	// 2. Re-running reconciler sweep is idempotent (no duplicate rows, no duplicate notices).
+	scheduled2, err := srv.BudgetBreachHandler().Interventions().ReconcileExhaustedScopes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, scheduled2)
+	assert.Len(t, disp.getMessages(samAg.ID), 1)
+
+	// 3. Advance past grace, dispatch stop -> succeeded; subsequent reconciler sweep keeps terminal row suppressed.
+	now = t0.Add(31 * time.Second)
+	processed, err := srv.BudgetBreachHandler().Interventions().ProcessDue(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, 1, processed)
+	assert.Equal(t, int32(1), disp.stopCalls.Load())
+	assert.Equal(t, []string{samAg.ID}, disp.getStoppedIDs())
+
+	samRows, err = st.ListQuotaInterventionsByAgent(ctx, samAg.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, samRows, 1)
+	assert.Equal(t, store.QuotaInterventionStatusSucceeded, samRows[0].Status)
+
+	scheduled3, err := srv.BudgetBreachHandler().Interventions().ReconcileExhaustedScopes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, scheduled3)
+	assert.Len(t, disp.getMessages(samAg.ID), 1)
+}

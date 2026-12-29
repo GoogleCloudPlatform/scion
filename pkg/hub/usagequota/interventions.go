@@ -51,6 +51,15 @@ const (
 	// DefaultInterventionBatchSize is the max due interventions claimed per tick.
 	DefaultInterventionBatchSize = 10
 
+	// DefaultInterventionReconcileInterval is how often the background worker
+	// sweeps active exhausted usage_budget_state rows to schedule interventions
+	// for running agents that missed an in-process threshold-crossing hook.
+	DefaultInterventionReconcileInterval = 15 * time.Second
+
+	// defaultInterventionReconcileBatchSize bounds the number of active
+	// exhausted budget states inspected per reconciler sweep.
+	defaultInterventionReconcileBatchSize = 200
+
 	// defaultInterventionNoticeConcurrency bounds concurrent best-effort
 	// running-agent notice dispatches so slow brokers do not starve later agents.
 	defaultInterventionNoticeConcurrency = 8
@@ -121,6 +130,16 @@ type InterventionDeps interface {
 	// rule references.
 	EvaluateStrongestAction(ctx context.Context, agent *store.Agent, billingUserID string, now time.Time) (strongestAction string, ruleRefs []store.QuotaInterventionRuleRef, err error)
 
+	// ResolveExhaustedScopeCrossing resolves the current effective cap, action,
+	// and authoritative consumption for an active exhausted usage_budget_state
+	// row. Returns (nil, nil) if the rule is no longer exhausted, no longer
+	// configured with a running-work action, or otherwise inapplicable.
+	ResolveExhaustedScopeCrossing(ctx context.Context, row *store.UsageBudgetState, now time.Time) (*InterventionCrossing, error)
+
+	// FindRunningAgentsInScope enumerates running agents currently in scope of
+	// an exhausted rule crossing.
+	FindRunningAgentsInScope(ctx context.Context, crossing InterventionCrossing) ([]InterventionCandidate, error)
+
 	// CanSuspend checks whether agent is eligible for suspend_and_pause
 	// (never_suspend policy and runtime/harness resume capability). Never
 	// consulted for explicit stop_and_pause.
@@ -145,29 +164,31 @@ type InterventionDeps interface {
 type InterventionCoordinator struct {
 	deps InterventionDeps
 
-	mu            sync.RWMutex
-	gracePeriod   time.Duration
-	leaseDuration time.Duration
-	pollInterval  time.Duration
-	retryBackoff  time.Duration
-	maxAttempts   int
-	batchSize     int
-	nowOverride   func() time.Time
-	wakeCh        chan struct{}
+	mu                sync.RWMutex
+	gracePeriod       time.Duration
+	leaseDuration     time.Duration
+	pollInterval      time.Duration
+	reconcileInterval time.Duration
+	retryBackoff      time.Duration
+	maxAttempts       int
+	batchSize         int
+	nowOverride       func() time.Time
+	wakeCh            chan struct{}
 }
 
 // NewInterventionCoordinator constructs an InterventionCoordinator with
-// production defaults (30s grace, 60s lease, 2s poll, 5 attempts).
+// production defaults (30s grace, 60s lease, 2s poll, 15s reconcile, 5 attempts).
 func NewInterventionCoordinator(deps InterventionDeps) *InterventionCoordinator {
 	return &InterventionCoordinator{
-		deps:          deps,
-		gracePeriod:   DefaultInterventionGracePeriod,
-		leaseDuration: DefaultInterventionLeaseDuration,
-		pollInterval:  DefaultInterventionPollInterval,
-		retryBackoff:  DefaultInterventionRetryBackoff,
-		maxAttempts:   DefaultInterventionMaxAttempts,
-		batchSize:     DefaultInterventionBatchSize,
-		wakeCh:        make(chan struct{}, 1),
+		deps:              deps,
+		gracePeriod:       DefaultInterventionGracePeriod,
+		leaseDuration:     DefaultInterventionLeaseDuration,
+		pollInterval:      DefaultInterventionPollInterval,
+		reconcileInterval: DefaultInterventionReconcileInterval,
+		retryBackoff:      DefaultInterventionRetryBackoff,
+		maxAttempts:       DefaultInterventionMaxAttempts,
+		batchSize:         DefaultInterventionBatchSize,
+		wakeCh:            make(chan struct{}, 1),
 	}
 }
 
@@ -182,6 +203,14 @@ func (c *InterventionCoordinator) SetGracePeriod(d time.Duration) {
 func (c *InterventionCoordinator) SetPollInterval(d time.Duration) {
 	c.mu.Lock()
 	c.pollInterval = d
+	c.mu.Unlock()
+}
+
+// SetReconcileInterval overrides the periodic exhausted-scope reconciler
+// sweep interval (used by tests).
+func (c *InterventionCoordinator) SetReconcileInterval(d time.Duration) {
+	c.mu.Lock()
+	c.reconcileInterval = d
 	c.mu.Unlock()
 }
 
@@ -744,6 +773,61 @@ func buildNoticeCrossingFromRefs(refs []store.QuotaInterventionRuleRef, action s
 	return crossing
 }
 
+// ReconcileExhaustedScopes sweeps active exhausted usage_budget_state rows
+// (unexpired window, no active override) and schedules/notices interventions
+// for any running agents in scope that were not yet scheduled (e.g., due to a
+// transient error or Hub crash between the budget-state CAS and the in-process
+// threshold-crossing hook). Repeated runs are idempotent via the unique
+// (agent_id, run_id, generation) key and terminal-row suppression.
+func (c *InterventionCoordinator) ReconcileExhaustedScopes(ctx context.Context) (int, error) {
+	if c == nil || c.deps == nil || !c.deps.OperationalQuotasEnabled() {
+		return 0, nil
+	}
+	st := c.deps.Store()
+	if st == nil {
+		return 0, nil
+	}
+
+	now := c.now()
+	rows, err := st.ListActiveExhaustedBudgetStates(ctx, now, defaultInterventionReconcileBatchSize)
+	if err != nil {
+		return 0, err
+	}
+
+	scheduled := 0
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return scheduled, ctx.Err()
+		}
+		crossing, rErr := c.deps.ResolveExhaustedScopeCrossing(ctx, row, now)
+		if rErr != nil {
+			c.logger().Warn("quota intervention reconciler failed to resolve exhausted scope",
+				"state_id", row.ID, "scope_kind", row.ScopeKind, "scope_id", row.ScopeID, "error", rErr)
+			continue
+		}
+		if crossing == nil || !IsRunningWorkAction(crossing.Action) {
+			continue
+		}
+
+		cands, fErr := c.deps.FindRunningAgentsInScope(ctx, *crossing)
+		if fErr != nil {
+			c.logger().Warn("quota intervention reconciler failed to enumerate agents in scope",
+				"limit", crossing.LimitName, "scope_kind", crossing.ScopeKind, "scope_id", crossing.ScopeID, "error", fErr)
+			continue
+		}
+		if len(cands) == 0 {
+			continue
+		}
+
+		sched := c.ScheduleFromCrossing(ctx, *crossing, cands)
+		if len(sched.ToNotice) > 0 {
+			scheduled += len(sched.ToNotice)
+			c.DispatchNotices(ctx, *crossing, sched.ToNotice)
+		}
+	}
+	return scheduled, nil
+}
+
 // Run runs the background intervention worker loop until ctx is cancelled.
 // Also acts as the periodic reconciler for missed/delayed transitions and
 // expired leases.
@@ -753,23 +837,36 @@ func (c *InterventionCoordinator) Run(ctx context.Context) {
 	}
 	c.mu.RLock()
 	interval := c.pollInterval
+	reconcileInterval := c.reconcileInterval
 	c.mu.RUnlock()
 	if interval <= 0 {
 		interval = DefaultInterventionPollInterval
+	}
+	if reconcileInterval <= 0 {
+		reconcileInterval = DefaultInterventionReconcileInterval
 	}
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
+	var lastReconcile time.Time
 	for {
+		isTick := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-c.wakeCh:
 		case <-ticker.C:
+			isTick = true
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if isTick && (lastReconcile.IsZero() || c.now().Sub(lastReconcile) >= reconcileInterval) {
+			lastReconcile = c.now()
+			if _, err := c.ReconcileExhaustedScopes(ctx); err != nil {
+				c.logger().Warn("quota intervention reconciler sweep failed", "error", err)
+			}
 		}
 		if _, err := c.ProcessDue(ctx, 0); err != nil {
 			c.logger().Warn("quota intervention worker pass failed", "error", err)

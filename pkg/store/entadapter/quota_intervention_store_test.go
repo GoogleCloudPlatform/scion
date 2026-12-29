@@ -343,3 +343,209 @@ func TestQuotaInterventionStore_TwoReplicaConcurrentUpsertAndClaim(t *testing.T)
 	wg.Wait()
 	assert.Equal(t, int32(1), claimWinners.Load(), "exactly one replica must win the lease")
 }
+
+func TestQuotaInterventionStore_AttemptCountResetOnReopenAndUpgrade(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	agentID := uuid.NewString()
+	refSusp := store.QuotaInterventionRuleRef{
+		LimitDefID: uuid.NewString(), LimitName: store.LimitLLMUnitsPerProjectWeek,
+		ScopeKind: store.UsageScopeKindProject, ScopeID: "proj-1",
+		WindowStartUTC: t0, Action: store.TokenActionSuspendAndPause, CrossingID: "c-susp",
+	}
+	refStop := store.QuotaInterventionRuleRef{
+		LimitDefID: uuid.NewString(), LimitName: store.LimitLLMUnitsPerGroupWeek,
+		ScopeKind: store.UsageScopeKindGroup, ScopeID: "grp-1",
+		WindowStartUTC: t0, Action: store.TokenActionStopAndPause, CrossingID: "c-stop",
+	}
+
+	// 1. Pending row with prior attempts upgraded to stronger action resets attempt_count to 0.
+	u1, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: agentID, RunID: "run-upgrade-pending", Generation: 1,
+		Action: store.TokenActionSuspendAndPause, DueAt: t0, Now: t0, RuleRefs: []store.QuotaInterventionRuleRef{refSusp},
+	})
+	require.NoError(t, err)
+	c1, err := cs.ClaimDueQuotaInterventions(ctx, t0, "hub-a", 30*time.Second, 10)
+	require.NoError(t, err)
+	require.Len(t, c1, 1)
+	require.Equal(t, 1, c1[0].AttemptCount)
+	_, err = cs.RescheduleQuotaIntervention(ctx, u1.Intervention.ID, "hub-a", c1[0].Revision, t0.Add(5*time.Second), "transient", t0)
+	require.NoError(t, err)
+	c2, err := cs.ClaimDueQuotaInterventions(ctx, t0.Add(5*time.Second), "hub-a", 30*time.Second, 10)
+	require.NoError(t, err)
+	require.Len(t, c2, 1)
+	require.Equal(t, 2, c2[0].AttemptCount)
+
+	up1, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: agentID, RunID: "run-upgrade-pending", Generation: 1,
+		Action: store.TokenActionStopAndPause, DueAt: t0.Add(40 * time.Second), Now: t0.Add(10 * time.Second), RuleRefs: []store.QuotaInterventionRuleRef{refStop},
+	})
+	require.NoError(t, err)
+	assert.True(t, up1.Upgraded)
+	assert.Equal(t, 0, up1.Intervention.AttemptCount, "upgrading pending row must reset attempt_count")
+
+	// 2. Cancelled row with prior attempts reopened resets attempt_count to 0.
+	u2, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: agentID, RunID: "run-reopen-cancelled", Generation: 1,
+		Action: store.TokenActionSuspendAndPause, DueAt: t0, Now: t0, RuleRefs: []store.QuotaInterventionRuleRef{refSusp},
+	})
+	require.NoError(t, err)
+	cc, err := cs.ClaimDueQuotaInterventions(ctx, t0, "hub-a", 30*time.Second, 10)
+	require.NoError(t, err)
+	require.Len(t, cc, 1)
+	require.Equal(t, 1, cc[0].AttemptCount)
+	_, err = cs.FinalizeQuotaIntervention(ctx, u2.Intervention.ID, "hub-a", cc[0].Revision, store.QuotaInterventionStatusCancelled, "override", "", t0.Add(time.Second))
+	require.NoError(t, err)
+
+	re2, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: agentID, RunID: "run-reopen-cancelled", Generation: 1,
+		Action: store.TokenActionSuspendAndPause, DueAt: t0.Add(50 * time.Second), Now: t0.Add(20 * time.Second), RuleRefs: []store.QuotaInterventionRuleRef{refSusp},
+	})
+	require.NoError(t, err)
+	assert.True(t, re2.Reopened)
+	assert.Equal(t, 0, re2.Intervention.AttemptCount, "reopening cancelled row must reset attempt_count")
+
+	// 3. Failed row with prior attempts upgraded to stronger action resets attempt_count to 0.
+	u3, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: agentID, RunID: "run-reopen-failed", Generation: 1,
+		Action: store.TokenActionSuspendAndPause, DueAt: t0, Now: t0, RuleRefs: []store.QuotaInterventionRuleRef{refSusp},
+	})
+	require.NoError(t, err)
+	cf, err := cs.ClaimDueQuotaInterventions(ctx, t0, "hub-a", 30*time.Second, 10)
+	require.NoError(t, err)
+	require.Len(t, cf, 1)
+	require.Equal(t, 1, cf[0].AttemptCount)
+	_, err = cs.FinalizeQuotaIntervention(ctx, u3.Intervention.ID, "hub-a", cf[0].Revision, store.QuotaInterventionStatusFailed, "suspend_failed", "err", t0.Add(time.Second))
+	require.NoError(t, err)
+
+	re3, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: agentID, RunID: "run-reopen-failed", Generation: 1,
+		Action: store.TokenActionStopAndPause, DueAt: t0.Add(50 * time.Second), Now: t0.Add(20 * time.Second), RuleRefs: []store.QuotaInterventionRuleRef{refStop},
+	})
+	require.NoError(t, err)
+	assert.True(t, re3.Reopened)
+	assert.True(t, re3.Upgraded)
+	assert.Equal(t, 0, re3.Intervention.AttemptCount, "reopening/upgrading failed row must reset attempt_count")
+
+	// 4. Skipped row with prior attempts upgraded to stronger action resets attempt_count to 0.
+	u4, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: agentID, RunID: "run-reopen-skipped", Generation: 1,
+		Action: store.TokenActionSuspendAndPause, DueAt: t0, Now: t0, RuleRefs: []store.QuotaInterventionRuleRef{refSusp},
+	})
+	require.NoError(t, err)
+	cs4, err := cs.ClaimDueQuotaInterventions(ctx, t0, "hub-a", 30*time.Second, 10)
+	require.NoError(t, err)
+	require.Len(t, cs4, 1)
+	require.Equal(t, 1, cs4[0].AttemptCount)
+	_, err = cs.FinalizeQuotaIntervention(ctx, u4.Intervention.ID, "hub-a", cs4[0].Revision, store.QuotaInterventionStatusSkipped, "never_suspend", "", t0.Add(time.Second))
+	require.NoError(t, err)
+
+	re4, err := cs.UpsertQuotaIntervention(ctx, store.QuotaInterventionUpsertRequest{
+		AgentID: agentID, RunID: "run-reopen-skipped", Generation: 1,
+		Action: store.TokenActionStopAndPause, DueAt: t0.Add(50 * time.Second), Now: t0.Add(20 * time.Second), RuleRefs: []store.QuotaInterventionRuleRef{refStop},
+	})
+	require.NoError(t, err)
+	assert.True(t, re4.Reopened)
+	assert.True(t, re4.Upgraded)
+	assert.Equal(t, 0, re4.Intervention.AttemptCount, "reopening/upgrading skipped row must reset attempt_count")
+}
+
+func TestQuotaInterventionStore_ListActiveExhaustedBudgetStates(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+	t.Cleanup(func() { _ = cs.Close() })
+
+	def, err := cs.CreateLimitDefinition(ctx, &store.LimitDefinition{
+		ID:           uuid.NewString(),
+		Name:         "test_exhausted_list_limit",
+		ResourceType: "llm_units",
+		Unit:         store.LimitUnitQuotaMillis,
+	})
+	require.NoError(t, err)
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	pastOverride := t0.Add(-5 * time.Minute)
+	futureOverride := t0.Add(30 * time.Minute)
+
+	// 1. Active exhausted, no override -> included.
+	r1, err := cs.CreateUsageBudgetState(ctx, &store.UsageBudgetState{
+		LimitDefinitionID: def.ID,
+		ScopeKind:         store.UsageScopeKindProject,
+		ScopeID:           "proj-active-1",
+		WindowStartUTC:    t0.Add(-24 * time.Hour),
+		WindowEndUTC:      t0.Add(24 * time.Hour),
+		State:             store.UsageBudgetStateExhausted,
+		ConsumedAtEval:    100,
+		CapAtEval:         100,
+	})
+	require.NoError(t, err)
+
+	// 2. Active exhausted, expired override -> included.
+	r2, err := cs.CreateUsageBudgetState(ctx, &store.UsageBudgetState{
+		LimitDefinitionID: def.ID,
+		ScopeKind:         store.UsageScopeKindProject,
+		ScopeID:           "proj-active-expired-override",
+		WindowStartUTC:    t0.Add(-24 * time.Hour),
+		WindowEndUTC:      t0.Add(24 * time.Hour),
+		State:             store.UsageBudgetStateExhausted,
+		ConsumedAtEval:    100,
+		CapAtEval:         100,
+		OverrideUntil:     &pastOverride,
+	})
+	require.NoError(t, err)
+
+	// 3. Active exhausted, active override -> excluded.
+	_, err = cs.CreateUsageBudgetState(ctx, &store.UsageBudgetState{
+		LimitDefinitionID: def.ID,
+		ScopeKind:         store.UsageScopeKindProject,
+		ScopeID:           "proj-overridden",
+		WindowStartUTC:    t0.Add(-24 * time.Hour),
+		WindowEndUTC:      t0.Add(24 * time.Hour),
+		State:             store.UsageBudgetStateExhausted,
+		ConsumedAtEval:    100,
+		CapAtEval:         100,
+		OverrideUntil:     &futureOverride,
+	})
+	require.NoError(t, err)
+
+	// 4. Expired window exhausted -> excluded.
+	_, err = cs.CreateUsageBudgetState(ctx, &store.UsageBudgetState{
+		LimitDefinitionID: def.ID,
+		ScopeKind:         store.UsageScopeKindProject,
+		ScopeID:           "proj-closed-window",
+		WindowStartUTC:    t0.Add(-48 * time.Hour),
+		WindowEndUTC:      t0.Add(-1 * time.Second),
+		State:             store.UsageBudgetStateExhausted,
+		ConsumedAtEval:    100,
+		CapAtEval:         100,
+	})
+	require.NoError(t, err)
+
+	// 5. Open window warn -> excluded.
+	_, err = cs.CreateUsageBudgetState(ctx, &store.UsageBudgetState{
+		LimitDefinitionID: def.ID,
+		ScopeKind:         store.UsageScopeKindProject,
+		ScopeID:           "proj-warn",
+		WindowStartUTC:    t0.Add(-24 * time.Hour),
+		WindowEndUTC:      t0.Add(24 * time.Hour),
+		State:             store.UsageBudgetStateWarn,
+		ConsumedAtEval:    80,
+		CapAtEval:         100,
+	})
+	require.NoError(t, err)
+
+	got, err := cs.ListActiveExhaustedBudgetStates(ctx, t0, 50)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	gotIDs := []string{got[0].ID, got[1].ID}
+	assert.ElementsMatch(t, []string{r1.ID, r2.ID}, gotIDs)
+
+	limited, err := cs.ListActiveExhaustedBudgetStates(ctx, t0, 1)
+	require.NoError(t, err)
+	require.Len(t, limited, 1)
+}

@@ -369,6 +369,12 @@ type UsageBudgetStore interface {
 	// id ASC.
 	ListOpenUsageBudgetStatesForUser(ctx context.Context, userID string, activeAt time.Time) ([]*UsageBudgetState, error)
 
+	// ListActiveExhaustedBudgetStates returns up to limit open-window
+	// usage_budget_state rows where state == "exhausted", window_end_utc > now,
+	// and (override_until IS NULL OR override_until <= now), ordered by
+	// updated_at ASC, id ASC. When limit <= 0, no explicit cap is applied.
+	ListActiveExhaustedBudgetStates(ctx context.Context, now time.Time, limit int) ([]*UsageBudgetState, error)
+
 	// CreateUsageBudgetState inserts a new usage_budget_state row with
 	// state_version = 1 (or st.StateVersion if >= 1). Returns ErrAlreadyExists
 	// if a row with the same composite key already exists.
