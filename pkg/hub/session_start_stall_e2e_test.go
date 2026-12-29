@@ -171,7 +171,7 @@ func TestSessionStartStall_ClaudeHookEndToEnd(t *testing.T) {
 	notifs, err := s.GetNotifications(ctx, store.SubscriberTypeAgent, subscriber.Slug, false)
 	require.NoError(t, err)
 	require.Len(t, notifs, 1)
-	assert.Equal(t, NotificationStatusStalled, notifs[0].Status)
+	assert.Equal(t, "STALLED", notifs[0].Status)
 
 	// 3. Broker heartbeat reporting local initializing preserves stalled,
 	// StalledFromActivity, StallReason, and sanitized detail message.
@@ -225,28 +225,25 @@ func TestSessionStartStall_ClaudeHookEndToEnd(t *testing.T) {
 	assert.Equal(t, sessionstall.ReasonSessionStartTimeout, *stored.StallReason)
 
 	// 5. Auto-suspend exclusion: both agent-idle-suspend and auto_suspend_stalled
-	// must skip the session-stalled agent even when far past thresholds.
-	future := time.Now().UTC().Add(2 * time.Hour)
-	idleClaim, err := s.ClaimIdleSuspend(ctx, watched.ID, store.IdleSuspendClaimParams{
-		Now:                future,
-		IdleCutoff:         future.Add(-15 * time.Minute),
-		HeartbeatCutoff:    time.Now().UTC().Add(-time.Hour),
-		LiveCutoff:         future.Add(-90 * time.Second),
-		RecentActivityCut:  future.Add(-15 * time.Minute),
-		LeaseDuration:      2 * time.Minute,
-		EligibleActivities: state.SuspendEligibleActivities(),
+	// must skip the session-stalled agent.
+	activitySince := time.Now().UTC().Add(-time.Hour)
+	if stored.ActivitySince != nil {
+		activitySince = *stored.ActivitySince
+	}
+	_, _, _, err = s.ClaimIdleSuspend(ctx, watched.ID, store.IdleSuspendCondition{
+		RunID:            stored.RunID,
+		Activity:         stored.Activity,
+		ActivitySince:    activitySince,
+		IdleSuspendAfter: time.Millisecond,
+		ClaimTTL:         2 * time.Minute,
 	})
-	require.NoError(t, err)
-	assert.False(t, idleClaim.Claimed, "agent-idle-suspend must skip session-stalled agent")
+	assert.ErrorIs(t, err, store.ErrIdleSuspendPrecondition, "agent-idle-suspend must skip session-stalled agent")
 
-	stalledClaim, err := s.ClaimStalledAutoSuspend(ctx, watched.ID, store.StalledAutoSuspendClaimParams{
-		Now:             future,
-		HeartbeatCutoff: time.Now().UTC().Add(-time.Hour),
-		LiveCutoff:      future.Add(-90 * time.Second),
-		LeaseDuration:   2 * time.Minute,
+	_, _, _, err = s.ClaimStalledSuspend(ctx, watched.ID, store.StalledSuspendCondition{
+		RunID:    stored.RunID,
+		ClaimTTL: 2 * time.Minute,
 	})
-	require.NoError(t, err)
-	assert.False(t, stalledClaim.Claimed, "auto_suspend_stalled must skip StalledFromActivity==initializing")
+	assert.ErrorIs(t, err, store.ErrIdleSuspendPrecondition, "auto_suspend_stalled must skip StalledFromActivity==initializing")
 
 	// 6. Late SessionStart fires via real claude dialect -> StatusHandler -> HubHandler:
 	// retracts stalled -> working, clears StalledFromActivity & StallReason,
