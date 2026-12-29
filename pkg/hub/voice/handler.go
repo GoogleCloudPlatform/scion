@@ -1739,6 +1739,23 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if rec.Session.SweepExpiredDrafts() > 0 {
 					_ = flushOutbound(rec)
 				}
+				if settled, reason := rec.Session.SweepStalePlaybackIfEpoch(connEpoch.Load()); settled {
+					h.logger().Warn("voice session playback watchdog settled stale playback",
+						"session_id", rec.SessionID,
+						"user_id", snap.UserID,
+						"client_kind", string(helloMsg.ClientKind),
+						"epoch", connEpoch.Load(),
+						"reason", reason,
+					)
+					_ = flushOutbound(rec)
+					if leaseCtrl != nil && leaseCtrl.Enabled() {
+						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+					}
+					if proactiveSched != nil {
+						proactiveSched.FlushAcks(connCtx)
+					}
+					flushReplyAcks(rec)
+				}
 				if outcome := rec.Session.CheckIdleTimeoutOutcome(); outcome.TimedOut {
 					closeReason := string(voiceproto.CloseCodeIdleTimeout)
 					diagReason := CloseReasonIdleTimeout

@@ -334,7 +334,9 @@ type cueStreamState struct {
 type activePlaybackState struct {
 	PlaybackID    string
 	StreamID      uint32
+	Epoch         uint64
 	Generation    uint64
+	AttemptID     string
 	Kind          PlaybackKind
 	MessageIDs    []string
 	Frames        [][]byte
@@ -347,8 +349,15 @@ type activePlaybackState struct {
 	CaptionSpanID string
 	CaptionCorr   captionCorrelation
 	RecapID       string
-	// StartedAt is when this playback began, used to bound the idle grace.
+	// StartedAt is when this playback began, used to bound the idle grace and
+	// Phase 1 pre-generated watchdog window.
 	StartedAt time.Time
+	// GeneratedSentAt is when playback.end(generated) was emitted for this
+	// attempt, anchoring the Phase 2 post-generated drain watchdog window.
+	GeneratedSentAt time.Time
+	// LastProgressAckAt is when LastAckedSeq last strictly advanced via real
+	// forward client progress; duplicate or out-of-order acks never update it.
+	LastProgressAckAt time.Time
 	// SpokenReadback marks a spoken-confirmation readback stream whose
 	// emission and acknowledgements feed the playback fence.
 	SpokenReadback bool
@@ -2823,6 +2832,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 	case PlaybackAckProgress:
 		if ack.Seq > pb.LastAckedSeq {
 			pb.LastAckedSeq = ack.Seq
+			pb.LastProgressAckAt = s.clock()
 		}
 		s.spokenNoteAckLocked(pb, ack.Seq, false)
 		s.pumpPlaybackFramesLocked()
@@ -4039,7 +4049,9 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 	pb := &activePlaybackState{
 		PlaybackID:   pbID,
 		StreamID:     s.nextStreamID,
+		Epoch:        s.epoch,
 		Generation:   s.generation,
+		AttemptID:    attemptID,
 		Kind:         kind,
 		MessageIDs:   slices.Clone(messageIDs),
 		Frames:       frames,
@@ -4135,7 +4147,9 @@ func (s *Session) resumePlaybackLocked(prev *activePlaybackState, resumeFromSeq 
 	pb := &activePlaybackState{
 		PlaybackID:    prev.PlaybackID,
 		StreamID:      s.nextStreamID,
+		Epoch:         s.epoch,
 		Generation:    s.generation,
+		AttemptID:     prev.AttemptID,
 		Kind:          prev.Kind,
 		MessageIDs:    slices.Clone(prev.MessageIDs),
 		Frames:        prev.Frames,
@@ -4145,6 +4159,7 @@ func (s *Session) resumePlaybackLocked(prev *activePlaybackState, resumeFromSeq 
 		CaptionText:   prev.CaptionText,
 		CaptionSpanID: prev.CaptionSpanID,
 		CaptionCorr:   prev.CaptionCorr,
+		StartedAt:     s.clock(),
 	}
 
 	if err := s.emitMessageLocked(PlaybackStartMessage{
@@ -4301,6 +4316,7 @@ func (s *Session) pumpPlaybackFramesLocked() {
 	// Strict invariant: this does NOT mark the reply completed!
 	if pb.LastSentSeq == lastFrameIdx && !pb.GeneratedSent {
 		pb.GeneratedSent = true
+		pb.GeneratedSentAt = s.clock()
 		_ = s.emitMessageLocked(PlaybackEndMessage{
 			V:           ProtocolVersion,
 			Type:        TypePlaybackEnd,
