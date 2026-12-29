@@ -6,7 +6,7 @@ description: Connect external webhooks and events to Scion agents with signed en
 Triggers let external systems—CI pipelines, issue trackers, payment providers, monitoring tools, or other Scion agents—deliver events to a project and run automated actions under your recorded authority.
 
 :::caution[Experimental]
-Triggers and webhook endpoints are behind the `hub.triggers` [experiment](/scion/reference/experiments/), which is off by default. While it is off, all trigger, webhook, event, and ingress routes answer `404`, the project **Triggers** page renders `404`, and trigger drainers do not claim queued events. GitHub App repository sources additionally require `hub.github_triggers`. Jira Cloud sources additionally require `hub.jira_integration` and `hub.jira_triggers`.
+Triggers and webhook endpoints are behind the `hub.triggers` [experiment](/scion/reference/experiments/), which is off by default. While it is off, all trigger, webhook, event, and ingress routes answer `404`, the project **Triggers** page renders `404`, and trigger drainers do not claim queued events. GitHub App repository sources additionally require `hub.github_triggers`. Jira Cloud sources additionally require `hub.jira_integration` and `hub.jira_triggers`. User presence sources additionally require `hub.user_presence` and `hub.presence_triggers`.
 :::
 
 :::note[Workstation mode]
@@ -17,7 +17,7 @@ Webhook endpoints are reachable wherever your Hub is reachable. On a hosted Hub,
 
 A trigger pipeline moves through five resources (defined in the [Glossary](/scion/glossary/#triggers)):
 
-1. **Source** — an origin that emits events into a project's inbox. For general webhooks, a source is a project-owned **webhook endpoint** (`source_kind: "webhook"`). Projects can also attach triggers to a GitHub App repository source (`source_kind: "github"`, gated on `hub.github_triggers`) or a Jira Cloud source (`source_kind: "jira"`, gated on `hub.jira_integration` and `hub.jira_triggers`).
+1. **Source** — an origin that emits events into a project's inbox. For general webhooks, a source is a project-owned **webhook endpoint** (`source_kind: "webhook"`). Projects can also attach triggers to a GitHub App repository source (`source_kind: "github"`, gated on `hub.github_triggers`), a Jira Cloud source (`source_kind: "jira"`, gated on `hub.jira_integration` and `hub.jira_triggers`), a chat source (`source_kind: "chat"`), an agent lifecycle source (`source_kind: "agent_lifecycle"`, gated on `hub.lifecycle_triggers`), or a user presence source (`source_kind: "user_presence"`, gated on `hub.user_presence` and `hub.presence_triggers`).
 2. **Event** — an immutable inbox record (`trigger_events`) captured when a source delivers a verified request. Events are retained for 7 days and processed asynchronously through the Hub's durable queue (`trigger.event`).
 3. **Trigger** — a project-scoped rule attached to a source. It filters events by `types` and an optional ordered list of **rule elements** (`where`), optionally derives a concurrency **subject**, and executes one or more ordered **actions** under the authoring principal's recorded authority.
 4. **Action** — the operation performed when a trigger matches: `message` (deliver an event envelope to an agent), `dispatch_agent` (create and start an agent from a template), `exec` (run a command over Conduit), `github.comment` (for GitHub App sources), or `react` (add an emoji reaction on a chat message for `--chat` sources). A single trigger can run up to **8 ordered actions** per matched event.
@@ -866,6 +866,42 @@ scion trigger create --name worker-resumed --lifecycle \
   --wake
 ```
 
+## User Presence Triggers (Experimental)
+
+The built-in `user_presence` trigger source lets a project run lightweight `message` triggers when a project member transitions online or offline, without polling presence endpoints or exposing private user details.
+
+### Prerequisites and kill switch
+
+1. Enable `hub.triggers`, `hub.user_presence`, and `hub.presence_triggers` (alpha, off by default; see [Experiments](/scion/reference/experiments/#server-experiments-with-notes)).
+2. `hub.presence_triggers` also serves as the Hub-admin global disable switch: turning it off immediately rejects authoring `source.kind=user_presence` triggers, stops enqueuing new presence edge events, and causes fire-time authorization for existing presence triggers to fail closed.
+
+### Debounced, content-free edge events
+
+Every `user_presence` event has `event.source.kind == "user_presence"`, `event.source.id == <project_id>` (same-project boundary only), `event.subject == "user:<user_id>"`, and an empty `event.payload`.
+
+| `event.type` | When it fires | Debounce / hysteresis |
+| :--- | :--- | :--- |
+| `user_presence.online` | User transitions from debounced offline to `active` | 2-minute cooldown between consecutive `online` edges |
+| `user_presence.offline` | User leaves `active` and stays away or offline | 10 minutes of sustained `away`, or 2 minutes after dropping to `offline` |
+
+`event.attributes` is strictly a closed, content-free set:
+
+| Attribute key | Values |
+| :--- | :--- |
+| `user_id` | Target user UUID |
+| `edge` | `"online"` or `"offline"` |
+| `previous_state` | `"offline"` or `"online"` |
+| `current_state` | `"online"` or `"offline"` |
+
+User display names, emails, client IDs, and message content are never included.
+
+### Privacy, consent, and action restrictions
+
+- **Opt-out and account standing:** Presence trigger edges are emitted only for active users (`status == active`) whose **Profile → Settings** presence visibility is `shared_projects` and who are active members of the project. Edges are **never** emitted for users who opted out of presence (`hidden` or `users_only`) or whose accounts are deleted, merged, or suspended; opting out silently resets hysteresis without emitting `user_presence.offline`. All of these invariants are re-verified at fire time and fail closed.
+- **Non-dispatch, non-wake `message` actions only:** `user_presence` triggers accept only `message` actions with `wake: false`. `dispatch_agent`, `exec`, `react`, and `--wake` are refused at authoring and fail closed at fire time.
+- **Recorded authority and agent callers:** The trigger's recorded author must continue to hold `project.read` on the project at fire time. Agent callers may author `user_presence` triggers targeting **only themselves** (and must remain in good standing with `project:read`).
+- **Stored events hidden:** Stored `user_presence` trigger events are hidden from trigger event list and read endpoints.
+
 ## Agent Rule Proposals
 
 When the `hub.rule_proposals` [experiment](/scion/reference/experiments/) is enabled, agent trigger authoring defaults to **propose-and-approve**:
@@ -946,4 +982,4 @@ See [`scion trigger`](/scion/reference/cli/#scion-trigger) and [`scion rule prop
 - [GitHub App Setup](/scion/hosted/single-node/github-app/) — registering and installing the Hub's GitHub App.
 - [Jira Cloud Setup](/scion/hosted/single-node/jira/) — connecting a Jira Cloud site, managing the Atlassian service account pool, and binding Jira projects.
 - [Auth & Tenancy: Permissions and Events for GitHub Triggers](/scion/hosted/single-node/auth/#permissions-and-events-for-github-triggers) — GitHub App permissions, mention identity, and routing rules.
-- [Experiments Reference](/scion/reference/experiments/#server-experiments-with-notes) — enabling `hub.triggers`, `hub.github_triggers`, `hub.jira_integration`, and `hub.jira_triggers`.
+- [Experiments Reference](/scion/reference/experiments/#server-experiments-with-notes) — enabling `hub.triggers`, `hub.github_triggers`, `hub.jira_integration`, `hub.jira_triggers`, `hub.lifecycle_triggers`, and `hub.presence_triggers`.
