@@ -747,7 +747,8 @@ func TestMCPApps_RawCallRejectionAndWaitTimeout204(t *testing.T) {
 }
 
 func TestMCPApps_BuildArtifactWebURLAndOpenAppWithoutPublicURL(t *testing.T) {
-	artID := uuid.NewString()
+	// Include "9820" in the artifact UUID so bare port-substring checks would false-positive.
+	artID := "98202e19-1234-4567-89ab-cdef01234567"
 	projID := uuid.NewString()
 	summary := &ArtifactSummary{
 		ID:         artID,
@@ -847,7 +848,7 @@ func TestMCPApps_BuildArtifactWebURLAndOpenAppWithoutPublicURL(t *testing.T) {
 				if !strings.Contains(strings.ToLower(text), "hub public url is not configured") {
 					t.Fatalf("open_app(withUI=%t) text missing unconfigured WebBaseURL notice: %q", withUI, text)
 				}
-				if strings.Contains(text, "/projects/") || strings.Contains(text, "mcp.example.com") || strings.Contains(text, "9820") {
+				if strings.Contains(text, "/projects/") || strings.Contains(text, "mcp.example.com") || strings.Contains(text, ":9820") {
 					t.Fatalf("open_app(withUI=%t) text leaked path or MCP origin: %q", withUI, text)
 				}
 				rawSC, err := json.Marshal(res.StructuredContent)
@@ -1091,7 +1092,8 @@ function runSandbox() {
 }
 
 func TestMCPApps_WebOriginThreeProjections(t *testing.T) {
-	artID := uuid.NewString()
+	// Include "9820" in the artifact UUID so bare port-substring checks would false-positive.
+	artID := "98202e19-1234-4567-89ab-cdef01234567"
 	projID := uuid.NewString()
 	pathSuffix := "/projects/" + projID + "/artifacts/" + artID + "/v/2"
 
@@ -1208,14 +1210,14 @@ vm.runInNewContext(input.script, sandbox);
 			mcpPublicURL:   "https://mcp.example.com:9820/mcp",
 			webBaseURL:     "https://web.example.com",
 			wantWebURL:     "https://web.example.com" + pathSuffix,
-			forbiddenInTxt: []string{"mcp.example.com", "9820"},
+			forbiddenInTxt: []string{"mcp.example.com", ":9820"},
 		},
 		{
 			name:           "separate_origins_localhost_ports",
 			mcpPublicURL:   "http://127.0.0.1:9820/mcp",
 			webBaseURL:     "http://localhost:8080",
 			wantWebURL:     "http://localhost:8080" + pathSuffix,
-			forbiddenInTxt: []string{"127.0.0.1:9820", "9820"},
+			forbiddenInTxt: []string{"127.0.0.1:9820", ":9820"},
 		},
 		{
 			name:           "separate_origins_standalone_auth_me_fallback",
@@ -1223,7 +1225,7 @@ vm.runInNewContext(input.script, sandbox);
 			webBaseURL:     "",
 			authMeHubPub:   "https://web.example.com",
 			wantWebURL:     "https://web.example.com" + pathSuffix,
-			forbiddenInTxt: []string{"mcp.example.com", "9820"},
+			forbiddenInTxt: []string{"mcp.example.com", ":9820"},
 		},
 		{
 			name:         "same_origin",
@@ -1237,7 +1239,7 @@ vm.runInNewContext(input.script, sandbox);
 			webBaseURL:     "",
 			authMeHubPub:   "",
 			wantWebURL:     "",
-			forbiddenInTxt: []string{"mcp.example.com", "9820", "/projects/"},
+			forbiddenInTxt: []string{"mcp.example.com", ":9820", "/projects/"},
 		},
 	}
 
