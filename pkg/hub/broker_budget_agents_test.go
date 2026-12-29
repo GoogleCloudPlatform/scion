@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -166,9 +167,12 @@ func (f *budgetAgentFixture) startAgent(t *testing.T, agentID string) int {
 	return doRequest(t, f.srv, http.MethodPost, "/api/v1/agents/"+agentID+"/start", nil).Code
 }
 
+// createDesktop places one deliberate desktop create through the real HTTP
+// entry point. Every call is a new create, never a retry, so each carries a
+// fresh request_id (a retry would resend the same one).
 func (f *budgetAgentFixture) createDesktop(t *testing.T, name string) (int, string) {
 	t.Helper()
-	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/projects/"+f.project.ID+"/desktops", desktops.CreateDesktopRequest{Name: name})
+	rec := doRequest(t, f.srv, http.MethodPost, "/api/v1/projects/"+f.project.ID+"/desktops", desktops.CreateDesktopRequest{Name: name, RequestID: uuid.NewString()})
 	return rec.Code, budgetErrorCodeOf(rec.Body.Bytes())
 }
 
