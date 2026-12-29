@@ -1,0 +1,28 @@
+/* Scion HTML Review Alternate Kit: Editorial
+ * Load after ../scion-review.css. Retains all --scion-* semantic tokens (MR-04).
+ */
+body {
+  font-family: var(--scion-font-serif);
+  font-size: 1.0625rem;
+  line-height: 1.7;
+}
+
+main {
+  max-width: 680px;
+  gap: var(--scion-space-4);
+}
+
+h1, h2, h3, nav.site-nav, .badge, .btn {
+  font-family: var(--scion-font-sans);
+}
+
+.callout {
+  font-style: italic;
+  border-left-width: 3px;
+  padding: var(--scion-space-3) var(--scion-space-4);
+}
+
+.card {
+  background: var(--scion-surface);
+  border-color: var(--scion-divider);
+}

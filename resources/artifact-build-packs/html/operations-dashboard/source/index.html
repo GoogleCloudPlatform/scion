@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- ADAPT: Operations Dashboard starter. Swap ./dashboard-data.js, copy/labels below, and ./scion-review.json; keep ./dashboard.js and CSS kit files unchanged. -->
+  <title>Operations Dashboard · Placeholder Edition</title>
+  <link rel="stylesheet" href="./scion-review.css">
+  <link rel="stylesheet" href="./kits/dashboard.css">
+  <link rel="stylesheet" href="./dashboard.css">
+</head>
+<body>
+  <main>
+    <!-- ADAPT: Replace header copy; keep data-review-id entries aligned 1:1 with scion-review.json. -->
+    <header class="dash-header" data-review-id="dashboard-header" tabindex="0">
+      <div class="dash-header-copy">
+        <div class="dash-header-meta">
+          <span class="badge">Operations Dashboard · Reviewable</span>
+          <span class="muted">Neutral Placeholder Dataset</span>
+        </div>
+        <h1>Regional Publishing Operations Summary</h1>
+        <p class="muted">
+          Self-contained operations dashboard with local SVG charts, keyboard-accessible sort and
+          filter controls, and semantic metric+region <code>data-review-id</code> targets.
+          Domain data lives in <code>dashboard-data.js</code> while <code>dashboard.js</code>
+          remains reusable across subjects.
+        </p>
+      </div>
+    </header>
+
+    <!-- ADAPT: KPI labels and initial values; dashboard.js updates #kpi-val-* and #kpi-delta-primary on filter changes. -->
+    <section class="grid" aria-label="Headline operational metrics">
+      <article class="card" data-review-id="kpi-total-units" tabindex="0">
+        <p class="kpi-label">Total Regional Units</p>
+        <p class="metric-value" id="kpi-val-primary">479</p>
+        <p class="metric-delta" id="kpi-delta-primary">+4 vs. 475 target</p>
+        <p class="kpi-sub" id="kpi-scope-note">4 of 4 regions visible</p>
+      </article>
+
+      <article class="card" data-review-id="kpi-published-editions" tabindex="0">
+        <p class="kpi-label">Published Editions</p>
+        <p class="metric-value" id="kpi-val-secondary">12</p>
+        <p class="metric-delta">3 editions per region</p>
+        <p class="kpi-sub">Monthly placeholder releases</p>
+      </article>
+
+      <article class="card" data-review-id="kpi-avg-turnaround" tabindex="0">
+        <p class="kpi-label">Average Turnaround</p>
+        <p class="metric-value" id="kpi-val-latency">2.4 days</p>
+        <p class="metric-delta">Target ≤ 2.5 days</p>
+        <p class="kpi-sub">Draft intake to final copy</p>
+      </article>
+
+      <article class="card" data-review-id="kpi-pass-rate" tabindex="0">
+        <p class="kpi-label">Checklist Pass Rate</p>
+        <p class="metric-value" id="kpi-val-rate">98%</p>
+        <p class="metric-delta">Local calculations only</p>
+        <p class="kpi-sub">Zero external dependencies</p>
+      </article>
+    </section>
+
+    <!-- ADAPT: Keep data-filter-entity, data-filter-status, and data-sort-field values matched to window.DASHBOARD_CONFIG in dashboard-data.js. -->
+    <section class="card toolbar" data-review-id="controls-toolbar" tabindex="0" aria-label="Filter and sort controls">
+      <div class="toolbar-row">
+        <span class="toolbar-group-label" id="entity-filter-label">Region</span>
+        <div class="chip-group" role="group" aria-labelledby="entity-filter-label">
+          <button type="button" class="chip-btn" data-filter-entity="all" aria-pressed="true">All Regions</button>
+          <button type="button" class="chip-btn" data-filter-entity="north" aria-pressed="false">North</button>
+          <button type="button" class="chip-btn" data-filter-entity="east" aria-pressed="false">East</button>
+          <button type="button" class="chip-btn" data-filter-entity="south" aria-pressed="false">South</button>
+          <button type="button" class="chip-btn" data-filter-entity="west" aria-pressed="false">West</button>
+        </div>
+      </div>
+
+      <div class="toolbar-row">
+        <span class="toolbar-group-label" id="status-filter-label">Status</span>
+        <div class="chip-group" role="group" aria-labelledby="status-filter-label">
+          <button type="button" class="chip-btn" data-filter-status="all" aria-pressed="true">All Statuses</button>
+          <button type="button" class="chip-btn" data-filter-status="on-schedule" aria-pressed="false">On schedule</button>
+          <button type="button" class="chip-btn" data-filter-status="in-progress" aria-pressed="false">In progress</button>
+        </div>
+      </div>
+
+      <div class="toolbar-row">
+        <span class="toolbar-group-label" id="sort-group-label">Sort</span>
+        <div class="chip-group" role="group" aria-labelledby="sort-group-label">
+          <button type="button" class="chip-btn" data-sort-field="name" data-sort-dir="asc" aria-pressed="true">Region A–Z</button>
+          <button type="button" class="chip-btn" data-sort-field="primary" data-sort-dir="desc" aria-pressed="false">Units High→Low</button>
+          <button type="button" class="chip-btn" data-sort-field="primary" data-sort-dir="asc" aria-pressed="false">Units Low→High</button>
+          <button type="button" class="chip-btn" data-sort-field="latency" data-sort-dir="asc" aria-pressed="false">Turnaround Fast→Slow</button>
+          <button type="button" class="chip-btn" data-sort-field="rate" data-sort-dir="desc" aria-pressed="false">Pass Rate High→Low</button>
+        </div>
+      </div>
+
+      <div class="toolbar-status">
+        <span id="filter-status-text" role="status" aria-live="polite">
+          Showing 4 of 4 regions · Filter: All regions / All statuses · Sorted by name (asc)
+        </span>
+        <button type="button" class="btn" id="reset-filters-btn">Reset Filters</button>
+      </div>
+    </section>
+
+    <!-- ADAPT: Chart card titles and legend copy; dashboard.js populates #svg-primary-host and #svg-quarterly-host. -->
+    <section class="charts-grid" aria-label="Operational charts">
+      <article class="card" data-review-id="chart-regional-units" tabindex="0">
+        <div class="chart-header">
+          <h2>Regional Units vs. Target</h2>
+          <div class="chart-legend" aria-hidden="true">
+            <span class="legend-item"><span class="legend-swatch legend-swatch-accent"></span>Units</span>
+            <span class="legend-item"><span class="legend-swatch legend-swatch-target"></span>Target</span>
+          </div>
+        </div>
+        <div class="chart-canvas" id="svg-primary-host"></div>
+      </article>
+
+      <article class="card" data-review-id="chart-quarterly-trend" tabindex="0">
+        <div class="chart-header">
+          <h2>Quarterly Throughput Trend</h2>
+          <span class="muted" style="font-size: 0.75rem;">Visible regions combined (Q1–Q4)</span>
+        </div>
+        <div class="chart-canvas" id="svg-quarterly-host"></div>
+      </article>
+    </section>
+
+    <!-- ADAPT: Static semantic <tr> rows moved in-place by dashboard.js. Always use semantic metric+entity data-review-id values (never positional row numbers). -->
+    <section class="card" data-review-id="regional-table-section" tabindex="0" aria-labelledby="table-heading">
+      <div class="table-header-row">
+        <h2 id="table-heading">Regional Operations Breakdown</h2>
+        <span class="muted" style="font-size: 0.8125rem;">
+          Click column headers or sort chips to reorder rows; semantic metric+region Review IDs follow each region.
+        </span>
+      </div>
+
+      <div class="table-wrap">
+        <table class="ops-table">
+          <thead>
+            <tr>
+              <th scope="col" data-col-sort="name" aria-sort="ascending">
+                <button type="button" class="sort-th-btn" data-sort-field="name">
+                  Region <span class="sort-indicator" aria-hidden="true">▲</span>
+                </button>
+              </th>
+              <th scope="col" class="num-col" data-col-sort="primary" aria-sort="none">
+                <button type="button" class="sort-th-btn" data-sort-field="primary">
+                  Units <span class="sort-indicator" aria-hidden="true"></span>
+                </button>
+              </th>
+              <th scope="col" class="num-col">Target</th>
+              <th scope="col" class="num-col" data-col-sort="latency" aria-sort="none">
+                <button type="button" class="sort-th-btn" data-sort-field="latency">
+                  Avg Turnaround <span class="sort-indicator" aria-hidden="true"></span>
+                </button>
+              </th>
+              <th scope="col" class="num-col" data-col-sort="rate" aria-sort="none">
+                <button type="button" class="sort-th-btn" data-sort-field="rate">
+                  Pass Rate <span class="sort-indicator" aria-hidden="true"></span>
+                </button>
+              </th>
+              <th scope="col" data-col-sort="status" aria-sort="none">
+                <button type="button" class="sort-th-btn" data-sort-field="status">
+                  Status <span class="sort-indicator" aria-hidden="true"></span>
+                </button>
+              </th>
+            </tr>
+          </thead>
+          <tbody id="entity-tbody">
+            <tr data-entity="east" data-review-id="row-region-east" tabindex="0">
+              <th scope="row">East</th>
+              <td class="num-col" data-review-id="regional-units-east" tabindex="0">115</td>
+              <td class="num-col">115</td>
+              <td class="num-col" data-review-id="regional-turnaround-east" tabindex="0">2.4 days</td>
+              <td class="num-col" data-review-id="regional-pass-rate-east" tabindex="0">98%</td>
+              <td data-review-id="regional-status-east" tabindex="0">
+                <span class="status-pill status-pill-ok">On schedule</span>
+              </td>
+            </tr>
+            <tr data-entity="north" data-review-id="row-region-north" tabindex="0">
+              <th scope="row">North</th>
+              <td class="num-col" data-review-id="regional-units-north" tabindex="0">140</td>
+              <td class="num-col">130</td>
+              <td class="num-col" data-review-id="regional-turnaround-north" tabindex="0">2.1 days</td>
+              <td class="num-col" data-review-id="regional-pass-rate-north" tabindex="0">99%</td>
+              <td data-review-id="regional-status-north" tabindex="0">
+                <span class="status-pill status-pill-ok">On schedule</span>
+              </td>
+            </tr>
+            <tr data-entity="south" data-review-id="row-region-south" tabindex="0">
+              <th scope="row">South</th>
+              <td class="num-col" data-review-id="regional-units-south" tabindex="0">98</td>
+              <td class="num-col">110</td>
+              <td class="num-col" data-review-id="regional-turnaround-south" tabindex="0">2.9 days</td>
+              <td class="num-col" data-review-id="regional-pass-rate-south" tabindex="0">96%</td>
+              <td data-review-id="regional-status-south" tabindex="0">
+                <span class="status-pill">In progress</span>
+              </td>
+            </tr>
+            <tr data-entity="west" data-review-id="row-region-west" tabindex="0">
+              <th scope="row">West</th>
+              <td class="num-col" data-review-id="regional-units-west" tabindex="0">126</td>
+              <td class="num-col">120</td>
+              <td class="num-col" data-review-id="regional-turnaround-west" tabindex="0">2.2 days</td>
+              <td class="num-col" data-review-id="regional-pass-rate-west" tabindex="0">99%</td>
+              <td data-review-id="regional-status-west" tabindex="0">
+                <span class="status-pill status-pill-ok">On schedule</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ADAPT: Optional untagged section (no data-review-id) for version-local notes. -->
+    <section class="callout">
+      <h2>Placeholder Notice</h2>
+      <p>
+        This untagged callout intentionally has no <code>data-review-id</code>. All regional
+        operations metrics are fictional neutral placeholders with zero network dependencies.
+        Filtering and sorting move existing <code>&lt;tr&gt;</code> elements in place so each
+        region's semantic Review ID stays intact.
+      </p>
+    </section>
+
+    <footer class="dash-footer">
+      <p>
+        Operations Dashboard Starter · Built with <code>scion-review.css</code>,
+        <code>kits/dashboard.css</code>, <code>dashboard.css</code>, separated
+        <code>dashboard-data.js</code>, reusable <code>dashboard.js</code>, and
+        <code>scion-review-helper.js</code>.
+      </p>
+    </footer>
+  </main>
+
+  <!-- Load domain config first, then reusable controller, then shipped Review helper last. -->
+  <script src="./dashboard-data.js"></script>
+  <script src="./dashboard.js"></script>
+  <script src="./scion-review-helper.js"></script>
+</body>
+</html>

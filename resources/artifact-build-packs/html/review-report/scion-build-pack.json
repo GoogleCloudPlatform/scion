@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "review-report",
+  "version": "1.0.0",
+  "title": "Reports",
+  "kind": "review",
+  "entry": "index.html"
+}

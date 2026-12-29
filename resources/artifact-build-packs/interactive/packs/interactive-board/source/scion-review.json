@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    { "tag": "game-header", "file": "index.html", "label": "Tic-Tac-Toe header" },
+    { "tag": "turn-banner", "file": "index.html", "label": "Turn and outcome status banner" },
+    { "tag": "board-grid", "file": "index.html", "label": "3x3 Tic-Tac-Toe board" },
+    { "tag": "scoreboard", "file": "index.html", "label": "Session scoreboard" },
+    { "tag": "move-history", "file": "index.html", "label": "Move history" },
+    { "tag": "controls-bar", "file": "index.html", "label": "Game action buttons" }
+  ]
+}

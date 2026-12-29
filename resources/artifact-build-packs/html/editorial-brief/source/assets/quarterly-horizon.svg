@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 300" width="680" height="300" role="img" aria-labelledby="horizon-title horizon-desc">
+  <title id="horizon-title">Quarterly Edition Cadence Illustration</title>
+  <desc id="horizon-desc">Abstract editorial illustration showing four balanced regional publishing columns across a twelve-edition quarterly timeline.</desc>
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e3a5f"/>
+    </linearGradient>
+    <linearGradient id="accent-band" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#60a5fa"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="680" height="300" rx="12" fill="url(#bg-grad)"/>
+
+  <!-- Subtle architectural grid lines -->
+  <g stroke="#334155" stroke-width="1" opacity="0.6">
+    <line x1="48" y1="70" x2="632" y2="70"/>
+    <line x1="48" y1="130" x2="632" y2="130"/>
+    <line x1="48" y1="190" x2="632" y2="190"/>
+    <line x1="48" y1="240" x2="632" y2="240"/>
+  </g>
+
+  <!-- Four regional geometric pillars (North 140, East 115, South 98, West 126) -->
+  <g>
+    <!-- North -->
+    <rect x="82" y="88" width="96" height="152" rx="6" fill="#2563eb" opacity="0.92"/>
+    <rect x="96" y="106" width="68" height="8" rx="4" fill="#bfdbfe"/>
+    <rect x="96" y="122" width="44" height="6" rx="3" fill="#93c5fd" opacity="0.8"/>
+    <text x="130" y="264" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" text-anchor="middle">NORTH · 140</text>
+
+    <!-- East -->
+    <rect x="218" y="114" width="96" height="126" rx="6" fill="#0284c7" opacity="0.92"/>
+    <rect x="232" y="132" width="68" height="8" rx="4" fill="#bae6fd"/>
+    <rect x="232" y="148" width="52" height="6" rx="3" fill="#7dd3fc" opacity="0.8"/>
+    <text x="266" y="264" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" text-anchor="middle">EAST · 115</text>
+
+    <!-- South -->
+    <rect x="354" y="134" width="96" height="106" rx="6" fill="#0ea5e9" opacity="0.88"/>
+    <rect x="368" y="152" width="68" height="8" rx="4" fill="#e0f2fe"/>
+    <rect x="368" y="168" width="40" height="6" rx="3" fill="#bae6fd" opacity="0.8"/>
+    <text x="402" y="264" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" text-anchor="middle">SOUTH · 98</text>
+
+    <!-- West -->
+    <rect x="490" y="102" width="96" height="138" rx="6" fill="#3b82f6" opacity="0.92"/>
+    <rect x="504" y="120" width="68" height="8" rx="4" fill="#dbeafe"/>
+    <rect x="504" y="136" width="56" height="6" rx="3" fill="#93c5fd" opacity="0.8"/>
+    <text x="538" y="264" fill="#e2e8f0" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" text-anchor="middle">WEST · 126</text>
+  </g>
+
+  <!-- Horizon ribbon & header label -->
+  <rect x="48" y="34" width="120" height="4" rx="2" fill="url(#accent-band)"/>
+  <text x="48" y="56" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="600" letter-spacing="0.06em">QUARTERLY REGIONAL OUTPUT · 479 PLACEHOLDER UNITS</text>
+</svg>

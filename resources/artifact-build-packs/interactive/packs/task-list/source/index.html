@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Adaptation: update document title and optional domain stylesheet after ./app.css -->
+  <title>Interactive List</title>
+  <link rel="stylesheet" href="./app.css">
+</head>
+<body>
+  <main class="app-shell">
+    <!-- Adaptation: customize heading, subtitle, and aria labels; preserve data-review-id -->
+    <header class="app-header" data-review-id="todo-header">
+      <div class="header-top">
+        <div class="header-title-group">
+          <div class="title-row">
+            <h1>Interactive List</h1>
+            <span id="progress-pill" class="pill" aria-live="polite">0 / 0 done</span>
+          </div>
+          <p class="subtitle">Shared interactive list · deterministic owner handler</p>
+        </div>
+        <div class="header-actions">
+          <button id="refresh-btn" type="button" class="btn btn-subtle" disabled>
+            <span class="btn-dot" aria-hidden="true"></span>
+            <span class="btn-label">Refresh</span>
+          </button>
+        </div>
+      </div>
+      <div class="progress-track" role="progressbar" aria-label="Completion progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track">
+        <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+      </div>
+    </header>
+
+    <div id="status-bar" class="status-bar" data-tone="neutral" role="status" aria-live="polite">
+      <span class="status-left">
+        <span id="status-dot" class="status-dot" aria-hidden="true"></span>
+        <span id="status-text">Waiting for Scion app bridge…</span>
+      </span>
+      <span id="rev-text" class="meta-badge">rev —</span>
+    </div>
+
+    <!-- Adaptation: optional selector controls (e.g. category <select>) can be placed before #new-task-input -->
+    <div id="add-form" class="add-form" role="group" aria-label="Add new item" data-review-id="add-task-form">
+      <label class="sr-only" for="new-task-input">New item title</label>
+      <input
+        id="new-task-input"
+        type="text"
+        maxlength="120"
+        placeholder="Add an item…"
+        autocomplete="off"
+        disabled
+      >
+      <button id="add-btn" type="button" class="btn btn-primary" disabled>
+        <span class="btn-dot" aria-hidden="true"></span>
+        <span class="btn-label">Add</span>
+      </button>
+    </div>
+
+    <div class="toolbar-bar" role="tablist" aria-label="Filter items">
+      <div class="filter-group">
+        <button type="button" class="filter-pill is-active" data-filter="all" role="tab" aria-selected="true" tabindex="0">
+          All <span class="filter-count" id="count-all">0</span>
+        </button>
+        <button type="button" class="filter-pill" data-filter="open" role="tab" aria-selected="false" tabindex="-1">
+          Open <span class="filter-count" id="count-open">0</span>
+        </button>
+        <button type="button" class="filter-pill" data-filter="done" role="tab" aria-selected="false" tabindex="-1">
+          Done <span class="filter-count" id="count-done">0</span>
+        </button>
+      </div>
+      <span id="capacity-text" class="meta-text">0 / 12 slots</span>
+    </div>
+
+    <section id="task-list-section" data-review-id="task-list-section" aria-label="List items">
+      <ul id="task-list" class="task-list">
+        <li class="empty-state">Waiting for persisted state from owner handler…</li>
+      </ul>
+    </section>
+
+    <footer class="app-footer" data-review-id="footer-controls">
+      <div class="footer-left">
+        <button id="clear-completed-btn" type="button" class="btn btn-subtle" disabled>
+          <span class="btn-dot" aria-hidden="true"></span>
+          <span class="btn-label">Clear Completed</span>
+        </button>
+      </div>
+      <div class="footer-right">
+        <span id="updated-text" class="meta-text">Updated: —</span>
+      </div>
+    </footer>
+  </main>
+
+  <script src="./scion-app-helper.js"></script>
+  <script src="./scion-optimistic-helper.js"></script>
+  <!-- Adaptation: load an optional config script setting window.TASK_LIST_CONFIG before ./app.js -->
+  <script src="./app.js"></script>
+</body>
+</html>

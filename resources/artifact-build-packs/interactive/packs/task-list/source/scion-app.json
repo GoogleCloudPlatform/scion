@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "entry": "index.html",
+  "state": {
+    "scope": "shared",
+    "fields": {
+      "task_count": { "type": "integer", "minimum": 0, "maximum": 12 },
+      "done_count": { "type": "integer", "minimum": 0, "maximum": 12 },
+      "last_updated": { "type": "string", "maxLength": 40 },
+      "slot_01_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_01_title": { "type": "string", "maxLength": 120 },
+      "slot_01_done": { "type": "boolean" },
+      "slot_02_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_02_title": { "type": "string", "maxLength": 120 },
+      "slot_02_done": { "type": "boolean" },
+      "slot_03_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_03_title": { "type": "string", "maxLength": 120 },
+      "slot_03_done": { "type": "boolean" },
+      "slot_04_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_04_title": { "type": "string", "maxLength": 120 },
+      "slot_04_done": { "type": "boolean" },
+      "slot_05_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_05_title": { "type": "string", "maxLength": 120 },
+      "slot_05_done": { "type": "boolean" },
+      "slot_06_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_06_title": { "type": "string", "maxLength": 120 },
+      "slot_06_done": { "type": "boolean" },
+      "slot_07_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_07_title": { "type": "string", "maxLength": 120 },
+      "slot_07_done": { "type": "boolean" },
+      "slot_08_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_08_title": { "type": "string", "maxLength": 120 },
+      "slot_08_done": { "type": "boolean" },
+      "slot_09_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_09_title": { "type": "string", "maxLength": 120 },
+      "slot_09_done": { "type": "boolean" },
+      "slot_10_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_10_title": { "type": "string", "maxLength": 120 },
+      "slot_10_done": { "type": "boolean" },
+      "slot_11_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_11_title": { "type": "string", "maxLength": 120 },
+      "slot_11_done": { "type": "boolean" },
+      "slot_12_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_12_title": { "type": "string", "maxLength": 120 },
+      "slot_12_done": { "type": "boolean" }
+    }
+  },
+  "actions": [
+    {
+      "name": "toggle_task",
+      "label": "Toggle task completion",
+      "mode": "typed",
+      "input": {
+        "task_id": { "type": "integer", "minimum": 1, "maximum": 999999 }
+      },
+      "output": {
+        "summary": { "type": "string", "maxLength": 500 },
+        "task_id": { "type": "integer", "minimum": 1, "maximum": 999999 },
+        "done": { "type": "boolean" },
+        "done_count": { "type": "integer", "minimum": 0, "maximum": 12 },
+        "total_count": { "type": "integer", "minimum": 0, "maximum": 12 }
+      }
+    },
+    {
+      "name": "add_task",
+      "label": "Add a new task",
+      "mode": "typed",
+      "input": {
+        "title": { "type": "string", "maxLength": 120 }
+      },
+      "output": {
+        "summary": { "type": "string", "maxLength": 500 },
+        "task_id": { "type": "integer", "minimum": 1, "maximum": 999999 },
+        "total_count": { "type": "integer", "minimum": 0, "maximum": 12 }
+      }
+    },
+    {
+      "name": "delete_task",
+      "label": "Delete a task",
+      "mode": "typed",
+      "confirmation": "always",
+      "input": {
+        "task_id": { "type": "integer", "minimum": 1, "maximum": 999999 }
+      },
+      "output": {
+        "summary": { "type": "string", "maxLength": 500 },
+        "deleted_id": { "type": "integer", "minimum": 1, "maximum": 999999 },
+        "total_count": { "type": "integer", "minimum": 0, "maximum": 12 }
+      }
+    },
+    {
+      "name": "clear_completed",
+      "label": "Clear completed tasks",
+      "mode": "typed",
+      "confirmation": "always",
+      "input": {},
+      "output": {
+        "summary": { "type": "string", "maxLength": 500 },
+        "removed_count": { "type": "integer", "minimum": 0, "maximum": 12 },
+        "remaining_count": { "type": "integer", "minimum": 0, "maximum": 12 }
+      }
+    },
+    {
+      "name": "refresh_list",
+      "label": "Refresh task list",
+      "mode": "typed",
+      "input": {},
+      "output": {
+        "summary": { "type": "string", "maxLength": 500 },
+        "done_count": { "type": "integer", "minimum": 0, "maximum": 12 },
+        "total_count": { "type": "integer", "minimum": 0, "maximum": 12 }
+      }
+    }
+  ]
+}
