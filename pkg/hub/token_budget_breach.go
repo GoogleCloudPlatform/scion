@@ -2017,28 +2017,84 @@ func (d *budgetInterventionDeps) ResolveExhaustedScopeCrossing(
 	}, nil
 }
 
-// FindRunningAgentsInScope enumerates running agents currently in scope of an
-// exhausted rule crossing.
-func (d *budgetInterventionDeps) FindRunningAgentsInScope(
+// ListRunningAgentsForReconcile performs a single pass over all running
+// non-shell agents, resolving each agent's run attribution once and — when
+// needGroups is true — batch-resolving effective group memberships for all
+// distinct billing users once via GetEffectiveGroupsForUsers.
+func (d *budgetInterventionDeps) ListRunningAgentsForReconcile(
 	ctx context.Context,
-	crossing usagequota.InterventionCrossing,
-) ([]usagequota.InterventionCandidate, error) {
-	if d.h == nil {
+	needGroups bool,
+) ([]usagequota.RunningAgentSnapshot, error) {
+	if d.h == nil || d.h.store == nil {
 		return nil, nil
 	}
-	cands, err := d.h.findRunningAgentsInScope(ctx, BudgetThresholdCrossing{
-		ScopeKind:      crossing.ScopeKind,
-		ScopeID:        crossing.ScopeID,
-		ProjectScopeID: crossing.ProjectScopeID,
-	})
-	if err != nil {
-		return nil, err
+	var (
+		out      []usagequota.RunningAgentSnapshot
+		userSeen map[string]struct{}
+		userIDs  []string
+		cursor   string
+	)
+	if needGroups {
+		userSeen = make(map[string]struct{})
 	}
-	out := make([]usagequota.InterventionCandidate, len(cands))
-	for i := range cands {
-		out[i] = usagequota.InterventionCandidate{
-			Agent:      cands[i].agent,
-			Generation: cands[i].generation,
+	filter := store.AgentFilter{
+		Phase: string(state.PhaseRunning),
+	}
+	for {
+		res, err := d.h.store.ListAgents(ctx, filter, store.ListOptions{
+			Limit:          budgetAgentListPageSize,
+			Cursor:         cursor,
+			SkipTotalCount: true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list running agents for reconcile: %w", err)
+		}
+		for i := range res.Items {
+			a := res.Items[i]
+			if !a.DeletedAt.IsZero() || a.Phase != string(state.PhaseRunning) || isShellAgent(&a) || a.RunID == "" {
+				continue
+			}
+			var (
+				billingUserID string
+				generation    int
+			)
+			if attr, attrErr := d.h.store.GetRunAttribution(ctx, a.RunID); attrErr != nil {
+				if !errors.Is(attrErr, store.ErrNotFound) {
+					d.h.logger.Warn("quota intervention reconciler: failed to load run attribution",
+						"agent_id", a.ID, "run_id", a.RunID, "error", attrErr)
+				}
+			} else if attr != nil {
+				if attr.BillingUserID != nil {
+					billingUserID = *attr.BillingUserID
+				}
+				generation = attr.Generation
+			}
+			if needGroups && billingUserID != "" {
+				if _, ok := userSeen[billingUserID]; !ok {
+					userSeen[billingUserID] = struct{}{}
+					userIDs = append(userIDs, billingUserID)
+				}
+			}
+			out = append(out, usagequota.RunningAgentSnapshot{
+				Agent:         a,
+				Generation:    generation,
+				BillingUserID: billingUserID,
+			})
+		}
+		if res.NextCursor == "" || len(res.Items) == 0 {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	if needGroups && len(userIDs) > 0 {
+		effByUser, err := d.h.store.GetEffectiveGroupsForUsers(ctx, userIDs)
+		if err != nil {
+			return nil, fmt.Errorf("batch effective groups for reconcile: %w", err)
+		}
+		for i := range out {
+			if out[i].BillingUserID != "" {
+				out[i].GroupIDs = effByUser[out[i].BillingUserID]
+			}
 		}
 	}
 	return out, nil

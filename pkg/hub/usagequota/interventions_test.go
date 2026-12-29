@@ -36,21 +36,21 @@ import (
 )
 
 type fakeInterventionDeps struct {
-	st          store.Store
-	hubID       string
-	enabled     atomic.Bool
-	nowMu       sync.Mutex
-	now         time.Time
-	evalFn      func(ctx context.Context, agent *store.Agent, billingUserID string, now time.Time) (string, []store.QuotaInterventionRuleRef, error)
-	resolveFn   func(ctx context.Context, row *store.UsageBudgetState, now time.Time) (*InterventionCrossing, error)
-	findScopeFn func(ctx context.Context, crossing InterventionCrossing) ([]InterventionCandidate, error)
-	canSuspFn   func(ctx context.Context, agent *store.Agent) (bool, string)
-	stopBlkFn   func(agent *store.Agent) bool
-	noticeMu    sync.Mutex
-	notices     []string
-	noticeFn    func(ctx context.Context, agent *store.Agent, message string) error
-	suspFn      func(ctx context.Context, agent *store.Agent) (InterventionExecOutcome, string, error)
-	stopFn      func(ctx context.Context, agentID, runID string) (InterventionExecOutcome, string, error)
+	st            store.Store
+	hubID         string
+	enabled       atomic.Bool
+	nowMu         sync.Mutex
+	now           time.Time
+	evalFn        func(ctx context.Context, agent *store.Agent, billingUserID string, now time.Time) (string, []store.QuotaInterventionRuleRef, error)
+	resolveFn     func(ctx context.Context, row *store.UsageBudgetState, now time.Time) (*InterventionCrossing, error)
+	listRunningFn func(ctx context.Context, needGroups bool) ([]RunningAgentSnapshot, error)
+	canSuspFn     func(ctx context.Context, agent *store.Agent) (bool, string)
+	stopBlkFn     func(agent *store.Agent) bool
+	noticeMu      sync.Mutex
+	notices       []string
+	noticeFn      func(ctx context.Context, agent *store.Agent, message string) error
+	suspFn        func(ctx context.Context, agent *store.Agent) (InterventionExecOutcome, string, error)
+	stopFn        func(ctx context.Context, agentID, runID string) (InterventionExecOutcome, string, error)
 }
 
 func (f *fakeInterventionDeps) Store() store.Store             { return f.st }
@@ -79,9 +79,9 @@ func (f *fakeInterventionDeps) ResolveExhaustedScopeCrossing(ctx context.Context
 	}
 	return nil, nil
 }
-func (f *fakeInterventionDeps) FindRunningAgentsInScope(ctx context.Context, crossing InterventionCrossing) ([]InterventionCandidate, error) {
-	if f.findScopeFn != nil {
-		return f.findScopeFn(ctx, crossing)
+func (f *fakeInterventionDeps) ListRunningAgentsForReconcile(ctx context.Context, needGroups bool) ([]RunningAgentSnapshot, error) {
+	if f.listRunningFn != nil {
+		return f.listRunningFn(ctx, needGroups)
 	}
 	return nil, nil
 }
@@ -723,13 +723,11 @@ func TestInterventionCoordinator_ReconcileExhaustedScopesRecoversMissedSchedule(
 				Action:         store.TokenActionStopAndPause,
 			}, nil
 		},
-		findScopeFn: func(_ context.Context, crossing InterventionCrossing) ([]InterventionCandidate, error) {
-			if crossing.ScopeID != proj.ID {
-				return nil, nil
-			}
-			return []InterventionCandidate{
+		listRunningFn: func(_ context.Context, _ bool) ([]RunningAgentSnapshot, error) {
+			return []RunningAgentSnapshot{
 				{Agent: inScopeAg, Generation: 1},
 				{Agent: alreadyDoneAg, Generation: 1},
+				{Agent: outOfScopeAg, Generation: 1},
 			}, nil
 		},
 	}
@@ -848,11 +846,8 @@ func TestInterventionCoordinator_ReconcileExhaustedScopesPaginatesBeyond200Rows(
 				Action:         store.TokenActionStopAndPause,
 			}, nil
 		},
-		findScopeFn: func(_ context.Context, crossing InterventionCrossing) ([]InterventionCandidate, error) {
-			if crossing.ScopeID != targetProj.ID {
-				return nil, nil
-			}
-			return []InterventionCandidate{{Agent: targetAg, Generation: 1}}, nil
+		listRunningFn: func(_ context.Context, _ bool) ([]RunningAgentSnapshot, error) {
+			return []RunningAgentSnapshot{{Agent: targetAg, Generation: 1}}, nil
 		},
 	}
 	deps.enabled.Store(true)
@@ -882,4 +877,212 @@ func TestInterventionCoordinator_ReconcileExhaustedScopesPaginatesBeyond200Rows(
 	require.Len(t, rows2, 1)
 	assert.Equal(t, revBefore, rows2[0].Revision)
 	assert.Len(t, deps.notices, 1)
+}
+
+type countingReconcileStore struct {
+	store.Store
+	listAgentsCalls atomic.Int32
+	getAttrCalls    atomic.Int32
+	upsertCalls     atomic.Int32
+}
+
+func (s *countingReconcileStore) ListAgents(ctx context.Context, filter store.AgentFilter, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
+	s.listAgentsCalls.Add(1)
+	return s.Store.ListAgents(ctx, filter, opts)
+}
+
+func (s *countingReconcileStore) GetRunAttribution(ctx context.Context, runID string) (*store.RunAttribution, error) {
+	s.getAttrCalls.Add(1)
+	return s.Store.GetRunAttribution(ctx, runID)
+}
+
+func (s *countingReconcileStore) UpsertQuotaIntervention(ctx context.Context, req store.QuotaInterventionUpsertRequest) (*store.QuotaInterventionUpsertResult, error) {
+	s.upsertCalls.Add(1)
+	return s.Store.UpsertQuotaIntervention(ctx, req)
+}
+
+func TestInterventionCoordinator_ReconcileExhaustedScopesSinglePassScaling(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	base := entadapter.NewCompositeStore(client)
+	t.Cleanup(func() { _ = base.Close() })
+	cs := &countingReconcileStore{Store: base}
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "ScaleProj", Slug: "scale-proj"}
+	require.NoError(t, cs.CreateProject(ctx, proj))
+
+	def, err := cs.CreateLimitDefinition(ctx, &store.LimitDefinition{
+		ID:           uuid.NewString(),
+		Name:         store.LimitLLMUnitsPerUserWeek,
+		ResourceType: "llm_units",
+		Unit:         store.LimitUnitQuotaMillis,
+	})
+	require.NoError(t, err)
+
+	t0 := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+
+	// Seed 100 exhausted user scopes.
+	const numExhaustedUsers = 100
+	exhaustedUsers := make([]string, numExhaustedUsers)
+	for i := 0; i < numExhaustedUsers; i++ {
+		uid := "exhausted-user-" + uuid.NewString()
+		exhaustedUsers[i] = uid
+		_, err = cs.CreateUsageBudgetState(ctx, &store.UsageBudgetState{
+			LimitDefinitionID: def.ID,
+			ScopeKind:         store.UsageScopeKindUser,
+			ScopeID:           uid,
+			WindowStartUTC:    t0.Add(-24 * time.Hour),
+			WindowEndUTC:      t0.Add(24 * time.Hour),
+			State:             store.UsageBudgetStateExhausted,
+			ConsumedAtEval:    50_000,
+			CapAtEval:         50_000,
+		})
+		require.NoError(t, err)
+	}
+
+	// Seed 60 running agents: 10 belong to exhausted users, 50 belong to non-exhausted users.
+	const (
+		numMatchedAgents   = 10
+		numUnmatchedAgents = 50
+		totalAgents        = numMatchedAgents + numUnmatchedAgents
+	)
+	matchedAgentIDs := make([]string, 0, numMatchedAgents)
+	unmatchedAgentIDs := make([]string, 0, numUnmatchedAgents)
+	for i := 0; i < totalAgents; i++ {
+		uid := "other-user-" + uuid.NewString()
+		if i < numMatchedAgents {
+			uid = exhaustedUsers[i]
+		}
+		agID := uuid.NewString()
+		runID := "run-scale-" + agID[:8]
+		ag := &store.Agent{
+			ID:              agID,
+			Slug:            "scale-ag-" + agID[:8],
+			Name:            "scale-ag-" + agID[:8],
+			ProjectID:       proj.ID,
+			RuntimeBrokerID: "broker-1",
+			Phase:           string(state.PhaseRunning),
+			RunID:           runID,
+		}
+		require.NoError(t, cs.CreateAgent(ctx, ag))
+		_, err = cs.SetAgentRunID(ctx, ag.ID, runID, nil)
+		require.NoError(t, err)
+		uCopy := uid
+		_, err = cs.EnsureRunAttribution(ctx, &store.RunAttribution{
+			RunID:         runID,
+			AgentID:       ag.ID,
+			ProjectID:     proj.ID,
+			BillingUserID: &uCopy,
+			Generation:    1,
+			Harness:       "claude",
+			HarnessConfig: "claude",
+			CreatedAt:     t0,
+		})
+		require.NoError(t, err)
+		if i < numMatchedAgents {
+			matchedAgentIDs = append(matchedAgentIDs, ag.ID)
+		} else {
+			unmatchedAgentIDs = append(unmatchedAgentIDs, ag.ID)
+		}
+	}
+
+	// Helper mirroring production single-pass ListRunningAgentsForReconcile over cs.
+	singlePassList := func(ctx context.Context, _ bool) ([]RunningAgentSnapshot, error) {
+		var snaps []RunningAgentSnapshot
+		res, lErr := cs.ListAgents(ctx, store.AgentFilter{Phase: string(state.PhaseRunning)}, store.ListOptions{Limit: 200, SkipTotalCount: true})
+		if lErr != nil {
+			return nil, lErr
+		}
+		for _, a := range res.Items {
+			var billingUser string
+			var gen int
+			if attr, aErr := cs.GetRunAttribution(ctx, a.RunID); aErr == nil && attr != nil {
+				if attr.BillingUserID != nil {
+					billingUser = *attr.BillingUserID
+				}
+				gen = attr.Generation
+			}
+			snaps = append(snaps, RunningAgentSnapshot{
+				Agent:         a,
+				Generation:    gen,
+				BillingUserID: billingUser,
+			})
+		}
+		return snaps, nil
+	}
+
+	// 1. When all 100 exhausted rows are non-actionable (pause_new / notify_only),
+	// zero agent/attribution/upsert queries must execute.
+	deps := &fakeInterventionDeps{
+		st:    cs,
+		hubID: "hub-a",
+		now:   t0,
+		resolveFn: func(_ context.Context, row *store.UsageBudgetState, _ time.Time) (*InterventionCrossing, error) {
+			return &InterventionCrossing{
+				CrossingID:     "reconcile:" + row.ID,
+				LimitDefID:     row.LimitDefinitionID,
+				LimitName:      store.LimitLLMUnitsPerUserWeek,
+				Unit:           store.LimitUnitQuotaMillis,
+				ScopeKind:      row.ScopeKind,
+				ScopeID:        row.ScopeID,
+				WindowStartUTC: row.WindowStartUTC,
+				WindowEndUTC:   row.WindowEndUTC,
+				Consumed:       50_000,
+				Cap:            50_000,
+				Action:         store.TokenActionPauseNew,
+			}, nil
+		},
+		listRunningFn: singlePassList,
+	}
+	deps.enabled.Store(true)
+	coord := NewInterventionCoordinator(deps)
+	coord.SetGracePeriod(30 * time.Second)
+
+	n0, err := coord.ReconcileExhaustedScopes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n0)
+	assert.Equal(t, int32(0), cs.listAgentsCalls.Load(), "non-actionable exhausted rows must not list running agents")
+	assert.Equal(t, int32(0), cs.getAttrCalls.Load(), "non-actionable exhausted rows must not query run attributions")
+	assert.Equal(t, int32(0), cs.upsertCalls.Load(), "non-actionable exhausted rows must not upsert interventions")
+
+	// 2. When all 100 exhausted user scopes are stop_and_pause:
+	//    - ListAgents is called ONCE (not 100 times)
+	//    - GetRunAttribution is called <= totalAgents (60, not 100 * 60 = 6000)
+	//    - UpsertQuotaIntervention is called ONLY for the 10 matched pairs
+	deps.resolveFn = func(_ context.Context, row *store.UsageBudgetState, _ time.Time) (*InterventionCrossing, error) {
+		return &InterventionCrossing{
+			CrossingID:     "reconcile:" + row.ID,
+			LimitDefID:     row.LimitDefinitionID,
+			LimitName:      store.LimitLLMUnitsPerUserWeek,
+			Unit:           store.LimitUnitQuotaMillis,
+			ScopeKind:      row.ScopeKind,
+			ScopeID:        row.ScopeID,
+			WindowStartUTC: row.WindowStartUTC,
+			WindowEndUTC:   row.WindowEndUTC,
+			Consumed:       50_000,
+			Cap:            50_000,
+			Action:         store.TokenActionStopAndPause,
+		}, nil
+	}
+
+	n, err := coord.ReconcileExhaustedScopes(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, numMatchedAgents, n)
+	assert.Equal(t, int32(1), cs.listAgentsCalls.Load(), "running agents must be listed at most once per sweep")
+	assert.LessOrEqual(t, cs.getAttrCalls.Load(), int32(totalAgents), "GetRunAttribution must be called at most once per running agent")
+	assert.Equal(t, int32(numMatchedAgents), cs.upsertCalls.Load(), "UpsertQuotaIntervention must be called only for matched (scope, agent) pairs")
+	assert.Len(t, deps.notices, numMatchedAgents)
+
+	for _, id := range matchedAgentIDs {
+		rows, lErr := cs.ListQuotaInterventionsByAgent(ctx, id, 10)
+		require.NoError(t, lErr)
+		require.Len(t, rows, 1, "matched agent %s must have 1 pending intervention", id)
+		assert.Equal(t, store.QuotaInterventionStatusPending, rows[0].Status)
+		assert.Equal(t, store.TokenActionStopAndPause, rows[0].NoticedAction)
+	}
+	for _, id := range unmatchedAgentIDs {
+		rows, lErr := cs.ListQuotaInterventionsByAgent(ctx, id, 10)
+		require.NoError(t, lErr)
+		assert.Empty(t, rows, "out-of-scope agent %s must have no intervention", id)
+	}
 }

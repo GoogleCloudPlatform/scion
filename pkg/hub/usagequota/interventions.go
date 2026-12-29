@@ -101,6 +101,16 @@ type InterventionCandidate struct {
 	Generation int
 }
 
+// RunningAgentSnapshot is a single-pass snapshot of one eligible running
+// (non-shell, non-deleted, non-empty RunID) agent with its resolved run
+// attribution and (when requested) effective group memberships.
+type RunningAgentSnapshot struct {
+	Agent         store.Agent
+	Generation    int
+	BillingUserID string
+	GroupIDs      []string
+}
+
 // InterventionScheduleResult summarizes what ScheduleFromCrossing scheduled or skipped.
 type InterventionScheduleResult struct {
 	ToNotice             []NoticeTarget
@@ -140,9 +150,12 @@ type InterventionDeps interface {
 	// configured with a running-work action, or otherwise inapplicable.
 	ResolveExhaustedScopeCrossing(ctx context.Context, row *store.UsageBudgetState, now time.Time) (*InterventionCrossing, error)
 
-	// FindRunningAgentsInScope enumerates running agents currently in scope of
-	// an exhausted rule crossing.
-	FindRunningAgentsInScope(ctx context.Context, crossing InterventionCrossing) ([]InterventionCandidate, error)
+	// ListRunningAgentsForReconcile performs a single pass over running agents
+	// (skipping deleted, non-running, shell, and empty-RunID agents), resolving
+	// each agent's run attribution once and — only when needGroups is true —
+	// batch-resolving effective group memberships for distinct billing users
+	// once via GetEffectiveGroupsForUsers.
+	ListRunningAgentsForReconcile(ctx context.Context, needGroups bool) ([]RunningAgentSnapshot, error)
 
 	// CanSuspend checks whether agent is eligible for suspend_and_pause
 	// (never_suspend policy and runtime/harness resume capability). Never
@@ -777,11 +790,19 @@ func buildNoticeCrossingFromRefs(refs []store.QuotaInterventionRuleRef, action s
 	return crossing
 }
 
+type scopePairKey struct {
+	first  string
+	second string
+}
+
 // ReconcileExhaustedScopes sweeps active exhausted usage_budget_state rows
 // (unexpired window, no active override) and schedules/notices interventions
 // for any running agents in scope that were not yet scheduled (e.g., due to a
 // transient error or Hub crash between the budget-state CAS and the in-process
-// threshold-crossing hook). Repeated runs are idempotent via the unique
+// threshold-crossing hook). Runs in O(exhausted_rows + running_agents) via a
+// two-phase sweep: first indexing actionable running-work scopes, then doing
+// at most one pass over running agents (zero agent queries when no actionable
+// scopes exist). Repeated runs are idempotent via the unique
 // (agent_id, run_id, generation) key and terminal-row suppression.
 func (c *InterventionCoordinator) ReconcileExhaustedScopes(ctx context.Context) (int, error) {
 	if c == nil || c.deps == nil || !c.deps.OperationalQuotasEnabled() {
@@ -793,25 +814,33 @@ func (c *InterventionCoordinator) ReconcileExhaustedScopes(ctx context.Context) 
 	}
 
 	now := c.now()
+
+	// Phase 1: collect and index actionable running-work exhausted scopes in O(E).
 	var (
 		afterUpdatedAt *time.Time
 		afterID        string
-		scheduled      int
+		crossings      []InterventionCrossing
+		byAgent        = make(map[string][]int)
+		byProject      = make(map[string][]int)
+		byUser         = make(map[string][]int)
+		byUserProject  = make(map[scopePairKey][]int)
+		byGroup        = make(map[string][]int)
+		byGroupProject = make(map[scopePairKey][]int)
 	)
 	for page := 0; page < maxInterventionReconcilePages; page++ {
 		if ctx.Err() != nil {
-			return scheduled, ctx.Err()
+			return 0, ctx.Err()
 		}
 		rows, err := st.ListActiveExhaustedBudgetStates(ctx, now, afterUpdatedAt, afterID, defaultInterventionReconcileBatchSize)
 		if err != nil {
-			return scheduled, err
+			return 0, err
 		}
 		if len(rows) == 0 {
 			break
 		}
 		for _, row := range rows {
 			if ctx.Err() != nil {
-				return scheduled, ctx.Err()
+				return 0, ctx.Err()
 			}
 			crossing, rErr := c.deps.ResolveExhaustedScopeCrossing(ctx, row, now)
 			if rErr != nil {
@@ -822,21 +851,35 @@ func (c *InterventionCoordinator) ReconcileExhaustedScopes(ctx context.Context) 
 			if crossing == nil || !IsRunningWorkAction(crossing.Action) {
 				continue
 			}
-
-			cands, fErr := c.deps.FindRunningAgentsInScope(ctx, *crossing)
-			if fErr != nil {
-				c.logger().Warn("quota intervention reconciler failed to enumerate agents in scope",
-					"limit", crossing.LimitName, "scope_kind", crossing.ScopeKind, "scope_id", crossing.ScopeID, "error", fErr)
-				continue
-			}
-			if len(cands) == 0 {
-				continue
-			}
-
-			sched := c.ScheduleFromCrossing(ctx, *crossing, cands)
-			if len(sched.ToNotice) > 0 {
-				scheduled += len(sched.ToNotice)
-				c.DispatchNotices(ctx, *crossing, sched.ToNotice)
+			idx := len(crossings)
+			crossings = append(crossings, *crossing)
+			switch crossing.ScopeKind {
+			case store.UsageScopeKindAgent:
+				if crossing.ScopeID != "" {
+					byAgent[crossing.ScopeID] = append(byAgent[crossing.ScopeID], idx)
+				}
+			case store.UsageScopeKindProject:
+				if crossing.ScopeID != "" {
+					byProject[crossing.ScopeID] = append(byProject[crossing.ScopeID], idx)
+				}
+			case store.UsageScopeKindUser:
+				if crossing.ScopeID != "" {
+					byUser[crossing.ScopeID] = append(byUser[crossing.ScopeID], idx)
+				}
+			case store.UsageScopeKindUserProject:
+				if crossing.ScopeID != "" && crossing.ProjectScopeID != "" {
+					k := scopePairKey{first: crossing.ScopeID, second: crossing.ProjectScopeID}
+					byUserProject[k] = append(byUserProject[k], idx)
+				}
+			case store.UsageScopeKindGroup:
+				if crossing.ScopeID != "" {
+					if crossing.ProjectScopeID != "" {
+						k := scopePairKey{first: crossing.ScopeID, second: crossing.ProjectScopeID}
+						byGroupProject[k] = append(byGroupProject[k], idx)
+					} else {
+						byGroup[crossing.ScopeID] = append(byGroup[crossing.ScopeID], idx)
+					}
+				}
 			}
 		}
 		if len(rows) < defaultInterventionReconcileBatchSize {
@@ -846,6 +889,92 @@ func (c *InterventionCoordinator) ReconcileExhaustedScopes(ctx context.Context) 
 		t := last.UpdatedAt.UTC()
 		afterUpdatedAt = &t
 		afterID = last.ID
+	}
+
+	// Short-circuit: zero actionable running-work scopes => zero agent/attribution queries.
+	if len(crossings) == 0 {
+		return 0, nil
+	}
+
+	// Phase 2: single pass over running agents in O(A), matching in memory.
+	needGroups := len(byGroup) > 0 || len(byGroupProject) > 0
+	snapshots, err := c.deps.ListRunningAgentsForReconcile(ctx, needGroups)
+	if err != nil {
+		return 0, err
+	}
+	if len(snapshots) == 0 {
+		return 0, nil
+	}
+
+	matchedByCrossing := make(map[int][]InterventionCandidate)
+	addMatches := func(indices []int, cand InterventionCandidate) {
+		for _, idx := range indices {
+			matchedByCrossing[idx] = append(matchedByCrossing[idx], cand)
+		}
+	}
+
+	for _, snap := range snapshots {
+		if snap.Agent.ID == "" || snap.Agent.RunID == "" {
+			continue
+		}
+		cand := InterventionCandidate{
+			Agent:      snap.Agent,
+			Generation: snap.Generation,
+		}
+		if indices := byAgent[snap.Agent.ID]; len(indices) > 0 {
+			addMatches(indices, cand)
+		}
+		if indices := byProject[snap.Agent.ProjectID]; len(indices) > 0 {
+			addMatches(indices, cand)
+		}
+		if snap.BillingUserID == "" {
+			continue
+		}
+		if indices := byUser[snap.BillingUserID]; len(indices) > 0 {
+			addMatches(indices, cand)
+		}
+		if indices := byUserProject[scopePairKey{first: snap.BillingUserID, second: snap.Agent.ProjectID}]; len(indices) > 0 {
+			addMatches(indices, cand)
+		}
+		if needGroups && len(snap.GroupIDs) > 0 {
+			var seenGroups map[string]struct{}
+			if len(snap.GroupIDs) > 1 {
+				seenGroups = make(map[string]struct{}, len(snap.GroupIDs))
+			}
+			for _, gid := range snap.GroupIDs {
+				if gid == "" {
+					continue
+				}
+				if seenGroups != nil {
+					if _, dup := seenGroups[gid]; dup {
+						continue
+					}
+					seenGroups[gid] = struct{}{}
+				}
+				if indices := byGroup[gid]; len(indices) > 0 {
+					addMatches(indices, cand)
+				}
+				if indices := byGroupProject[scopePairKey{first: gid, second: snap.Agent.ProjectID}]; len(indices) > 0 {
+					addMatches(indices, cand)
+				}
+			}
+		}
+	}
+
+	scheduled := 0
+	for idx, crossing := range crossings {
+		if ctx.Err() != nil {
+			return scheduled, ctx.Err()
+		}
+		cands := matchedByCrossing[idx]
+		if len(cands) == 0 {
+			continue
+		}
+		sched := c.ScheduleFromCrossing(ctx, crossing, cands)
+		if len(sched.ToNotice) > 0 {
+			scheduled += len(sched.ToNotice)
+			c.DispatchNotices(ctx, crossing, sched.ToNotice)
+		}
 	}
 	return scheduled, nil
 }
