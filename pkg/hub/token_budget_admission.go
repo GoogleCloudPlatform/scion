@@ -483,6 +483,19 @@ func filterVisibleBudgetBlockers(
 			if !checkedEffGrp {
 				checkedEffGrp = true
 				effGroupSet = make(map[string]struct{})
+				if scoped, ok := identity.(*ScopedUserIdentity); ok {
+					if scoped == nil || !scoped.Ceiling().Allows("quota.read") {
+						return false
+					}
+					b := scoped.Boundary()
+					if !b.Valid() || !permissionEligibleForBoundary("quota.read", b.Kind) {
+						return false
+					}
+				}
+				live, liveErr := s.authzService.TestAdminPrincipalLive(ctx, ident.ID())
+				if liveErr != nil || !live {
+					return false
+				}
 				if s.store != nil {
 					if ids, err := s.store.GetEffectiveGroups(ctx, ident.ID()); err == nil {
 						for _, id := range ids {
