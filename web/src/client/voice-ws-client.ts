@@ -681,6 +681,15 @@ export class VoiceWSClient {
   }
 
   /**
+   * True only on scion.voice.v1.ext when the Hub echoed proactive,
+   * app_readiness_v1, and app_readiness_ack_v1 for this connection.
+   * Renegotiated on every connection; seq is never sent without this grant.
+   */
+  get appReadinessAckGranted(): boolean {
+    return this.appReadinessGranted && this.grantedCapabilities.includes('app_readiness_ack_v1');
+  }
+
+  /**
    * True only on scion.voice.v1.ext when the Hub echoed both proactive and
    * proactive_catchup_recap_v1 for this session. Renegotiated on every connection.
    */
@@ -784,7 +793,8 @@ export class VoiceWSClient {
       requestedCaps.includes('memory') ||
       requestedCaps.includes('continuity') ||
       requestedCaps.includes(DEBUG_TRANSCRIPT_CAPABILITY) ||
-      requestedCaps.includes('proactive_catchup_recap_v1')
+      requestedCaps.includes('proactive_catchup_recap_v1') ||
+      requestedCaps.includes('app_readiness_ack_v1')
         ? [...VOICE_WS_EXT_SUBPROTOCOLS]
         : [...VOICE_WS_SUBPROTOCOLS];
     let socket: WebSocket;
@@ -807,11 +817,15 @@ export class VoiceWSClient {
       const rawCapabilities = this.getCapabilities();
       const isExtSubprotocol = this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL;
       const hasProactive = rawCapabilities.includes('proactive');
+      const hasAppReadiness = rawCapabilities.includes('app_readiness_v1');
       // Extension-only capabilities are never requested without scion.voice.v1.ext
-      // (and proactive_catchup_recap_v1 also requires proactive).
+      // (proactive_catchup_recap_v1 requires proactive; app_readiness_ack_v1 also requires app_readiness_v1).
       const capabilities = rawCapabilities.filter((c) => {
         if (c === DEBUG_TRANSCRIPT_CAPABILITY) return isExtSubprotocol;
         if (c === 'proactive_catchup_recap_v1') return isExtSubprotocol && hasProactive;
+        if (c === 'app_readiness_ack_v1') {
+          return isExtSubprotocol && hasProactive && hasAppReadiness;
+        }
         return true;
       });
       const continuityHello =
@@ -1102,7 +1116,7 @@ export class VoiceWSClient {
     micState: VoiceMicState,
     timeoutMs?: number
   ): Promise<boolean> {
-    if (!this.isReady() || !this.appReadinessGranted) {
+    if (!this.isReady() || !this.appReadinessAckGranted) {
       return Promise.resolve(false);
     }
     const epoch = this.epoch;

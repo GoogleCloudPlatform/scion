@@ -1664,17 +1664,17 @@ describe('voice-protocol app.readiness', () => {
     ).toThrow();
   });
 
-  it('keeps app_readiness_v1 in hello only as a known capability', () => {
+  it('keeps app_readiness_v1 and app_readiness_ack_v1 in hello only as known capabilities', () => {
     const hello = JSON.parse(
       encodeClientMessage({
         v: 1,
         type: 'session.hello',
         client_kind: 'web',
         audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
-        capabilities: ['proactive', 'app_readiness_v1'],
+        capabilities: ['proactive', 'app_readiness_v1', 'app_readiness_ack_v1'],
       } as Parameters<typeof encodeClientMessage>[0])
     ) as { capabilities: string[] };
-    expect(hello.capabilities).toEqual(['proactive', 'app_readiness_v1']);
+    expect(hello.capabilities).toEqual(['proactive', 'app_readiness_v1', 'app_readiness_ack_v1']);
   });
 
   it('keeps proactive_catchup_recap_v1 in hello as a known capability and decodes proactive_catchup_recap playback.start', () => {

@@ -429,6 +429,7 @@ export type VoiceSessionCapability =
   | 'proactive'
   | 'proactive_catchup_recap_v1'
   | 'app_readiness_v1'
+  | 'app_readiness_ack_v1'
   | 'debug_transcript_v1';
 
 /** Spoken rendition kind for single-reply playback and captions (reply_renderer_v1). */
@@ -454,6 +455,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'proactive',
   'proactive_catchup_recap_v1',
   'app_readiness_v1',
+  'app_readiness_ack_v1',
   DEBUG_TRANSCRIPT_CAPABILITY,
 ]);
 

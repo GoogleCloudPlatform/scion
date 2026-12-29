@@ -121,8 +121,9 @@ func TestVoiceWS_AppReadinessAckOrderingAndFailClosed(t *testing.T) {
 		deps := newContinuityTestDeps()
 		ts := readinessWSHandler(t, true, deps)
 		conn := dialExtVoiceWS(t, ts, uuid.NewString(), SubprotocolV1Ext, SubprotocolV1)
-		writeLeaseWSControl(t, conn, readinessHello(voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityAppReadinessV1))
+		writeLeaseWSControl(t, conn, readinessHello(voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityAppReadinessV1, voiceproto.CapabilityAppReadinessAckV1))
 		ready := readLeaseUntilType[voiceproto.SessionReadyMessage](t, conn, voiceproto.TypeSessionReady)
+		require.True(t, slices.Contains(ready.Capabilities, voiceproto.CapabilityAppReadinessAckV1))
 
 		frame := readinessFrame(ready.Epoch)
 		frame.Seq = 1
@@ -137,7 +138,7 @@ func TestVoiceWS_AppReadinessAckOrderingAndFailClosed(t *testing.T) {
 		deps := newContinuityTestDeps()
 		ts := readinessWSHandler(t, true, deps)
 		conn := dialExtVoiceWS(t, ts, uuid.NewString(), SubprotocolV1Ext, SubprotocolV1)
-		writeLeaseWSControl(t, conn, readinessHello(voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityAppReadinessV1))
+		writeLeaseWSControl(t, conn, readinessHello(voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityAppReadinessV1, voiceproto.CapabilityAppReadinessAckV1))
 		ready := readLeaseUntilType[voiceproto.SessionReadyMessage](t, conn, voiceproto.TypeSessionReady)
 
 		// Hidden tab fails closed with ready=false.
@@ -166,7 +167,7 @@ func TestVoiceWS_AppReadinessAckOrderingAndFailClosed(t *testing.T) {
 		ts := readinessWSHandler(t, true, deps)
 		userID := uuid.NewString()
 		conn := dialExtVoiceWS(t, ts, userID, SubprotocolV1Ext, SubprotocolV1)
-		writeLeaseWSControl(t, conn, readinessHello(voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityAppReadinessV1))
+		writeLeaseWSControl(t, conn, readinessHello(voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityAppReadinessV1, voiceproto.CapabilityAppReadinessAckV1))
 		ready := readLeaseUntilType[voiceproto.SessionReadyMessage](t, conn, voiceproto.TypeSessionReady)
 
 		deps.SetStanding(userID, StandingRevoked)
@@ -174,5 +175,70 @@ func TestVoiceWS_AppReadinessAckOrderingAndFailClosed(t *testing.T) {
 		frame.Seq = 4
 		writeLeaseWSControl(t, conn, frame)
 		expectCloseCodeAndReason(t, conn, WSCloseUnauthorized, "unauthorized")
+	})
+}
+
+func TestVoiceWS_AppReadinessAckMixedVersionMatrix(t *testing.T) {
+	t.Run("old_web_new_hub_unsequenced_ok_seq_rejected", func(t *testing.T) {
+		deps := newContinuityTestDeps()
+		ts := readinessWSHandler(t, true, deps)
+		conn := dialExtVoiceWS(t, ts, uuid.NewString(), SubprotocolV1Ext, SubprotocolV1)
+		writeLeaseWSControl(t, conn, readinessHello(voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityAppReadinessV1))
+		ready := readLeaseUntilType[voiceproto.SessionReadyMessage](t, conn, voiceproto.TypeSessionReady)
+		require.True(t, slices.Contains(ready.Capabilities, voiceproto.CapabilityAppReadinessV1))
+		require.False(t, slices.Contains(ready.Capabilities, voiceproto.CapabilityAppReadinessAckV1))
+
+		// Unsequenced app.readiness works cleanly with no ack.
+		writeLeaseWSControl(t, conn, readinessFrame(ready.Epoch))
+		// Sequenced app.readiness without app_readiness_ack_v1 is a protocol error.
+		seqFrame := readinessFrame(ready.Epoch)
+		seqFrame.Seq = 1
+		writeLeaseWSControl(t, conn, seqFrame)
+		expectCloseCode(t, conn, websocket.CloseProtocolError)
+	})
+
+	t.Run("ack_without_base_readiness_not_granted", func(t *testing.T) {
+		deps := newContinuityTestDeps()
+		ts := readinessWSHandler(t, true, deps)
+		conn := dialExtVoiceWS(t, ts, uuid.NewString(), SubprotocolV1Ext, SubprotocolV1)
+		writeLeaseWSControl(t, conn, readinessHello(voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityAppReadinessAckV1))
+		ready := readLeaseUntilType[voiceproto.SessionReadyMessage](t, conn, voiceproto.TypeSessionReady)
+		require.False(t, slices.Contains(ready.Capabilities, voiceproto.CapabilityAppReadinessV1))
+		require.False(t, slices.Contains(ready.Capabilities, voiceproto.CapabilityAppReadinessAckV1))
+	})
+
+	t.Run("reconnect_losing_ack_grant_stops_allowing_seq", func(t *testing.T) {
+		deps := newContinuityTestDeps()
+		ts := readinessWSHandler(t, true, deps)
+		userID := uuid.NewString()
+
+		// Connection 1: both new -> granted, seq=1 acked.
+		conn1 := dialExtVoiceWS(t, ts, userID, SubprotocolV1Ext, SubprotocolV1)
+		writeLeaseWSControl(t, conn1, readinessHello(voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityAppReadinessV1, voiceproto.CapabilityAppReadinessAckV1))
+		ready1 := readLeaseUntilType[voiceproto.SessionReadyMessage](t, conn1, voiceproto.TypeSessionReady)
+		require.True(t, slices.Contains(ready1.Capabilities, voiceproto.CapabilityAppReadinessAckV1))
+		f1 := readinessFrame(ready1.Epoch)
+		f1.Seq = 1
+		writeLeaseWSControl(t, conn1, f1)
+		ack1 := readLeaseUntilType[voiceproto.AppReadinessAckMessage](t, conn1, voiceproto.TypeAppReadinessAck)
+		require.True(t, ack1.Ready)
+		_ = conn1.Close()
+
+		// Connection 2: resume same session WITHOUT app_readiness_ack_v1 -> grant lost.
+		conn2 := dialExtVoiceWS(t, ts, userID, SubprotocolV1Ext, SubprotocolV1)
+		hello2 := readinessHello(voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityAppReadinessV1)
+		hello2.SessionID = ready1.SessionID
+		writeLeaseWSControl(t, conn2, hello2)
+		ready2 := readLeaseUntilType[voiceproto.SessionReadyMessage](t, conn2, voiceproto.TypeSessionReady)
+		require.Equal(t, ready1.SessionID, ready2.SessionID)
+		require.Greater(t, ready2.Epoch, ready1.Epoch)
+		require.False(t, slices.Contains(ready2.Capabilities, voiceproto.CapabilityAppReadinessAckV1))
+
+		// Unsequenced readiness works; seq=2 fails closed with protocol error.
+		writeLeaseWSControl(t, conn2, readinessFrame(ready2.Epoch))
+		f2 := readinessFrame(ready2.Epoch)
+		f2.Seq = 2
+		writeLeaseWSControl(t, conn2, f2)
+		expectCloseCode(t, conn2, websocket.CloseProtocolError)
 	})
 }

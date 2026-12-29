@@ -1612,7 +1612,7 @@ describe('VoiceWSClient', () => {
     client.close('client_exit');
   });
 
-  it('sendAppReadinessWithAck correlates (epoch, seq) acks and fails closed on 4401 close', async () => {
+  it('sendAppReadinessWithAck requires app_readiness_ack_v1, correlates (epoch, seq) acks, and fails closed on 4401/reconnect grant loss', async () => {
     const sockets: FakeWebSocket[] = [];
     const client = new VoiceWSClient(
       {},
@@ -1622,14 +1622,45 @@ describe('VoiceWSClient', () => {
           sockets.push(s);
           return s as unknown as WebSocket;
         },
-        getCapabilities: () => ['proactive', 'app_readiness_v1'],
+        getCapabilities: () => ['proactive', 'app_readiness_v1', 'app_readiness_ack_v1'],
       }
     );
 
-    const pReady = client.connect();
+    // 1. New Web / Old Hub (only app_readiness_v1 echoed): never sends seq, resolves false.
+    const pOld = client.connect();
     sockets[0].protocol = 'scion.voice.v1.ext';
     sockets[0].triggerOpen();
+    expect(JSON.parse(sockets[0].sent[0] as string)).toMatchObject({
+      type: 'session.hello',
+      capabilities: ['proactive', 'app_readiness_v1', 'app_readiness_ack_v1'],
+    });
     sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_ack_old',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['proactive', 'app_readiness_v1'],
+      })
+    );
+    await pOld;
+    expect(client.appReadinessGranted).toBe(true);
+    expect(client.appReadinessAckGranted).toBe(false);
+    const sentBeforeOld = sockets[0].sent.length;
+    expect(await client.sendAppReadinessWithAck(true, true, 'mic_off')).toBe(false);
+    expect(sockets[0].sent.length).toBe(sentBeforeOld);
+    client.close('client_exit');
+
+    // 2. Both New (app_readiness_v1 + app_readiness_ack_v1 echoed): correlates (epoch, seq) acks.
+    const pReady = client.connect();
+    sockets[1].protocol = 'scion.voice.v1.ext';
+    sockets[1].triggerOpen();
+    sockets[1].triggerMessage(
       JSON.stringify({
         v: 1,
         type: 'session.ready',
@@ -1640,13 +1671,14 @@ describe('VoiceWSClient', () => {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
-        capabilities: ['proactive', 'app_readiness_v1'],
+        capabilities: ['proactive', 'app_readiness_v1', 'app_readiness_ack_v1'],
       })
     );
     await pReady;
+    expect(client.appReadinessAckGranted).toBe(true);
 
     const p1 = client.sendAppReadinessWithAck(true, true, 'mic_off');
-    const sent1 = JSON.parse(sockets[0].sent[sockets[0].sent.length - 1] as string) as {
+    const sent1 = JSON.parse(sockets[1].sent[sockets[1].sent.length - 1] as string) as {
       type: string;
       epoch: number;
       seq: number;
@@ -1656,24 +1688,50 @@ describe('VoiceWSClient', () => {
     expect(sent1.seq).toBe(1);
 
     // Mismatched seq does not settle p1; matching (epoch, seq) settles true.
-    sockets[0].triggerMessage(
+    sockets[1].triggerMessage(
       JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 2, seq: 99, ready: false })
     );
-    sockets[0].triggerMessage(
+    sockets[1].triggerMessage(
       JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 2, seq: 1, ready: true })
     );
     expect(await p1).toBe(true);
 
     // ready: false settles false.
     const p2 = client.sendAppReadinessWithAck(true, true, 'mic_off');
-    sockets[0].triggerMessage(
+    sockets[1].triggerMessage(
       JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 2, seq: 2, ready: false })
     );
     expect(await p2).toBe(false);
 
-    // 4401 close settles any in-flight ack promise false immediately.
+    // 4401 close settles any in-flight ack promise false immediately and drops grant.
     const p3 = client.sendAppReadinessWithAck(true, true, 'mic_off');
-    sockets[0].triggerClose(4401, 'unauthorized');
+    sockets[1].triggerClose(4401, 'unauthorized');
     expect(await p3).toBe(false);
+    expect(client.appReadinessAckGranted).toBe(false);
+
+    // 3. Reconnect losing grant (epoch 3 omits app_readiness_ack_v1): no sticky grant, no seq sent.
+    const pReconn = client.connect();
+    sockets[2].protocol = 'scion.voice.v1.ext';
+    sockets[2].triggerOpen();
+    sockets[2].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_ack_2',
+        epoch: 3,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['proactive', 'app_readiness_v1'],
+      })
+    );
+    await pReconn;
+    expect(client.appReadinessAckGranted).toBe(false);
+    const sentBeforeReconn = sockets[2].sent.length;
+    expect(await client.sendAppReadinessWithAck(true, true, 'mic_off')).toBe(false);
+    expect(sockets[2].sent.length).toBe(sentBeforeReconn);
+    client.close('client_exit');
   });
 });

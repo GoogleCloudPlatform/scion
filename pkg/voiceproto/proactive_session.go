@@ -96,6 +96,16 @@ func (s *Session) AppReadinessNegotiated() bool {
 	return s.appReadinessV1
 }
 
+// AppReadinessAckNegotiated reports whether app_readiness_ack_v1 was granted
+// for the current connected session epoch over SubprotocolV1Ext with
+// CapabilityProactive and CapabilityAppReadinessV1 negotiated. Cleared on
+// disconnect and renegotiated on every session.hello.
+func (s *Session) AppReadinessAckNegotiated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.connected && s.reconciled && s.appReadinessAckV1
+}
+
 // ProactiveCatchupRecapNegotiated reports whether proactive_catchup_recap_v1
 // was granted for the current connected session epoch over SubprotocolV1Ext
 // with CapabilityProactive negotiated. It is cleared on disconnect and

@@ -611,6 +611,7 @@ type Session struct {
 	proactiveAllowed        bool
 	proactiveNegotiated     bool
 	appReadinessV1          bool
+	appReadinessAckV1       bool
 	proactiveCatchupRecapV1 bool
 	// lastReadiness is the Hub receipt time of the latest valid positive
 	// app.readiness for the current epoch. It is independent of lastActivity
@@ -1056,6 +1057,7 @@ func (s *Session) Close() {
 	s.talking = false
 	s.connected = false
 	s.reconciled = false
+	s.appReadinessAckV1 = false
 	s.proactiveCatchupRecapV1 = false
 }
 
@@ -1155,6 +1157,7 @@ func (s *Session) disconnectLocked() {
 	s.talking = false
 	s.connected = false
 	s.reconciled = false
+	s.appReadinessAckV1 = false
 	s.proactiveCatchupRecapV1 = false
 }
 
@@ -1216,6 +1219,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.memoryNegotiated = s.extSubprotocol && s.memoryAllowed && hello.HasCapability(CapabilityMemory)
 	s.proactiveNegotiated = s.extSubprotocol && s.proactiveAllowed && hello.HasCapability(CapabilityProactive)
 	s.appReadinessV1 = s.proactiveNegotiated && hello.HasCapability(CapabilityAppReadinessV1)
+	s.appReadinessAckV1 = s.appReadinessV1 && hello.HasCapability(CapabilityAppReadinessAckV1)
 	s.proactiveCatchupRecapV1 = s.proactiveNegotiated && hello.HasCapability(CapabilityProactiveCatchupRecapV1)
 	s.lastReadiness = time.Time{}
 	s.micState = MicStateOff
@@ -1420,6 +1424,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		if s.appReadinessV1 {
 			granted = append(granted, CapabilityAppReadinessV1)
 		}
+		if s.appReadinessAckV1 {
+			granted = append(granted, CapabilityAppReadinessAckV1)
+		}
 		if s.proactiveCatchupRecapV1 {
 			granted = append(granted, CapabilityProactiveCatchupRecapV1)
 		}
@@ -1513,6 +1520,9 @@ func (s *Session) HandleAppReadiness(msg AppReadinessMessage) error {
 	}
 	if !s.appReadinessV1 {
 		return ErrAppReadinessNotNegotiated
+	}
+	if msg.Seq > 0 && !s.appReadinessAckV1 {
+		return ErrAppReadinessAckNotNegotiated
 	}
 	s.micState = msg.MicState
 	if msg.MicState == MicStateOff && s.activeInput == nil {
@@ -3137,6 +3147,7 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 	s.talking = false
 	s.connected = false
 	s.reconciled = false
+	s.appReadinessAckV1 = false
 	s.proactiveCatchupRecapV1 = false
 	s.returnedWithPending = s.pendingCountLocked() > 0
 	s.recordTimelineLocked(TimelineSessionClosed, s.generation, "", "", string(msg.Code))
@@ -3186,6 +3197,10 @@ func (s *Session) canEmitAudioLocked() bool {
 // ErrAppReadinessNotNegotiated reports an app.readiness frame on a session that
 // was not granted CapabilityAppReadinessV1.
 var ErrAppReadinessNotNegotiated = errors.New("app_readiness_v1 not negotiated")
+
+// ErrAppReadinessAckNotNegotiated reports a sequenced app.readiness frame
+// (seq > 0) on a session that was not granted CapabilityAppReadinessAckV1.
+var ErrAppReadinessAckNotNegotiated = errors.New("app_readiness_ack_v1 not negotiated")
 
 func (s *Session) requireEpochAndReconciledLocked(epoch uint64) error {
 	if !s.connected || !s.reconciled {

@@ -321,6 +321,7 @@ class SyntheticUnlockHub {
   delayNextReadinessFrames = false;
   grantProactiveCapability = true;
   grantAppReadinessCapability = true;
+  grantAppReadinessAckCapability = true;
   private delayedWsFrames: Array<Record<string, unknown>> = [];
   private activeUpdatePlayback = new Map<string, { updateId: string; generation: number }>();
 
@@ -448,6 +449,9 @@ class SyntheticUnlockHub {
             'continuity',
             ...(this.grantProactiveCapability ? ['proactive'] : []),
             ...(this.grantAppReadinessCapability ? ['app_readiness_v1'] : []),
+            ...(this.grantAppReadinessCapability && this.grantAppReadinessAckCapability
+              ? ['app_readiness_ack_v1']
+              : []),
             'play_retry_v1',
           ],
           play_retry_v1: true,

@@ -269,6 +269,8 @@ class SyntheticOrderedHub {
   visible = true;
   audioReady = true;
   lastReadinessMs: number | null = null;
+  grantAppReadinessAckCapability = true;
+  forceReadinessAckReady: boolean | null = null;
   delayNextReadinessFrames = false;
   private delayedWsFrames: Array<Record<string, unknown>> = [];
   private activeUpdatePlayback = new Map<string, { updateId: string; generation: number }>();
@@ -332,6 +334,11 @@ class SyntheticOrderedHub {
       return;
     }
     if (msg.type === 'app.readiness' && Number(msg.epoch ?? 0) === this.epoch) {
+      if (msg.seq !== undefined && !this.grantAppReadinessAckCapability) {
+        // Model old 456ff015 Hub behavior: unknown field "seq" closes the WS with protocol error.
+        this.socket?.close(1002, 'json: unknown field "seq"');
+        return;
+      }
       const vis = Boolean(msg.visible);
       const aud = Boolean(msg.audio_ready);
       const mic = typeof msg.mic_state === 'string' ? msg.mic_state : '';
@@ -344,13 +351,22 @@ class SyntheticOrderedHub {
         this.lastReadinessMs = Date.now();
         this.eventTimeline.push('hub:readiness_processed');
       }
-      if (typeof msg.seq === 'number' && msg.seq >= 1 && this.socket) {
+      if (
+        typeof msg.seq === 'number' &&
+        msg.seq >= 1 &&
+        this.grantAppReadinessAckCapability &&
+        this.socket
+      ) {
+        const ready =
+          this.forceReadinessAckReady !== null
+            ? this.forceReadinessAckReady
+            : this.visible && this.audioReady && this.lastReadinessMs !== null;
         this.socket.receiveJson({
           v: 1,
           type: 'app.readiness.ack',
           epoch: this.epoch,
           seq: msg.seq,
-          ready: this.visible && this.audioReady && this.lastReadinessMs !== null,
+          ready,
         });
       }
       return;
@@ -414,7 +430,13 @@ class SyntheticOrderedHub {
           idle_timeout_ms: 300_000,
           pending_count: this.updates.length,
           reconciled: true,
-          capabilities: ['continuity', 'proactive', 'app_readiness_v1', 'play_retry_v1'],
+          capabilities: [
+            'continuity',
+            'proactive',
+            'app_readiness_v1',
+            ...(this.grantAppReadinessAckCapability ? ['app_readiness_ack_v1'] : []),
+            'play_retry_v1',
+          ],
           play_retry_v1: true,
           continuation_id: 'vc_readiness_1',
           playback_owner: this.leaseOwner,
@@ -642,8 +664,14 @@ describe('voice-updates-panel ordered WS+HTTP output readiness', () => {
     setVisibility('visible');
   });
 
-  async function mountHarness(updates: VoiceProactiveUpdate[]) {
+  async function mountHarness(
+    updates: VoiceProactiveUpdate[],
+    opts?: { grantAppReadinessAckCapability?: boolean }
+  ) {
     const hub = new SyntheticOrderedHub(updates);
+    if (opts?.grantAppReadinessAckCapability !== undefined) {
+      hub.grantAppReadinessAckCapability = opts.grantAppReadinessAckCapability;
+    }
     hub.installFetch();
     const audioEngine = new ControllableAudioEngine();
     const controller = new VoiceController({
@@ -1230,6 +1258,100 @@ describe('voice-updates-panel ordered WS+HTTP output readiness', () => {
 
       expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(1);
       expect(statusBadgeText(panel, 'upd-stale-ack')).toBe('Played');
+      panel.remove();
+    }
+  });
+
+  it('CTRL-8: mixed-version matrix (new Web / old Hub, failed negotiated barrier never downgrades, and reconnect losing app_readiness_ack_v1)', async () => {
+    // (a) New Web / Old Hub (app_readiness_v1 without app_readiness_ack_v1):
+    // must NEVER send seq (which would close old Hub WS with 1002) and preserves legacy Play.
+    {
+      const { hub, audioEngine, controller, panel } = await mountHarness(
+        [makeUpdate({ id: 'upd-old-hub' })],
+        { grantAppReadinessAckCapability: false }
+      );
+      expect(controller.getState().connectionState).toBe('connected');
+
+      // Test both suspended recovery and running Play on old Hub.
+      audioEngine.triggerOutputInterruption();
+      const framesBefore = hub.receivedWireFrames.length;
+      playButton(panel, 'upd-old-hub')!.click();
+      await flushMicrotasks(24);
+      await panel.updateComplete;
+
+      const sentReadiness = hub.receivedWireFrames
+        .slice(framesBefore)
+        .filter((f) => f.type === 'app.readiness');
+      expect(sentReadiness.length).toBeGreaterThanOrEqual(1);
+      expect(sentReadiness.every((f) => f.seq === undefined)).toBe(true);
+      expect(controller.getState().connectionState).toBe('connected');
+      expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(1);
+      expect(statusBadgeText(panel, 'upd-old-hub')).toBe('Played');
+      panel.remove();
+    }
+
+    // (b) Both New + negotiated barrier fails (ready: false): NEVER downgrades to unsequenced Play.
+    {
+      const { hub, audioEngine, panel } = await mountHarness([
+        makeUpdate({ id: 'upd-no-downgrade', delivery_status: 'catch_up' }),
+      ]);
+      hub.forceReadinessAckReady = false;
+      const framesBefore = hub.receivedWireFrames.length;
+
+      playButton(panel, 'upd-no-downgrade')!.click();
+      await flushMicrotasks(24);
+      await panel.updateComplete;
+
+      const sentReadiness = hub.receivedWireFrames
+        .slice(framesBefore)
+        .filter((f) => f.type === 'app.readiness');
+      expect(sentReadiness).toHaveLength(1);
+      expect(typeof sentReadiness[0].seq).toBe('number');
+      expect(hub.actionPostRequests.filter((r) => r.body.action === 'play')).toHaveLength(0);
+      expect(audioEngine.renderedFrameCount).toBe(0);
+      expect(playNoticeText(panel, 'upd-no-downgrade')).toBe(AUDIO_UNLOCK_FAILED_TEXT);
+      expect(statusBadgeText(panel, 'upd-no-downgrade')).toBe('Catch-up');
+      panel.remove();
+    }
+
+    // (c) Reconnect losing app_readiness_ack_v1 grant: epoch 1 uses seq, epoch 2 omits seq and stays connected.
+    {
+      const { hub, controller, panel } = await mountHarness([
+        makeUpdate({ id: 'upd-reconn-1' }),
+        makeUpdate({ id: 'upd-reconn-2', cursor_seq: 11 }),
+      ]);
+
+      // Epoch 1: app_readiness_ack_v1 granted -> sequenced readiness barrier.
+      const framesBefore1 = hub.receivedWireFrames.length;
+      playButton(panel, 'upd-reconn-1')!.click();
+      await flushMicrotasks(24);
+      await panel.updateComplete;
+      expect(
+        hub.receivedWireFrames
+          .slice(framesBefore1)
+          .some((f) => f.type === 'app.readiness' && typeof f.seq === 'number')
+      ).toBe(true);
+      expect(statusBadgeText(panel, 'upd-reconn-1')).toBe('Played');
+
+      // Reconnect to epoch 2 without app_readiness_ack_v1 (e.g. rolling deploy / old Hub).
+      hub.socket!.close(1006, 'network_drop');
+      await flushMicrotasks(8);
+      hub.epoch = 2;
+      hub.grantAppReadinessAckCapability = false;
+      await controller.connect({ claimPlayback: true });
+      await flushMicrotasks(16);
+
+      const framesBefore2 = hub.receivedWireFrames.length;
+      playButton(panel, 'upd-reconn-2')!.click();
+      await flushMicrotasks(24);
+      await panel.updateComplete;
+
+      const sent2 = hub.receivedWireFrames
+        .slice(framesBefore2)
+        .filter((f) => f.type === 'app.readiness');
+      expect(sent2.every((f) => f.seq === undefined)).toBe(true);
+      expect(controller.getState().connectionState).toBe('connected');
+      expect(statusBadgeText(panel, 'upd-reconn-2')).toBe('Played');
       panel.remove();
     }
   });

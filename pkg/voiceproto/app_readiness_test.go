@@ -154,3 +154,74 @@ func TestAppReadinessMessage_OptionalSeqAndAck(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleAppReadiness_AckCapabilityMatrix(t *testing.T) {
+	now := time.Now()
+	newSess := func(caps ...string) (*Session, SessionReadyMessage) {
+		s := NewSession(nil, nil, SessionConfig{SessionID: "vs_ack_mat", UserID: "u1", Clock: func() time.Time { return now }})
+		s.SetExtSubprotocol(true)
+		s.SetProactiveAllowed(true)
+		ready, err := s.HandleHello(context.Background(), SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+			Audio: DefaultAudioFormat(), Capabilities: caps, Visible: true, AudioReady: true,
+		})
+		if err != nil {
+			t.Fatalf("hello(%v): %v", caps, err)
+		}
+		return s, ready
+	}
+
+	// Old Web / New Hub: app_readiness_v1 without app_readiness_ack_v1.
+	sOld, rOld := newSess(CapabilityProactive, CapabilityAppReadinessV1)
+	if rOld.HasCapability(CapabilityAppReadinessAckV1) || sOld.AppReadinessAckNegotiated() {
+		t.Fatal("app_readiness_ack_v1 must not be granted without client offer")
+	}
+	if err := sOld.HandleAppReadiness(readinessMsg(sOld.Epoch(), true, true, MicStateOff)); err != nil {
+		t.Fatalf("unsequenced readiness on old web must succeed: %v", err)
+	}
+	seqMsg := readinessMsg(sOld.Epoch(), true, true, MicStateOff)
+	seqMsg.Seq = 1
+	if err := sOld.HandleAppReadiness(seqMsg); err != ErrAppReadinessAckNotNegotiated {
+		t.Fatalf("sequenced readiness without ack cap: err = %v, want ErrAppReadinessAckNotNegotiated", err)
+	}
+
+	// Ack capability offered without base app_readiness_v1: must NOT be granted.
+	sNoBase, rNoBase := newSess(CapabilityProactive, CapabilityAppReadinessAckV1)
+	if rNoBase.HasCapability(CapabilityAppReadinessAckV1) || sNoBase.AppReadinessAckNegotiated() {
+		t.Fatal("app_readiness_ack_v1 must require base app_readiness_v1")
+	}
+
+	// Both New: both granted, seq > 0 succeeds.
+	sNew, rNew := newSess(CapabilityProactive, CapabilityAppReadinessV1, CapabilityAppReadinessAckV1)
+	if !rNew.HasCapability(CapabilityAppReadinessAckV1) || !sNew.AppReadinessAckNegotiated() {
+		t.Fatal("both new must grant app_readiness_ack_v1")
+	}
+	seqNew := readinessMsg(sNew.Epoch(), true, true, MicStateOff)
+	seqNew.Seq = 1
+	if err := sNew.HandleAppReadiness(seqNew); err != nil {
+		t.Fatalf("sequenced readiness with ack cap: %v", err)
+	}
+
+	// Reconnect losing grant: disconnect clears grant; next hello without ack cap keeps it false.
+	sNew.Disconnect()
+	if sNew.AppReadinessAckNegotiated() {
+		t.Fatal("disconnect must clear AppReadinessAckNegotiated")
+	}
+	sNew.BeginTransportConnect()
+	rDrop, err := sNew.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, SessionID: "vs_ack_mat", ClientKind: ClientKindWeb,
+		Audio: DefaultAudioFormat(), Capabilities: []string{CapabilityProactive, CapabilityAppReadinessV1},
+		Visible: true, AudioReady: true,
+	})
+	if err != nil {
+		t.Fatalf("reconnect hello: %v", err)
+	}
+	if rDrop.HasCapability(CapabilityAppReadinessAckV1) || sNew.AppReadinessAckNegotiated() {
+		t.Fatal("reconnect without app_readiness_ack_v1 must not retain grant")
+	}
+	seqDrop := readinessMsg(sNew.Epoch(), true, true, MicStateOff)
+	seqDrop.Seq = 2
+	if err := sNew.HandleAppReadiness(seqDrop); err != ErrAppReadinessAckNotNegotiated {
+		t.Fatalf("seq after grant loss: err = %v, want ErrAppReadinessAckNotNegotiated", err)
+	}
+}

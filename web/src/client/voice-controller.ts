@@ -1118,6 +1118,7 @@ export class VoiceController {
               'proactive',
               'proactive_catchup_recap_v1',
               'app_readiness_v1',
+              'app_readiness_ack_v1',
             ];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
@@ -6319,9 +6320,9 @@ export class VoiceController {
   /**
    * Returns true iff explicit manual Play must run `prepareManualPlayOutput()`
    * before issuing the HTTP Play POST (suspended/interrupted output, ordered
-   * `app_readiness_v1` WS readiness barrier, pending Hub `audio_ready` sync,
+   * `app_readiness_ack_v1` WS readiness barrier, pending Hub `audio_ready` sync,
    * 4401 access-check gate, or hidden/away tab). Minimal engines without
-   * `isOutputRunning` or sessions without `app_readiness_v1` take the
+   * `isOutputRunning` or sessions without `app_readiness_ack_v1` take the
    * synchronous fast-path when output is already running.
    */
   needsManualPlayOutputUnlock(): boolean {
@@ -6332,7 +6333,7 @@ export class VoiceController {
     if (typeof this.audioEngine.isOutputRunning !== 'function') {
       return typeof this.audioEngine.resumePlaybackOutput === 'function';
     }
-    if (this.wsClient.appReadinessGranted && this.micState === 'mic_off') {
+    if (this.wsClient.appReadinessAckGranted && this.micState === 'mic_off') {
       return true;
     }
     return (
@@ -6574,7 +6575,7 @@ export class VoiceController {
       this.hubAudioReadySyncNeeded = false;
       this.audioReadyValue = true;
     }
-    if (this.wsClient.appReadinessGranted && this.micState === 'mic_off') {
+    if (this.wsClient.appReadinessAckGranted && this.micState === 'mic_off') {
       const elapsedMs = Math.max(0, Date.now() - startedAt);
       const remainingTimeoutMs = Math.max(1, effectiveTimeoutMs - elapsedMs);
       const acked = await this.wsClient.sendAppReadinessWithAck(

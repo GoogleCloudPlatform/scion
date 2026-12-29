@@ -818,6 +818,15 @@ const CapabilityProactive = "proactive"
 // unless it is echoed in session.ready.capabilities.
 const CapabilityAppReadinessV1 = "app_readiness_v1"
 
+// CapabilityAppReadinessAckV1 is the additive session capability that enables
+// sequenced app.readiness(seq) barriers and server app.readiness.ack responses
+// over SubprotocolV1Ext. It requires CapabilityAppReadinessV1 (which itself
+// requires SubprotocolV1Ext and CapabilityProactive) and is renegotiated on
+// every connection with no sticky grant across reconnect. Clients must never
+// send seq on app.readiness unless app_readiness_ack_v1 is echoed in
+// session.ready.capabilities.
+const CapabilityAppReadinessAckV1 = "app_readiness_ack_v1"
+
 // CapabilityProactiveCatchupRecapV1 is the composable session capability that
 // opts a client into grouped proactive catch-up recap speech. It requires
 // SubprotocolV1Ext and a granted CapabilityProactive: the Hub echoes it in
@@ -1503,7 +1512,7 @@ func (m AppReadinessMessage) Validate() error {
 }
 
 // AppReadinessAckMessage acknowledges an explicit app.readiness barrier
-// carrying seq > 0 under CapabilityAppReadinessV1. Ready reports whether the
+// carrying seq > 0 under CapabilityAppReadinessAckV1. Ready reports whether the
 // session's foreground readiness is active and fresh on the Hub.
 type AppReadinessAckMessage struct {
 	V     int         `json:"v"`
