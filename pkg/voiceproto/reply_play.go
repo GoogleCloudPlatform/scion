@@ -47,6 +47,10 @@ func (s *Session) ReplyPlayReady() <-chan struct{} {
 // PendingReplyPlay has been queued and ReplyPlayReady() signalled for
 // RunPendingReplyPlay.
 func (s *Session) AdmitDelayedReply(reply IncomingReply) (admitted bool, err error) {
+	return s.admitDelayedReply(reply, true)
+}
+
+func (s *Session) admitDelayedReply(reply IncomingReply, notifyWorker bool) (admitted bool, err error) {
 	if reply.MessageID == "" || reply.Sender == "" || reply.Project == "" || reply.Summary == "" {
 		return false, errors.New("incoming reply requires message_id, sender, project, and summary")
 	}
@@ -194,9 +198,11 @@ func (s *Session) AdmitDelayedReply(reply IncomingReply) (admitted bool, err err
 		MessageID: reply.MessageID,
 		CueRefID:  "arrival_cue_" + reply.MessageID,
 	}
-	select {
-	case s.replyPlayNotify <- struct{}{}:
-	default:
+	if notifyWorker {
+		select {
+		case s.replyPlayNotify <- struct{}{}:
+		default:
+		}
 	}
 	return true, nil
 }

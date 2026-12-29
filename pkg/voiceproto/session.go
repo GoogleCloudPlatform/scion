@@ -2555,7 +2555,7 @@ func (s *Session) ReconcileUnknownWithUtterance(ctx context.Context, requestID, 
 // non-blocking should call AdmitDelayedReply and drain RunPendingReplyPlay from
 // a bounded worker goroutine.
 func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) error {
-	admitted, err := s.AdmitDelayedReply(reply)
+	admitted, err := s.admitDelayedReply(reply, false)
 	if err != nil {
 		return err
 	}
