@@ -50,6 +50,8 @@ export interface CompactAppFeedback {
   icon: 'arrow-repeat' | 'check-circle' | 'exclamation-triangle';
   label: string;
   detail: string;
+  actionLabel?: string;
+  actionKind?: 'reconnect';
 }
 
 /**
@@ -96,6 +98,29 @@ export function describeCompactAppFeedback(
       detail: 'Sending action…',
     };
   }
+  if (app.sessionRecovering) {
+    return {
+      variant: 'progress',
+      icon: 'arrow-repeat',
+      label: 'Reconnecting…',
+      detail: 'Refreshing app session and saved state…',
+    };
+  }
+  if (app.bindingExpired) {
+    const detail =
+      app.sessionRecoveryError ||
+      'App session expired — no action was sent. Reconnect to refresh saved state before trying again.';
+    return {
+      variant: 'error',
+      icon: 'exclamation-triangle',
+      label: detail.toLowerCase().includes('disconnected')
+        ? 'Session disconnected'
+        : 'Session expired',
+      detail,
+      actionLabel: 'Reconnect',
+      actionKind: 'reconnect',
+    };
+  }
   if (app.statusError) {
     return {
       variant: 'error',
@@ -124,6 +149,9 @@ export function describeCompactAppFeedback(
       };
     }
     if (req.state === 'completed') {
+      if (!app.completedFeedbackVisible) {
+        return null;
+      }
       return {
         variant: 'success',
         icon: 'check-circle',

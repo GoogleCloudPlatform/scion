@@ -31,6 +31,7 @@ import {
   AUTO_CONFIRM_STORAGE_PREFIX,
   clearAllAutoConfirmStorage,
 } from '../../client/app-autoconfirm-storage.js';
+import { ResumeRefresh } from '../../client/resume-refresh.js';
 import {
   APP_ACTION_MODIFY,
   AppApiError,
@@ -68,6 +69,14 @@ export const AUTO_CONFIRM_BURST_WINDOW_MS = 60_000;
 export const AUTO_CONFIRM_PAUSED_BURST_REASON = 'Confirmation turned back on after rapid requests.';
 export const PROMPT_FREE_RATE_LIMIT_MESSAGE =
   'Too many rapid actions. Wait a moment before trying again.';
+export const TRANSIENT_SUCCESS_FEEDBACK_MS = 4_000;
+
+const SESSION_EXPIRED_IDLE_MESSAGE =
+  'App session expired — no action was sent. Reconnect to refresh saved state before trying again.';
+const SESSION_EXPIRED_ACTION_NOT_SENT_MESSAGE =
+  'App session expired — action was not sent. Reconnect to refresh saved state before trying again.';
+const SESSION_DISCONNECTED_MESSAGE =
+  'App session disconnected — no action was sent. Reconnect to refresh saved state before trying again.';
 
 const AUTO_CONFIRM_KEY_V1_PREFIX = `${AUTO_CONFIRM_STORAGE_PREFIX}v1:`;
 
@@ -145,12 +154,15 @@ export interface ArtifactAppStateSnapshot {
   reviewSupported: boolean;
   diagnostic: AppDiagnosticCode;
   bindingExpired: boolean;
+  sessionRecovering: boolean;
+  sessionRecoveryError: string;
   reviewGestureBlocking: boolean;
   pendingProposal: AppPendingProposal | null;
   submitting: boolean;
   unavailableRetry: boolean;
   dialogError: string;
   activeRequest: AppViewerRequestProjection | null;
+  completedFeedbackVisible: boolean;
   polling: boolean;
   statusError: string;
   panelOpen: boolean;
@@ -211,6 +223,10 @@ export class ArtifactAppController {
   private reviewSupported = false;
   private diagnostic: AppDiagnosticCode = '';
   private bindingExpired = false;
+  private sessionRecovering = false;
+  private sessionRecoveryError = '';
+  private sessionRecoveryPromise: Promise<void> | null = null;
+  private resumeRefresh: ResumeRefresh | null = null;
 
   private reviewGestureBlocking = false;
   private pendingProposal: AppPendingProposal | null = null;
@@ -219,6 +235,8 @@ export class ArtifactAppController {
   private dialogError = '';
 
   private activeRequest: AppViewerRequestProjection | null = null;
+  private completedFeedbackVisible = false;
+  private completedFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
   private activeCorrelationId = '';
   private activeMountId = '';
   private activeGeneration = 0;
@@ -277,12 +295,15 @@ export class ArtifactAppController {
       reviewSupported: this.reviewSupported,
       diagnostic: this.diagnostic,
       bindingExpired: this.bindingExpired,
+      sessionRecovering: this.sessionRecovering,
+      sessionRecoveryError: this.sessionRecoveryError,
       reviewGestureBlocking: this.reviewGestureBlocking,
       pendingProposal: this.pendingProposal,
       submitting: this.submitting,
       unavailableRetry: this.unavailableRetry,
       dialogError: this.dialogError,
       activeRequest: this.activeRequest,
+      completedFeedbackVisible: this.completedFeedbackVisible,
       polling: this.polling,
       statusError: this.statusError,
       panelOpen: this.panelOpen,
@@ -382,13 +403,14 @@ export class ArtifactAppController {
    */
   async submitModifyRequest(rawInstructions: string): Promise<boolean> {
     if (this.modifySubmitting) return false;
+    this.clearCompletedFeedback(false);
     if (!this.canModify || !this.appEnabled || !this.isCurrentVersion) {
       this.modifyError = safeAppErrorMessage('forbidden');
       this.emit();
       return false;
     }
     if (!this.binding || this.isBindingExpiredNow()) {
-      this.bindingExpired = true;
+      this.markBindingExpired(SESSION_EXPIRED_ACTION_NOT_SENT_MESSAGE, false);
       this.modifyError = safeAppErrorMessage('binding_expired');
       this.emit();
       return false;
@@ -436,6 +458,9 @@ export class ArtifactAppController {
       this.activeMountId = expectedMount;
       this.activeGeneration = expectedGen;
       this.panelOpen = true;
+      if (receipt.state === 'completed') {
+        this.showCompletedFeedback();
+      }
       this.emit();
 
       if (!isTerminalAppRequestState(receipt.state)) {
@@ -450,9 +475,7 @@ export class ArtifactAppController {
       this.modifySubmitting = false;
       const code = err instanceof AppApiError ? err.code : 'request_failed';
       if (code === 'binding_expired') {
-        this.bindingExpired = true;
-        this.binding = '';
-        this.appEnabled = false;
+        this.markBindingExpired(SESSION_EXPIRED_ACTION_NOT_SENT_MESSAGE, false);
       }
       if (err instanceof AppApiError && err.status === 403 && code === 'forbidden') {
         this.canModify = false;
@@ -547,6 +570,7 @@ export class ArtifactAppController {
     const gen = this.bridge.currentGeneration;
     this.mountId = mountId;
     this.generation = gen;
+    this.startResumeRefresh();
     this.emit();
 
     const loadCtrl = new AbortController();
@@ -593,12 +617,13 @@ export class ArtifactAppController {
   async confirmProposal(): Promise<void> {
     const p = this.pendingProposal;
     if (!p || this.submitting) return;
+    this.clearCompletedFeedback(false);
     if (p.mountId !== this.mountId || p.generation !== this.generation) {
       this.cancelPendingProposal('stale_mount');
       return;
     }
     if (!this.appEnabled || !this.binding || this.isBindingExpiredNow()) {
-      this.bindingExpired = true;
+      this.markBindingExpired(SESSION_EXPIRED_ACTION_NOT_SENT_MESSAGE, false);
       this.dialogError = safeAppErrorMessage('binding_expired');
       this.emit();
       return;
@@ -620,6 +645,7 @@ export class ArtifactAppController {
   async manualRetryProposal(): Promise<void> {
     const p = this.pendingProposal;
     if (!p || this.submitting || !this.unavailableRetry) return;
+    this.clearCompletedFeedback(false);
     if (p.mountId !== this.mountId || p.generation !== this.generation) {
       this.cancelPendingProposal('stale_mount');
       return;
@@ -672,30 +698,64 @@ export class ArtifactAppController {
    * any previous proposal.
    */
   async refreshBinding(): Promise<void> {
-    if (!this.artifactId || !this.mountId || !this.isCurrentVersion) return;
+    await this.recoverSession();
+  }
+
+  /**
+   * Single-flight session + saved-state recovery via `POST /app/load`.
+   * Never auto-resubmits any earlier proposal.
+   */
+  private recoverSession(): Promise<void> {
+    if (!this.artifactId || !this.mountId || !this.isCurrentVersion) {
+      return Promise.resolve();
+    }
+    if (this.sessionRecoveryPromise) {
+      return this.sessionRecoveryPromise;
+    }
     const expectedMount = this.mountId;
     const expectedGen = this.generation;
-    this.statusError = '';
-    this.emit();
-    try {
-      const res = await loadArtifactApp(this.artifactId, {
-        seq: this.seq,
-        mountId: expectedMount,
-        surface: 'web',
-      });
-      if (this.mountId !== expectedMount || this.generation !== expectedGen) return;
-      this.applyLoadResponse(res, expectedMount, expectedGen);
-    } catch (err) {
-      if (this.mountId !== expectedMount || this.generation !== expectedGen) return;
-      this.handleApiErrorAutoConfirmReset(err);
-      const code = err instanceof AppApiError ? err.code : 'request_failed';
-      this.statusError = safeAppErrorMessage(code);
-      if (err instanceof AppApiError && (err.status === 403 || err.status === 404)) {
+    let run: Promise<void> | null = null;
+    run = (async (): Promise<void> => {
+      this.sessionRecovering = true;
+      this.statusError = '';
+      this.emit();
+      try {
+        const res = await loadArtifactApp(this.artifactId, {
+          seq: this.seq,
+          mountId: expectedMount,
+          surface: 'web',
+        });
+        if (this.mountId !== expectedMount || this.generation !== expectedGen) return;
+        this.sessionRecovering = false;
+        this.applyLoadResponse(res, expectedMount, expectedGen);
+        if (res.enabled && !this.binding) {
+          this.bindingExpired = true;
+          this.sessionRecoveryError = SESSION_DISCONNECTED_MESSAGE;
+          this.emit();
+        }
+      } catch (err) {
+        if (this.mountId !== expectedMount || this.generation !== expectedGen) return;
+        this.sessionRecovering = false;
+        this.handleApiErrorAutoConfirmReset(err);
+        this.clearCompletedFeedback(false);
+        this.clearBindingTimer();
         this.appEnabled = false;
         this.binding = '';
+        this.bindingExpired = true;
+        if (err instanceof AppApiError && (err.status === 403 || err.status === 404)) {
+          this.sessionRecoveryError = `${safeAppErrorMessage(err.code)} No action was sent.`;
+        } else {
+          this.sessionRecoveryError = SESSION_DISCONNECTED_MESSAGE;
+        }
+        this.emit();
+      } finally {
+        if (this.sessionRecoveryPromise === run) {
+          this.sessionRecoveryPromise = null;
+        }
       }
-      this.emit();
-    }
+    })();
+    this.sessionRecoveryPromise = run;
+    return run;
   }
 
   /**
@@ -755,6 +815,8 @@ export class ArtifactAppController {
    */
   invalidate(reason: string): void {
     this.clearBindingTimer();
+    this.clearCompletedFeedback(false);
+    this.stopResumeRefresh();
     if (this.loadAbort) {
       this.loadAbort.abort();
       this.loadAbort = null;
@@ -781,11 +843,15 @@ export class ArtifactAppController {
     this.reviewSupported = false;
     this.diagnostic = '';
     this.bindingExpired = false;
+    this.sessionRecovering = false;
+    this.sessionRecoveryError = '';
+    this.sessionRecoveryPromise = null;
     this.pendingProposal = null;
     this.submitting = false;
     this.unavailableRetry = false;
     this.dialogError = '';
     this.activeRequest = null;
+    this.completedFeedbackVisible = false;
     this.activeCorrelationId = '';
     this.activeMountId = '';
     this.activeGeneration = 0;
@@ -858,6 +924,9 @@ export class ArtifactAppController {
 
       // Never send binding, requestId, credentials, or review data to the frame.
       this.bridge.sendAccepted(p.correlationId);
+      if (receipt.state === 'completed') {
+        this.showCompletedFeedback();
+      }
       this.emit();
 
       if (!isTerminalAppRequestState(receipt.state)) {
@@ -868,6 +937,7 @@ export class ArtifactAppController {
         return;
       }
       this.submitting = false;
+      this.clearCompletedFeedback(false);
       if (
         err instanceof AppApiError &&
         err.status === 503 &&
@@ -885,12 +955,12 @@ export class ArtifactAppController {
       this.unavailableRetry = false;
       this.dialogError = safeAppErrorMessage(code);
       if (code === 'binding_expired') {
-        this.bindingExpired = true;
-        this.binding = '';
-      }
-      this.handleApiErrorAutoConfirmReset(err);
-      if (fromPromptFree) {
-        this.statusError = safeAppErrorMessage(code);
+        this.markBindingExpired(SESSION_EXPIRED_ACTION_NOT_SENT_MESSAGE, false);
+      } else {
+        this.handleApiErrorAutoConfirmReset(err);
+        if (fromPromptFree) {
+          this.statusError = safeAppErrorMessage(code);
+        }
       }
       this.bridge.sendFailed(p.correlationId, code);
       this.emit();
@@ -986,6 +1056,11 @@ export class ArtifactAppController {
     if (unsettledCorrId) {
       this.activeCorrelationId = '';
     }
+    if (sameMount && req.state === 'completed') {
+      this.showCompletedFeedback();
+    } else {
+      this.clearCompletedFeedback(false);
+    }
     this.emit();
 
     if (!sameMount) {
@@ -1070,7 +1145,12 @@ export class ArtifactAppController {
     this.appVersionDetected =
       Boolean(res.enabled) || this.ownerDisplayName !== '' || this.actions.length > 0;
     this.binding = this.appEnabled && res.binding ? res.binding : '';
+    this.bindingExpiresAtMs = 0;
     this.bindingExpired = false;
+    this.sessionRecoveryError = '';
+    if (!this.appEnabled) {
+      this.clearCompletedFeedback(false);
+    }
     this.clearBindingTimer();
 
     if (this.binding && res.expiresAt) {
@@ -1081,15 +1161,7 @@ export class ArtifactAppController {
         this.bindingExpiryTimer = setTimeout(() => {
           this.bindingExpiryTimer = null;
           if (this.mountId !== mountId || this.generation !== gen) return;
-          this.binding = '';
-          this.bindingExpired = true;
-          this.appEnabled = false;
-          this.disableAutoConfirm(true, '');
-          if (this.pendingProposal) {
-            this.cancelPendingProposal('binding_expired');
-          } else {
-            this.emit();
-          }
+          this.markBindingExpired(SESSION_EXPIRED_IDLE_MESSAGE, true);
         }, delay);
       }
     }
@@ -1229,6 +1301,89 @@ export class ArtifactAppController {
     }
   }
 
+  private showCompletedFeedback(): void {
+    this.clearCompletedFeedback(false);
+    this.completedFeedbackVisible = true;
+    const expectedMount = this.mountId;
+    const expectedGen = this.generation;
+    this.completedFeedbackTimer = setTimeout(() => {
+      this.completedFeedbackTimer = null;
+      if (this.mountId !== expectedMount || this.generation !== expectedGen) return;
+      if (this.completedFeedbackVisible) {
+        this.completedFeedbackVisible = false;
+        this.emit();
+      }
+    }, TRANSIENT_SUCCESS_FEEDBACK_MS);
+  }
+
+  private clearCompletedFeedback(emitIfChanged: boolean): boolean {
+    if (this.completedFeedbackTimer !== null) {
+      clearTimeout(this.completedFeedbackTimer);
+      this.completedFeedbackTimer = null;
+    }
+    if (!this.completedFeedbackVisible) {
+      return false;
+    }
+    this.completedFeedbackVisible = false;
+    if (emitIfChanged) {
+      this.emit();
+    }
+    return true;
+  }
+
+  private markBindingExpired(reason: string, shouldEmit: boolean): void {
+    this.clearBindingTimer();
+    this.clearCompletedFeedback(false);
+    this.binding = '';
+    this.bindingExpired = true;
+    this.appEnabled = false;
+    this.sessionRecoveryError = reason;
+    this.disableAutoConfirm(true, '');
+    if (this.pendingProposal) {
+      this.cancelPendingProposal('binding_expired');
+    } else if (shouldEmit) {
+      this.emit();
+    }
+  }
+
+  private startResumeRefresh(): void {
+    this.stopResumeRefresh();
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      return;
+    }
+    this.resumeRefresh = new ResumeRefresh(
+      () => {
+        this.handleForegroundResume();
+      },
+      { minHiddenMs: 0 }
+    );
+    this.resumeRefresh.start();
+  }
+
+  private stopResumeRefresh(): void {
+    if (this.resumeRefresh) {
+      this.resumeRefresh.stop();
+      this.resumeRefresh = null;
+    }
+  }
+
+  private handleForegroundResume(): void {
+    if (
+      !this.artifactId ||
+      !this.mountId ||
+      !this.isCurrentVersion ||
+      this.bridgeTimedOut ||
+      Boolean(this.diagnostic) ||
+      this.loadAbort !== null
+    ) {
+      return;
+    }
+    if (!this.appVersionDetected && !this.appEnabled && !this.bindingExpired) {
+      return;
+    }
+    void this.recoverSession();
+  }
+
   private handleBridgeReady(ev: AppReadyEvent): void {
     if (ev.mountId !== this.mountId || ev.generation !== this.generation) return;
     this.bridgeReady = true;
@@ -1267,27 +1422,57 @@ export class ArtifactAppController {
     if (ev.mountId !== this.mountId || ev.generation !== this.generation) {
       return;
     }
-    if (!this.isCurrentVersion || !this.appEnabled || !this.binding || this.isBindingExpiredNow()) {
+    const clearedDone = this.clearCompletedFeedback(false);
+    if (
+      !this.isCurrentVersion ||
+      !this.appVersionDetected ||
+      this.bridgeTimedOut ||
+      Boolean(this.diagnostic)
+    ) {
       this.bridge.sendFailed(ev.correlationId, 'app_disabled');
+      if (clearedDone) this.emit();
+      return;
+    }
+    if (
+      this.bindingExpired ||
+      this.isBindingExpiredNow() ||
+      this.sessionRecovering ||
+      (!this.binding && this.sessionRecoveryError !== '')
+    ) {
+      this.markBindingExpired(SESSION_EXPIRED_ACTION_NOT_SENT_MESSAGE, false);
+      this.bridge.sendFailed(ev.correlationId, 'binding_expired');
+      this.emit();
+      if (!this.sessionRecovering) {
+        void this.recoverSession();
+      }
+      return;
+    }
+    if (!this.appEnabled || !this.binding) {
+      this.bridge.sendFailed(ev.correlationId, 'app_disabled');
+      if (clearedDone) this.emit();
       return;
     }
     if (this.reviewGestureBlocking) {
       this.bridge.sendDeclined(ev.correlationId, 'review_active');
+      if (clearedDone) this.emit();
       return;
     }
     // Hold at most one confirmation dialog at a time.
     if (this.pendingProposal !== null) {
       this.bridge.sendDeclined(ev.correlationId, 'busy');
+      if (clearedDone) this.emit();
       return;
     }
     const action = this.actions.find((a) => a.name === ev.action);
     if (!action) {
       this.bridge.sendFailed(ev.correlationId, 'unknown_action');
+      if (clearedDone) this.emit();
       return;
     }
     const validated = validateAndNormalizeAppInput(action, ev.input);
     if (!validated.ok) {
       this.bridge.sendFailed(ev.correlationId, validated.reason);
+      if (clearedDone) this.emit();
       return;
     }
 

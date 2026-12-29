@@ -1488,11 +1488,29 @@ export class ScionChatFilePreview extends LitElement {
             <span class="app-compact-status-text">${compactFeedback.label}</span>
           </span>`
         : nothing}
+      ${compactFeedback?.actionKind === 'reconnect' && compactFeedback.actionLabel
+        ? html`<button
+            type="button"
+            class="app-reconnect-btn"
+            title=${compactFeedback.detail}
+            aria-label=${`${compactFeedback.actionLabel} app session`}
+            data-app-toolbar-reconnect
+            ?disabled=${app.sessionRecovering}
+            @click=${this.onReconnectAppSession}
+          >
+            <sl-icon name="arrow-clockwise"></sl-icon>
+            <span>${compactFeedback.actionLabel}</span>
+          </button>`
+        : nothing}
     </span>`;
   }
 
   private onRestoreConfirmOn = (): void => {
     this.appController?.setAutoConfirm(false);
+  };
+
+  private onReconnectAppSession = (): void => {
+    void this.appController?.refreshBinding();
   };
 
   /**
@@ -1546,6 +1564,8 @@ export class ScionChatFilePreview extends LitElement {
               .appSupported=${this.appState.appSupported}
               .diagnostic=${this.appState.diagnostic}
               .bindingExpired=${this.appState.bindingExpired}
+              .sessionRecovering=${this.appState.sessionRecovering}
+              .sessionRecoveryError=${this.appState.sessionRecoveryError}
               .activeRequest=${this.appState.activeRequest}
               .polling=${this.appState.polling}
               .statusError=${this.appState.statusError}
@@ -2239,6 +2259,35 @@ export class ScionChatFilePreview extends LitElement {
       .app-confirm-off-btn:focus-visible {
         outline: 2px solid var(--scion-primary);
         outline-offset: 2px;
+      }
+      .app-reconnect-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        font: inherit;
+        font-size: 0.75rem;
+        font-weight: 600;
+        padding: 0.25rem 0.5rem;
+        border-radius: var(--scion-radius-sm);
+        border: 1px solid var(--scion-warning-border);
+        background: var(--scion-warning-bg);
+        color: var(--scion-warning-text);
+        cursor: pointer;
+        line-height: 1.25;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+      .app-reconnect-btn:hover {
+        background: var(--scion-action-hover-warning-bg);
+        border-color: var(--scion-warning-border);
+      }
+      .app-reconnect-btn:focus-visible {
+        outline: 2px solid var(--scion-primary);
+        outline-offset: 2px;
+      }
+      .app-reconnect-btn:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
       }
       .app-compact-status {
         display: inline-flex;

@@ -57,6 +57,8 @@ export class ScionAppPanel extends LitElement {
   @property({ type: Boolean }) appSupported = false;
   @property({ type: String }) diagnostic: AppDiagnosticCode = '';
   @property({ type: Boolean }) bindingExpired = false;
+  @property({ type: Boolean }) sessionRecovering = false;
+  @property({ type: String }) sessionRecoveryError = '';
   @property({ attribute: false }) activeRequest: AppViewerRequestProjection | null = null;
   @property({ type: Boolean }) polling = false;
   @property({ type: String }) statusError = '';
@@ -986,18 +988,20 @@ export class ScionAppPanel extends LitElement {
               <div class="notice-bar warning" role="status" data-app-binding-expired>
                 <span class="notice-bar-content">
                   <sl-icon name="exclamation-triangle"></sl-icon>
-                  <span
-                    >App session expired. Refresh the session or reload to run new actions.</span
-                  >
+                  <span>
+                    ${this.sessionRecoveryError ||
+                    'App session expired — no action was sent. Reconnect to refresh saved state before trying again.'}
+                  </span>
                 </span>
                 <button
                   type="button"
                   class="panel-btn"
                   data-app-refresh-session
+                  ?disabled=${this.sessionRecovering}
                   @click=${this.onRefreshSessionClick}
                 >
                   <sl-icon name="arrow-clockwise"></sl-icon>
-                  <span>Refresh session</span>
+                  <span>${this.sessionRecovering ? 'Reconnecting…' : 'Reconnect'}</span>
                 </button>
               </div>
             `
