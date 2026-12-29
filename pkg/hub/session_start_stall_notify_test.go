@@ -59,27 +59,32 @@ func TestSessionStartStall_OwnerFallbackAndDedup(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 29, 19, 0, 0, 0, time.UTC)
 
 	newStalledAgent := func(slug, createdBy, ownerID string) *store.Agent {
-		ts := fixedNow
 		ag := &store.Agent{
-			ID:                  api.NewUUID(),
-			Slug:                slug,
-			Name:                slug,
-			ProjectID:           projA.ID,
+			ID:                api.NewUUID(),
+			Slug:              slug,
+			Name:              slug,
+			ProjectID:         projA.ID,
+			Phase:             string(state.PhaseRunning),
+			Activity:          string(state.ActivityInitializing),
+			Message:           "Agent started",
+			CreatedBy:         createdBy,
+			OwnerID:           ownerID,
+			RuntimeBrokerID:   broker.ID,
+			AppliedConfig:     &store.AgentAppliedConfig{HarnessConfig: "codex"},
+			LastActivityEvent: fixedNow,
+			LastSeen:          fixedNow,
+		}
+		require.NoError(t, s.CreateAgent(ctx, ag))
+		require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
 			Phase:               string(state.PhaseRunning),
 			Activity:            string(state.ActivityStalled),
 			StalledFromActivity: string(state.ActivityInitializing),
 			StallReason:         &reason,
-			ActivitySince:       &ts,
 			Message:             "session_start_timeout: Please login @everyone `cmd`",
-			CreatedBy:           createdBy,
-			OwnerID:             ownerID,
-			RuntimeBrokerID:     broker.ID,
-			AppliedConfig:       &store.AgentAppliedConfig{HarnessConfig: "codex"},
-			LastActivityEvent:   fixedNow,
-			LastSeen:            fixedNow,
-		}
-		require.NoError(t, s.CreateAgent(ctx, ag))
-		return ag
+		}))
+		updated, err := s.GetAgent(ctx, ag.ID)
+		require.NoError(t, err)
+		return updated
 	}
 
 	dispatchStallEvent := func(nd *NotificationDispatcher, ag *store.Agent) {
@@ -221,12 +226,18 @@ func TestSessionStartStall_RestartFlapCooldown(t *testing.T) {
 	// Unresolvable creator/owner with no subscribers must NOT consume cooldown.
 	agUnresolved := &store.Agent{
 		ID: api.NewUUID(), Slug: "flap-agent", Name: "flap-agent", ProjectID: project.ID,
-		Phase: string(state.PhaseRunning), Activity: string(state.ActivityStalled),
-		StalledFromActivity: string(state.ActivityInitializing), StallReason: &reason,
-		ActivitySince: &currentNow, CreatedBy: api.NewUUID(), RuntimeBrokerID: broker.ID,
+		Phase: string(state.PhaseRunning), Activity: string(state.ActivityInitializing),
+		CreatedBy: api.NewUUID(), RuntimeBrokerID: broker.ID,
 		LastActivityEvent: currentNow, LastSeen: currentNow,
 	}
 	require.NoError(t, s.CreateAgent(ctx, agUnresolved))
+	require.NoError(t, s.UpdateAgentStatus(ctx, agUnresolved.ID, store.AgentStatusUpdate{
+		Phase:               string(state.PhaseRunning),
+		Activity:            string(state.ActivityStalled),
+		StalledFromActivity: string(state.ActivityInitializing),
+		StallReason:         &reason,
+		Message:             sessionstall.DefaultTimeoutMessage,
+	}))
 
 	sendStall := func(ag *store.Agent) {
 		evtData, err := json.Marshal(AgentStatusEvent{
@@ -242,33 +253,50 @@ func TestSessionStartStall_RestartFlapCooldown(t *testing.T) {
 		"unresolvable creator must not consume restart-flap cooldown")
 
 	// Now assign a valid owner and simulate 3 stall episodes across restart flaps.
-	agUnresolved.OwnerID = ownerID
-	require.NoError(t, s.UpdateAgent(ctx, agUnresolved))
+	agFetched, err := s.GetAgent(ctx, agUnresolved.ID)
+	require.NoError(t, err)
+	agFetched.OwnerID = ownerID
+	require.NoError(t, s.UpdateAgent(ctx, agFetched))
 
 	// Episode 1 at T0 -> notified.
-	sendStall(agUnresolved)
+	sendStall(agFetched)
 	notifs, err := s.GetNotifications(ctx, store.SubscriberTypeUser, ownerID, false)
 	require.NoError(t, err)
 	require.Len(t, notifs, 1, "episode 1 must notify owner")
 
+	// Simulate a restart cycle (starting -> running/initializing -> running/stalled)
+	// so the store stamps a fresh ActivitySince on the agent row.
+	restartAndStall := func() {
+		require.NoError(t, s.UpdateAgentStatus(ctx, agFetched.ID, store.AgentStatusUpdate{
+			Phase: string(state.PhaseStarting),
+		}))
+		require.NoError(t, s.UpdateAgentStatus(ctx, agFetched.ID, store.AgentStatusUpdate{
+			Phase:    string(state.PhaseRunning),
+			Activity: string(state.ActivityInitializing),
+			Message:  "Agent started",
+		}))
+		time.Sleep(2 * time.Millisecond)
+		require.NoError(t, s.UpdateAgentStatus(ctx, agFetched.ID, store.AgentStatusUpdate{
+			Phase:               string(state.PhaseRunning),
+			Activity:            string(state.ActivityStalled),
+			StalledFromActivity: string(state.ActivityInitializing),
+			StallReason:         &reason,
+			Message:             sessionstall.DefaultTimeoutMessage,
+		}))
+	}
+
 	// Episode 2 at T0 + 5m (new ActivitySince after restart) -> suppressed by 1h cooldown.
 	currentNow = currentNow.Add(5 * time.Minute)
-	ep2Since := currentNow
-	agUnresolved.ActivitySince = &ep2Since
-	require.NoError(t, s.UpdateAgent(ctx, agUnresolved))
-
-	sendStall(agUnresolved)
+	restartAndStall()
+	sendStall(agFetched)
 	notifs, err = s.GetNotifications(ctx, store.SubscriberTypeUser, ownerID, false)
 	require.NoError(t, err)
 	assert.Len(t, notifs, 1, "episode 2 within 1h cooldown must be suppressed")
 
 	// Episode 3 at T0 + 61m (past 1h cooldown) -> notified again.
 	currentNow = currentNow.Add(56 * time.Minute)
-	ep3Since := currentNow
-	agUnresolved.ActivitySince = &ep3Since
-	require.NoError(t, s.UpdateAgent(ctx, agUnresolved))
-
-	sendStall(agUnresolved)
+	restartAndStall()
+	sendStall(agFetched)
 	notifs, err = s.GetNotifications(ctx, store.SubscriberTypeUser, ownerID, false)
 	require.NoError(t, err)
 	assert.Len(t, notifs, 2, "episode 3 after 1h cooldown must notify owner again")
@@ -289,11 +317,19 @@ func TestSessionStartStall_ExperimentOffReadinessFailedLeavesConfirmedRowUntouch
 	confirmedAt := time.Now().UTC().Truncate(time.Microsecond)
 	ag := &store.Agent{
 		ID: api.NewUUID(), Slug: "off-confirmed", Name: "off-confirmed", ProjectID: project.ID,
-		Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking),
-		Message: "Session started", SessionConfirmedAt: &confirmedAt,
-		RuntimeBrokerID: broker.ID, LastSeen: confirmedAt,
+		Phase: string(state.PhaseRunning), Activity: string(state.ActivityInitializing),
+		Message: "Agent started", RuntimeBrokerID: broker.ID, LastSeen: confirmedAt,
 	}
 	require.NoError(t, s.CreateAgent(ctx, ag))
+	require.NoError(t, s.UpdateAgentStatus(ctx, ag.ID, store.AgentStatusUpdate{
+		Phase:          string(state.PhaseRunning),
+		Activity:       string(state.ActivityWorking),
+		Message:        "Session started",
+		ConfirmSession: true,
+	}))
+	before, err := s.GetAgent(ctx, ag.ID)
+	require.NoError(t, err)
+	require.NotNil(t, before.SessionConfirmedAt)
 
 	tok, ac, err := srv.agentTokenService.SignAgentToken(AgentTokenGrant{
 		AgentID: ag.ID, ProjectID: project.ID, Scopes: []AgentTokenScope{ScopeAgentStatusUpdate},

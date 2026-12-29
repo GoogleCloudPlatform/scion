@@ -833,7 +833,7 @@ func TestNotifyStoredMessageSenderFailed_ScheduleCreatorExperimentGated(t *testi
 			Recipient:        "agent:" + targetAgent.Slug,
 			RecipientID:      targetAgent.ID,
 			Msg:              "scheduled body",
-			Type:             messages.TypeInstruction,
+			Type:             messages.TypeSystem,
 			AgentID:          targetAgent.ID,
 			ScheduledEventID: evtID,
 			DispatchState:    store.MessageDispatchFailed,
