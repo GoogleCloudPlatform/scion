@@ -122,7 +122,7 @@ func ClassifyMismatch(approved, transcript string) MismatchSubreason {
 		return MismatchApprovedEmpty
 	}
 	exactWant, exactGot := exactTokens(approved), exactTokens(transcript)
-	if !numbersEqual(want, got) || !slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) || !slices.Equal(magnitudeOf(want), magnitudeOf(got)) {
+	if !numbersEqual(want, got) || !slices.Equal(numericSignsOf(approved), numericSignsOf(transcript)) || !slices.Equal(valueUnitsOf(exactWant), valueUnitsOf(exactGot)) || !slices.Equal(magnitudeOf(want), magnitudeOf(got)) {
 		// Spoken symbols such as "percent" never add numbers, so a number,
 		// unit, or magnitude difference is its own class.
 		return MismatchNumbers
