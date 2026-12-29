@@ -31,6 +31,12 @@ import (
 // whose length cannot be known, ends the stream. A message is forwarded
 // only once it is complete, so input split across reads or packed with
 // display requests never reaches the capture server in part.
+//
+// Only the viewer-to-guest direction is filtered. Guest-to-viewer bytes are
+// forwarded unchanged, including ServerCutText (the capture server sending
+// its clipboard to the viewer): the guest does not parse or strip them
+// in-stream. Watch therefore requires a qualified capture source that
+// guarantees no clipboard egress before capture wiring is enabled.
 
 // DenialKind classifies a viewer message the guest refused.
 type DenialKind string

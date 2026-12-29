@@ -346,8 +346,13 @@ func (c *Claims) validate() error {
 		return fmt.Errorf("%w: via %q does not carry stream kind %q", ErrVia, c.Via, c.Stream.Kind)
 	case c.Scope != nil && c.Via == "":
 		return fmt.Errorf("%w: scope without via", ErrInvalidClaims)
-	case c.Scope != nil:
-		return c.Scope.validate()
+	}
+	// A scope claim is checked for shape and never exempts a grant from the
+	// desktop pairing rule.
+	if c.Scope != nil {
+		if err := c.Scope.validate(); err != nil {
+			return err
+		}
 	}
 	return DesktopWatchPairing(c.Target, c.Stream, c.Via, !c.AuthzUntil.IsZero())
 }

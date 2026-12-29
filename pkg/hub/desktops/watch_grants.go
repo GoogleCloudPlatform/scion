@@ -411,6 +411,12 @@ func (w *WatchGrants) Issue(ctx context.Context, req WatchRequest) (*WatchGrant,
 // Renew rechecks everything Issue checks for the stream streamID opened
 // with open and, only if the stream's connection is still the bound, live
 // one, mints a renewal grant.
+//
+// open must be the Hub-held claims of the stream's open grant (the
+// WatchGrant.Claims Issue returned, kept by the Hub for that stream) or
+// claims re-verified from the open grant token with the Hub's own keys.
+// Never build it from client-supplied fields: the subject, project and
+// stream binding it carries decide whom the renewal authorizes.
 func (w *WatchGrants) Renew(ctx context.Context, desktopID string, open grant.Claims, streamID uint32) (*WatchRenewal, error) {
 	if open.Target.Kind != grant.TargetKindDesktop || open.Stream.Kind != grant.StreamKindDesktopWatch || open.Via != grant.ViaWatch || streamID == 0 || open.JTI == "" {
 		return nil, watchDenied(WatchMismatch, "not a desktop watch stream")

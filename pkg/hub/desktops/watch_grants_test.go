@@ -472,6 +472,51 @@ func TestWatchCompleteTargetIsNotAuthority(t *testing.T) {
 	})
 }
 
+// deadTransport reports the wrapped live view unchanged, except that while
+// dead is set the session's transport reads as ended although its relay
+// entry and registry row are still present and admissible.
+type deadTransport struct {
+	inner WatchLive
+	dead  atomic.Bool
+}
+
+func (d *deadTransport) GuestSession(ctx context.Context, sessionID string, want registry.Want) (WatchSession, error) {
+	s, err := d.inner.GuestSession(ctx, sessionID, want)
+	if d.dead.Load() {
+		s.Live = false
+	}
+	return s, err
+}
+
+// A registered but dead transport is refused even though every other
+// check (binding, epoch, relay generation, registry admission, durable
+// eligibility) holds; the same session with live transport is issued.
+func TestWatchRegisteredButDeadTransport(t *testing.T) {
+	e := newWatchEnv(t)
+	e.connect(t, e.node)
+	live := &deadTransport{inner: e.wg.Live}
+	e.wg.Live = live
+
+	g, err := e.wg.Issue(context.Background(), e.request())
+	require.NoError(t, err, "healthy transport")
+	_, ids, _, err := openWatch(t, e.node, g)
+	require.NoError(t, err)
+
+	live.dead.Store(true)
+	s, err := live.GuestSession(context.Background(), g.Claims.Target.SessionID, g.Want)
+	require.NoError(t, err)
+	require.True(t, s.Admission.Admissible, "the registry still admits the session")
+	require.Equal(t, g.Claims.Target.ConnectionEpoch, s.Record.ConnectionEpoch)
+	_, err = e.wg.Issue(context.Background(), e.request())
+	assertWatchDenied(t, err, WatchStaleConnection)
+	_, err = e.wg.Renew(context.Background(), e.desk.ID, g.Claims, ids.StreamID)
+	assertWatchDenied(t, err, WatchStaleConnection)
+
+	live.dead.Store(false)
+	_, err = e.wg.Issue(context.Background(), e.request())
+	require.NoError(t, err, "transport live again")
+}
+
 // A guest credential about to expire yields no grant.
 func TestWatchCredentialExpiryCaps(t *testing.T) {
 	e := newWatchEnv(t)
