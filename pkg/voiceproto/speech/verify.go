@@ -115,11 +115,12 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 		return VerifyPartial
 	}
 	if !ownerRepoBindingsMatch(wantText.spans, gotText.spans, want, got) ||
-		!editsAllowed(
+		!editsAllowedWithNeg(
 			want, got,
 			wantText.spanKeys, gotText.spanKeys,
 			wantText.homographKeys, gotText.homographKeys,
 			wantText.signKeys, gotText.signKeys,
+			wantText.negKeys, gotText.negKeys,
 		) {
 		return VerifyMismatch
 	}
@@ -147,6 +148,7 @@ type tokenizedText struct {
 	spanKeys      []string
 	homographKeys []string
 	signKeys      []string
+	negKeys       []string
 	spans         []ownerRepoSpan
 }
 
@@ -203,47 +205,74 @@ func tokenizeWithKeys(s string) tokenizedText {
 	var spanKeys []string
 	var homKeys []string
 	var signKeys []string
+	var negKeys []string
 	var spans []ownerRepoSpan
 
 	var pendingRaw []string
 	var pendingHom []string
 	var pendingSign []string
+	var pendingNeg []string
 	flushPending := func() {
 		if len(pendingRaw) == 0 {
 			return
 		}
 		pendingSpan := make([]string, len(pendingRaw))
-		fToks, fSpan, fHom, fSign := foldTokensWithKeys(pendingRaw, pendingSpan, pendingHom, pendingSign)
+		fToks, fSpan, fHom, fSign, fNeg := foldTokensWithNegKeys(pendingRaw, pendingSpan, pendingHom, pendingSign, pendingNeg)
 		toks = append(toks, fToks...)
 		spanKeys = append(spanKeys, fSpan...)
 		homKeys = append(homKeys, fHom...)
 		signKeys = append(signKeys, fSign...)
+		negKeys = append(negKeys, fNeg...)
 		pendingRaw = pendingRaw[:0]
 		pendingHom = pendingHom[:0]
 		pendingSign = pendingSign[:0]
+		pendingNeg = pendingNeg[:0]
 	}
 
-	for _, f := range fields {
-		fieldRaw, fieldHom, fieldSign := rawTokensInRange(rs, f.start, f.end)
+	var prevMeta standaloneFieldMeta
+	prevPendingIdx := -1
+	for idx, f := range fields {
+		fieldRaw, fieldHom, fieldSign, fieldNeg, fieldMeta := rawTokensInRange(rs, f.start, f.end)
 		if f.isSpan {
 			flushPending()
+			prevMeta = standaloneFieldMeta{}
+			prevPendingIdx = -1
 			fieldSpan := make([]string, len(fieldRaw))
 			for i := range fieldSpan {
 				fieldSpan[i] = f.spanKey
 			}
-			fToks, fSpan, fHom, fSign := foldTokensWithKeys(fieldRaw, fieldSpan, fieldHom, fieldSign)
+			fToks, fSpan, fHom, fSign, fNeg := foldTokensWithNegKeys(fieldRaw, fieldSpan, fieldHom, fieldSign, fieldNeg)
 			toks = append(toks, fToks...)
 			spanKeys = append(spanKeys, fSpan...)
 			homKeys = append(homKeys, fHom...)
 			signKeys = append(signKeys, fSign...)
+			negKeys = append(negKeys, fNeg...)
 			if len(fToks) > 0 {
 				spans = append(spans, ownerRepoSpan{key: f.spanKey, tokens: fToks})
 			}
 			continue
 		}
+		if fieldMeta.word == "cannot" && fieldMeta.leadingProseOK && fieldMeta.trailingProseOK {
+			fieldNeg[0] = negKeyExpanded
+		} else if fieldMeta.word == "not" && fieldMeta.noLeading && fieldMeta.trailingProseOK &&
+			idx > 0 && !fields[idx-1].isSpan && prevPendingIdx >= 0 &&
+			negativeExpandedAuxiliaries[prevMeta.word] &&
+			prevMeta.leadingProseOK && prevMeta.noTrailing &&
+			isHorizontalSpaceRange(rs, fields[idx-1].end, f.start) {
+			pendingNeg[prevPendingIdx] = negKeyExpanded
+			fieldNeg[0] = negKeyExpanded
+		}
 		pendingRaw = append(pendingRaw, fieldRaw...)
 		pendingHom = append(pendingHom, fieldHom...)
 		pendingSign = append(pendingSign, fieldSign...)
+		pendingNeg = append(pendingNeg, fieldNeg...)
+		if len(fieldNeg) == 1 && fieldMeta.word != "" {
+			prevMeta = fieldMeta
+			prevPendingIdx = len(pendingNeg) - 1
+		} else {
+			prevMeta = standaloneFieldMeta{}
+			prevPendingIdx = -1
+		}
 	}
 	flushPending()
 
@@ -252,6 +281,7 @@ func tokenizeWithKeys(s string) tokenizedText {
 		spanKeys:      spanKeys,
 		homographKeys: homKeys,
 		signKeys:      signKeys,
+		negKeys:       negKeys,
 		spans:         spans,
 	}
 }
@@ -278,27 +308,180 @@ var apostropheHomographWords = map[string]bool{
 	"wont":  true, // wont vs won't
 }
 
-func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string) {
+// negativeContractionExpansions is the closed 17-form table of whole-word
+// English negative contractions expanded in VerifyTranscript before apostrophe
+// stripping. "can't" maps to the single token ["cannot"] so it pairs strictly
+// with "cannot" and preserves the hold on spaced "can not" (which can affirm
+// ability in "can not only X but also Y"). Every entry requires a real ASCII
+// (') or Unicode right single quotation (’, U+2019) apostrophe.
+var negativeContractionExpansions = map[string][]string{
+	"didn't":    {"did", "not"},
+	"don't":     {"do", "not"},
+	"doesn't":   {"does", "not"},
+	"isn't":     {"is", "not"},
+	"aren't":    {"are", "not"},
+	"wasn't":    {"was", "not"},
+	"weren't":   {"were", "not"},
+	"hasn't":    {"has", "not"},
+	"haven't":   {"have", "not"},
+	"hadn't":    {"had", "not"},
+	"won't":     {"will", "not"},
+	"can't":     {"cannot"},
+	"wouldn't":  {"would", "not"},
+	"couldn't":  {"could", "not"},
+	"shouldn't": {"should", "not"},
+	"mustn't":   {"must", "not"},
+	"needn't":   {"need", "not"},
+}
+
+const (
+	negKeyContracted = "c"
+	negKeyExpanded   = "e"
+)
+
+// negativeExpandedAuxiliaries lists the 16 auxiliary words that pair with a
+// horizontally-separated standalone prose "not" to form the expanded side of
+// the two-token entries in negativeContractionExpansions. "can" is deliberately
+// omitted to preserve the spaced "can not" hold.
+var negativeExpandedAuxiliaries = map[string]bool{
+	"did":    true,
+	"do":     true,
+	"does":   true,
+	"is":     true,
+	"are":    true,
+	"was":    true,
+	"were":   true,
+	"has":    true,
+	"have":   true,
+	"had":    true,
+	"will":   true,
+	"would":  true,
+	"could":  true,
+	"should": true,
+	"must":   true,
+	"need":   true,
+}
+
+type standaloneFieldMeta struct {
+	word            string
+	leadingProseOK  bool
+	trailingProseOK bool
+	noLeading       bool
+	noTrailing      bool
+}
+
+func isContractionLeadingProsePunct(r rune) bool {
+	switch r {
+	case '"', '\'', '\u201c', '\u2018', '(', '[':
+		return true
+	}
+	return false
+}
+
+func isContractionTrailingProsePunct(r rune) bool {
+	switch r {
+	case '.', ',', ';', ':', '!', '?', '\u2026', '"', '\'', '\u201d', '\u2019', ')', ']':
+		return true
+	}
+	return false
+}
+
+func allLeadingProsePunct(rs []rune, start, curStart int) bool {
+	for i := start; i < curStart; i++ {
+		if !isContractionLeadingProsePunct(rs[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func allTrailingProsePunct(rs []rune, curEnd, end int) bool {
+	for i := curEnd; i < end; i++ {
+		if !isContractionTrailingProsePunct(rs[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHorizontalSpaceRange(rs []rune, start, end int) bool {
+	if start >= end {
+		return false
+	}
+	for i := start; i < end; i++ {
+		if !isHorizontalSpace(rs[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// isStandaloneProseContraction reports whether rs[curStart:curEnd] within the
+// whitespace-delimited field rs[start:end] is an uncorrupted contiguous whole
+// word (no internal punctuation was stripped, e.g. "do.n't") surrounded only
+// by ordinary prose punctuation (protecting identifier/code contexts such as
+// @can't, #can't, can't#123, can't@host, can’t:job, can't+build, can't.1,
+// can't=1, won't/ship, don't-merge, don't_retry, ptone/can't).
+func isStandaloneProseContraction(rs []rune, start, end, curStart, curEnd, aposLen int) bool {
+	if curStart < start || curEnd-curStart != aposLen {
+		return false
+	}
+	return allLeadingProsePunct(rs, start, curStart) && allTrailingProsePunct(rs, curEnd, end)
+}
+
+func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, []string, standaloneFieldMeta) {
 	var raw []string
 	var homographKeys []string
 	var signKeys []string
+	var negKeys []string
+	var meta standaloneFieldMeta
+	tokenCount := 0
 	var cur []rune
 	var curApos []rune
 	curStart := -1
-	flush := func() {
+	flush := func(curEnd int) {
 		if len(cur) > 0 {
 			tok := string(cur)
-			raw = append(raw, tok)
-			if apostropheHomographWords[tok] {
-				homographKeys = append(homographKeys, string(curApos))
+			aposTok := string(curApos)
+			if expanded, ok := negativeContractionExpansions[aposTok]; ok &&
+				isStandaloneProseContraction(rs, start, end, curStart, curEnd, len(curApos)) {
+				for _, et := range expanded {
+					raw = append(raw, et)
+					if apostropheHomographWords[et] {
+						homographKeys = append(homographKeys, et)
+					} else {
+						homographKeys = append(homographKeys, "")
+					}
+					signKeys = append(signKeys, "")
+					negKeys = append(negKeys, negKeyContracted)
+				}
+				meta = standaloneFieldMeta{}
 			} else {
-				homographKeys = append(homographKeys, "")
+				raw = append(raw, tok)
+				if apostropheHomographWords[tok] {
+					homographKeys = append(homographKeys, aposTok)
+				} else {
+					homographKeys = append(homographKeys, "")
+				}
+				if isNumberToken(tok) && curStart >= 0 {
+					signKeys = append(signKeys, unarySignBefore(rs, curStart))
+				} else {
+					signKeys = append(signKeys, "")
+				}
+				negKeys = append(negKeys, "")
+				if tokenCount == 0 && aposTok == tok && curStart >= start && curEnd-curStart == len(cur) {
+					meta = standaloneFieldMeta{
+						word:            tok,
+						leadingProseOK:  allLeadingProsePunct(rs, start, curStart),
+						trailingProseOK: allTrailingProsePunct(rs, curEnd, end),
+						noLeading:       curStart == start,
+						noTrailing:      curEnd == end,
+					}
+				} else {
+					meta = standaloneFieldMeta{}
+				}
 			}
-			if isNumberToken(tok) && curStart >= 0 {
-				signKeys = append(signKeys, unarySignBefore(rs, curStart))
-			} else {
-				signKeys = append(signKeys, "")
-			}
+			tokenCount++
 			cur = cur[:0]
 			curApos = curApos[:0]
 			curStart = -1
@@ -328,11 +511,11 @@ func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string) 
 			cur = append(cur, r) // decimals stay whole
 			curApos = append(curApos, r)
 		default:
-			flush()
+			flush(i)
 		}
 	}
-	flush()
-	return raw, homographKeys, signKeys
+	flush(end)
+	return raw, homographKeys, signKeys, negKeys, meta
 }
 
 func isSignPrefixCurrency(r rune) bool {
@@ -462,10 +645,16 @@ func foldNumbers(in []string) []string {
 // len(tokens) by construction. Any nil key slice is skipped; any non-nil key
 // slice whose length differs from len(raw) fails closed by returning nil.
 func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outSpanKeys, outHomKeys, outSignKeys []string) {
+	tokens, outSpanKeys, outHomKeys, outSignKeys, _ = foldTokensWithNegKeys(raw, spanKeys, homKeys, signKeys, nil)
+	return tokens, outSpanKeys, outHomKeys, outSignKeys
+}
+
+func foldTokensWithNegKeys(raw, spanKeys, homKeys, signKeys, negKeys []string) (tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys []string) {
 	if (spanKeys != nil && len(spanKeys) != len(raw)) ||
 		(homKeys != nil && len(homKeys) != len(raw)) ||
-		(signKeys != nil && len(signKeys) != len(raw)) {
-		return nil, nil, nil, nil
+		(signKeys != nil && len(signKeys) != len(raw)) ||
+		(negKeys != nil && len(negKeys) != len(raw)) {
+		return nil, nil, nil, nil, nil
 	}
 	tokens = make([]string, 0, len(raw))
 	if spanKeys != nil {
@@ -477,13 +666,16 @@ func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outS
 	if signKeys != nil {
 		outSignKeys = make([]string, 0, len(raw))
 	}
+	if negKeys != nil {
+		outNegKeys = make([]string, 0, len(raw))
+	}
 	keyAt := func(ks []string, i int) string {
 		if ks == nil {
 			return ""
 		}
 		return ks[i]
 	}
-	appendKeys := func(kSpan, kHom, kSign string) {
+	appendKeys := func(kSpan, kHom, kSign, kNeg string) {
 		if spanKeys != nil {
 			outSpanKeys = append(outSpanKeys, kSpan)
 		}
@@ -492,6 +684,9 @@ func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outS
 		}
 		if signKeys != nil {
 			outSignKeys = append(outSignKeys, kSign)
+		}
+		if negKeys != nil {
+			outNegKeys = append(outNegKeys, kNeg)
 		}
 	}
 	canFoldAcross := func(i int) bool {
@@ -502,6 +697,7 @@ func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outS
 		kSpan := keyAt(spanKeys, i)
 		kHom := keyAt(homKeys, i)
 		kSign := keyAt(signKeys, i)
+		kNeg := keyAt(negKeys, i)
 		if n, ok := tensWords[w]; ok {
 			if i+1 < len(raw) && canFoldAcross(i) {
 				if u, ok := onesWords[raw[i+1]]; ok && u >= 1 && u <= 9 {
@@ -515,11 +711,14 @@ func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outS
 					if kSign == "" {
 						kSign = keyAt(signKeys, i+1)
 					}
+					if kNeg == "" {
+						kNeg = keyAt(negKeys, i+1)
+					}
 					i++
 				}
 			}
 			tokens = append(tokens, strconv.Itoa(n))
-			appendKeys(kSpan, kHom, kSign)
+			appendKeys(kSpan, kHom, kSign, kNeg)
 			continue
 		}
 		if n, ok := onesWords[w]; ok {
@@ -534,16 +733,19 @@ func foldTokensWithKeys(raw, spanKeys, homKeys, signKeys []string) (tokens, outS
 				if kSign == "" {
 					kSign = keyAt(signKeys, i+1)
 				}
+				if kNeg == "" {
+					kNeg = keyAt(negKeys, i+1)
+				}
 				i++
 			}
 			tokens = append(tokens, strconv.Itoa(n))
-			appendKeys(kSpan, kHom, kSign)
+			appendKeys(kSpan, kHom, kSign, kNeg)
 			continue
 		}
 		tokens = append(tokens, w)
-		appendKeys(kSpan, kHom, kSign)
+		appendKeys(kSpan, kHom, kSign, kNeg)
 	}
-	return tokens, outSpanKeys, outHomKeys, outSignKeys
+	return tokens, outSpanKeys, outHomKeys, outSignKeys, outNegKeys
 }
 
 func isNumberToken(t string) bool {
@@ -818,7 +1020,7 @@ func polarityOf(ts []string) []string {
 }
 
 var negContractions = map[string]bool{
-	"dont": true, "doesnt": true, "didnt": true, "cant": true, "wont": true,
+	"dont": true, "doesnt": true, "didnt": true,
 	"isnt": true, "arent": true, "wasnt": true, "werent": true, "couldnt": true,
 	"wouldnt": true, "shouldnt": true, "hasnt": true, "havent": true,
 	"hadnt": true, "mustnt": true, "neednt": true, "aint": true,
@@ -1062,10 +1264,31 @@ func spanKeysCompatible(wantKey, gotKey string) bool {
 // occurrence. Any key-slice length mismatch fails closed (returns false without
 // panicking or shifting keys). It uses two rolling rows of O(len(got)) memory,
 // matching lcsLen.
+func negKeysCompatible(wantKey, gotKey string) bool {
+	if wantKey == negKeyContracted {
+		return gotKey == negKeyContracted || gotKey == negKeyExpanded
+	}
+	if gotKey == negKeyContracted {
+		return wantKey == negKeyContracted || wantKey == negKeyExpanded
+	}
+	return true
+}
+
 func editsAllowed(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys, wantSignKeys, gotSignKeys []string) bool {
+	return editsAllowedWithNeg(
+		want, got,
+		wantSpanKeys, gotSpanKeys,
+		wantHomographKeys, gotHomographKeys,
+		wantSignKeys, gotSignKeys,
+		make([]string, len(want)), make([]string, len(got)),
+	)
+}
+
+func editsAllowedWithNeg(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys, wantSignKeys, gotSignKeys, wantNegKeys, gotNegKeys []string) bool {
 	if len(wantSpanKeys) != len(want) || len(gotSpanKeys) != len(got) ||
 		len(wantHomographKeys) != len(want) || len(gotHomographKeys) != len(got) ||
-		len(wantSignKeys) != len(want) || len(gotSignKeys) != len(got) {
+		len(wantSignKeys) != len(want) || len(gotSignKeys) != len(got) ||
+		len(wantNegKeys) != len(want) || len(gotNegKeys) != len(got) {
 		return false
 	}
 	n, m := len(want), len(got)
@@ -1082,6 +1305,7 @@ func editsAllowed(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHo
 			if prev[j-1] && spanKeysCompatible(wantSpanKeys[i-1], gotSpanKeys[j-1]) &&
 				wantHomographKeys[i-1] == gotHomographKeys[j-1] &&
 				wantSignKeys[i-1] == gotSignKeys[j-1] &&
+				negKeysCompatible(wantNegKeys[i-1], gotNegKeys[j-1]) &&
 				(want[i-1] == got[j-1] || isApprovedSubstitution(want, i-1, got, j-1)) {
 				ok = true
 			} else if prev[j] && isApprovedSingleTokenEdit(want, i-1) {
