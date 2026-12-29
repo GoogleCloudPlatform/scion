@@ -92,6 +92,16 @@ func (s *VoiceContinuityStore) dbNowMsExpr() string {
 	return "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
 }
 
+// dbClockNowMsQuery returns a SQL query evaluating fresh database wall-clock
+// UTC epoch milliseconds (clock_timestamp() on PostgreSQL rather than NOW() /
+// transaction_timestamp(), so post-lock checks reflect post-wait time).
+func (s *VoiceContinuityStore) dbClockNowMsQuery() string {
+	if s.isPG() {
+		return "SELECT CAST(FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) AS BIGINT)"
+	}
+	return "SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
+}
+
 type voiceContTx struct {
 	tx     *sql.Tx
 	client *ent.Client
@@ -995,13 +1005,15 @@ func (s *VoiceContinuityStore) VerifyLeaseInTx(ctx context.Context, tx *sql.Tx, 
 			return fmt.Errorf("voice continuity store: acquire sqlite write lock in tx: %w", err)
 		}
 	}
+	// Lock the lease row by primary key first, then evaluate fresh DB wall-clock
+	// time (clock_timestamp() on Postgres) AFTER the lock is held. Putting
+	// expires_at_ms > NOW() in the WHERE clause is unsafe on PostgreSQL because
+	// NOW() is frozen at transaction start and LockRows does not re-evaluate
+	// WHERE on an unmodified tuple after a lock wait.
 	q := fmt.Sprintf(`SELECT device_id, generation, expires_at_ms
 FROM voice_playback_leases
-WHERE owner_user_id = %s
-  AND device_id = %s
-  AND generation = %s
-  AND expires_at_ms > %s`,
-		s.ph(1), s.ph(2), s.ph(3), s.dbNowMsExpr(),
+WHERE owner_user_id = %s`,
+		s.ph(1),
 	)
 	if s.isPG() {
 		q += " FOR UPDATE"
@@ -1011,12 +1023,19 @@ WHERE owner_user_id = %s
 		gotGen    int64
 		gotExpMs  int64
 	)
-	err = tx.QueryRowContext(ctx, q, ownerUUID, deviceID, generation).Scan(&gotDevice, &gotGen, &gotExpMs)
+	err = tx.QueryRowContext(ctx, q, ownerUUID).Scan(&gotDevice, &gotGen, &gotExpMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.ErrVoicePlaybackLeaseLost
 	}
 	if err != nil {
 		return fmt.Errorf("voice continuity store: verify playback lease in tx: %w", err)
+	}
+	var nowMs int64
+	if err := tx.QueryRowContext(ctx, s.dbClockNowMsQuery()).Scan(&nowMs); err != nil {
+		return fmt.Errorf("voice continuity store: read db clock in tx: %w", err)
+	}
+	if gotDevice != deviceID || gotGen != generation || gotExpMs <= nowMs {
+		return store.ErrVoicePlaybackLeaseLost
 	}
 	return nil
 }

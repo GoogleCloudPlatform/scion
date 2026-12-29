@@ -188,7 +188,8 @@ func (s *VoiceProactiveStore) ClaimCatchupRecap(
 		}
 	}()
 
-	// 1. Verify live playback lease and acquire per-owner lease lock.
+	// 1. Verify live playback lease and acquire per-owner lease lock first
+	// (lock order: lease -> prefs).
 	contStore := NewVoiceContinuityStore(s.client)
 	if err := contStore.VerifyLeaseInTx(ctx, tx, in.OwnerUserID, deviceID, in.LeaseGeneration); err != nil {
 		return nil, err
@@ -199,10 +200,25 @@ func (s *VoiceProactiveStore) ClaimCatchupRecap(
 		return nil, err
 	}
 
-	// 3. Evaluate authoritative DB clock and user-wide rate budget.
+	// 3. Read fresh post-lock DB wall clock (clock_timestamp() on Postgres)
+	// AFTER both locks are held and recheck lease ownership + expiry so a lock
+	// wait on voice_proactive_preferences across expires_at_ms cannot claim
+	// updates or charge a proactive slot on an expired lease.
 	var dbNowMs int64
 	if err := tx.QueryRowContext(ctx, s.dbNowMsQuery()).Scan(&dbNowMs); err != nil {
 		return nil, fmt.Errorf("voice proactive store: read db clock: %w", err)
+	}
+	leaseRow, err := txClient.VoicePlaybackLease.Query().
+		Where(voiceplaybacklease.IDEQ(ownerUID)).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, store.ErrVoicePlaybackLeaseLost
+		}
+		return nil, mapError(err)
+	}
+	if leaseRow.DeviceID != deviceID || leaseRow.Generation != in.LeaseGeneration || leaseRow.ExpiresAtMs <= dbNowMs {
+		return nil, store.ErrVoicePlaybackLeaseLost
 	}
 	dbNow := time.UnixMilli(dbNowMs).UTC()
 
@@ -349,17 +365,13 @@ func (s *VoiceProactiveStore) SettleCatchupRecap(
 		}
 	}()
 
-	// 1. Fence against playback lease takeover and (for completion) lease
-	// expiry inside the settlement transaction. Acquire the lease lock before
-	// lockOwnerPrefsRow to preserve lock ordering with ClaimCatchupRecap.
+	// 1. Acquire both locks in canonical order (lease -> prefs) before reading
+	// fresh DB wall-clock time (clock_timestamp() on Postgres) and fencing
+	// against playback lease takeover or (for completion) expiry.
 	if !s.isPG() {
 		if err := acquireSQLiteWriteLock(ctx, tx); err != nil {
 			return 0, fmt.Errorf("voice proactive store: acquire sqlite write lock: %w", err)
 		}
-	}
-	var dbNowMs int64
-	if err := tx.QueryRowContext(ctx, s.dbNowMsQuery()).Scan(&dbNowMs); err != nil {
-		return 0, fmt.Errorf("voice proactive store: read db clock: %w", err)
 	}
 	leaseQ := txClient.VoicePlaybackLease.Query().
 		Where(voiceplaybacklease.IDEQ(ownerUID))
@@ -369,24 +381,38 @@ func (s *VoiceProactiveStore) SettleCatchupRecap(
 	leaseRow, err := leaseQ.Only(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {
-			if err := tx.Commit(); err != nil {
-				return 0, mapError(err)
-			}
-			committed = true
 			return 0, nil
 		}
 		return 0, mapError(err)
 	}
-	if leaseRow.Generation != leaseGen || (completed && leaseRow.ExpiresAtMs <= dbNowMs) {
-		if err := tx.Commit(); err != nil {
-			return 0, mapError(err)
-		}
-		committed = true
+	if leaseRow.Generation != leaseGen {
 		return 0, nil
 	}
 
 	if err := lockOwnerPrefsRow(ctx, txClient, ownerUID); err != nil {
 		return 0, err
+	}
+
+	// Read fresh post-lock DB wall clock AFTER both locks are held and recheck
+	// lease generation + expiry so a lock wait on either voice_playback_leases
+	// or voice_proactive_preferences across expires_at_ms cannot grant
+	// completion credit on an expired lease. Same-generation interruption
+	// teardown (completed=false) remains permitted after expiry.
+	var dbNowMs int64
+	if err := tx.QueryRowContext(ctx, s.dbNowMsQuery()).Scan(&dbNowMs); err != nil {
+		return 0, fmt.Errorf("voice proactive store: read db clock: %w", err)
+	}
+	leaseRow, err = txClient.VoicePlaybackLease.Query().
+		Where(voiceplaybacklease.IDEQ(ownerUID)).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return 0, nil
+		}
+		return 0, mapError(err)
+	}
+	if leaseRow.Generation != leaseGen || (completed && leaseRow.ExpiresAtMs <= dbNowMs) {
+		return 0, nil
 	}
 
 	var ts time.Time
