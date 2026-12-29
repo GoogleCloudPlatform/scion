@@ -586,8 +586,7 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			recordSingleExclusion(cand.ID, GateReasonSourceAccessDenied)
 			continue
 		}
-		if cand.Category == store.VoiceProactiveCategoryDecision &&
-			acc.DecisionStatus != "" && acc.DecisionStatus != "pending" {
+		if isDecisionNotPending(cand, acc) {
 			recordSingleExclusion(cand.ID, GateReasonDecisionNotPending)
 			continue
 		}
@@ -663,8 +662,7 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			if !liveAcc.Allowed {
 				return revalidateError{reason: GateReasonSourceAccessDenied}
 			}
-			if cand.Category == store.VoiceProactiveCategoryDecision &&
-				liveAcc.DecisionStatus != "" && liveAcc.DecisionStatus != "pending" {
+			if isDecisionNotPending(cand, liveAcc) {
 				return revalidateError{reason: GateReasonDecisionNotPending}
 			}
 			if !acc.Sensitive && liveAcc.Sensitive {
@@ -897,10 +895,37 @@ func (s *ProactiveScheduler) renderProactiveSummary(
 	return spoken, spoken != ""
 }
 
+const (
+	senderCollidesPageSize        = 100
+	senderCollidesMaxPages        = 5
+	senderCollidesMaxAccessChecks = 100
+)
+
+type senderProjectKey struct {
+	agentID   string
+	projectID string
+}
+
+// isDecisionNotPending reports whether a decision update fails the live
+// pending-decision requirement. Rows carrying a DecisionID require positive
+// DecisionStatus == "pending" (so loss to empty status fails closed).
+func isDecisionNotPending(u *store.VoiceProactiveUpdate, acc SourceAccessResult) bool {
+	if u == nil || u.Category != store.VoiceProactiveCategoryDecision {
+		return false
+	}
+	if strings.TrimSpace(u.DecisionID) != "" {
+		return acc.DecisionStatus != "pending"
+	}
+	return acc.DecisionStatus != "" && acc.DecisionStatus != "pending"
+}
+
 // proactiveSenderCollides reports whether another live-authorized agent known
-// to the session or the owner's proactive feed shares sender's slug in a
-// different project so the summary prompt disambiguates by project. Fails
-// closed on any access error or revoked source.
+// to the session or the owner's proactive feed shares sender's live slug in a
+// different project so the summary prompt disambiguates by project. It never
+// pre-filters on stale stored slugs, paginates boundedly across the feed,
+// ignores definitively unauthorized rows (Allowed == false), and fails closed
+// (returns true) on any store/access error or cap-truncated lookup rather than
+// treating an incomplete scan as uniqueness.
 func (s *ProactiveScheduler) proactiveSenderCollides(
 	ctx context.Context,
 	cand *store.VoiceProactiveUpdate,
@@ -922,45 +947,72 @@ func (s *ProactiveScheduler) proactiveSenderCollides(
 		}
 	}
 	if s.store == nil {
-		return false
+		return true
 	}
-	rows, err := s.store.ListUpdates(ctx, s.userID, store.VoiceProactiveUpdateListOptions{Limit: 100})
-	if err != nil || len(rows) == 0 {
-		return false
-	}
+
 	snap := s.rec.CurrentAuthSnapshot()
-	for _, other := range rows {
-		if other == nil || other.ID == cand.ID || other.DismissedAt != nil {
-			continue
-		}
-		if other.SenderAgentID == cand.SenderAgentID && other.ProjectID == cand.ProjectID {
-			continue
-		}
-		storedSender := strings.TrimSpace(other.SenderAgentSlug)
-		storedProject := strings.TrimSpace(other.ProjectSlug)
-		if !strings.EqualFold(storedSender, sender) {
-			continue
-		}
-		if other.ProjectID == cand.ProjectID && (storedProject == "" || strings.EqualFold(storedProject, project)) {
-			continue
-		}
-		otherAcc, accErr := s.checkSourceAccess(ctx, snap, other)
-		if accErr != nil || !otherAcc.Allowed {
-			continue
-		}
-		liveSender := strings.TrimSpace(otherAcc.SenderAgentSlug)
-		if liveSender == "" {
-			liveSender = storedSender
-		}
-		liveProject := strings.TrimSpace(otherAcc.ProjectSlug)
-		if liveProject == "" {
-			liveProject = storedProject
-		}
-		if strings.EqualFold(liveSender, sender) && liveProject != "" && !strings.EqualFold(liveProject, project) {
+	checkedAuthorized := make(map[senderProjectKey]struct{})
+	accessChecks := 0
+	var cursor int64
+
+	for page := 0; page < senderCollidesMaxPages; page++ {
+		rows, err := s.store.ListUpdates(ctx, s.userID, store.VoiceProactiveUpdateListOptions{
+			Cursor: cursor,
+			Limit:  senderCollidesPageSize,
+		})
+		if err != nil {
 			return true
 		}
+		for _, other := range rows {
+			if other == nil || other.ID == cand.ID || other.DismissedAt != nil {
+				continue
+			}
+			if cand.ProjectID != "" && other.ProjectID == cand.ProjectID {
+				continue
+			}
+			key := senderProjectKey{agentID: other.SenderAgentID, projectID: other.ProjectID}
+			if key.agentID != "" && key.projectID != "" {
+				if _, seen := checkedAuthorized[key]; seen {
+					continue
+				}
+			}
+			if accessChecks >= senderCollidesMaxAccessChecks {
+				return true
+			}
+			accessChecks++
+			otherAcc, accErr := s.checkSourceAccess(ctx, snap, other)
+			if accErr != nil {
+				return true
+			}
+			if !otherAcc.Allowed {
+				continue
+			}
+			liveSender := strings.TrimSpace(otherAcc.SenderAgentSlug)
+			if liveSender == "" {
+				liveSender = strings.TrimSpace(other.SenderAgentSlug)
+			}
+			liveProject := strings.TrimSpace(otherAcc.ProjectSlug)
+			if liveProject == "" {
+				liveProject = strings.TrimSpace(other.ProjectSlug)
+			}
+			if strings.EqualFold(liveSender, sender) && liveProject != "" && !strings.EqualFold(liveProject, project) {
+				return true
+			}
+			if key.agentID != "" && key.projectID != "" {
+				checkedAuthorized[key] = struct{}{}
+			}
+		}
+		if len(rows) < senderCollidesPageSize {
+			return false
+		}
+		nextCursor := rows[len(rows)-1].CursorSeq
+		if nextCursor <= cursor {
+			return true
+		}
+		cursor = nextCursor
 	}
-	return false
+	// Page cap exhausted without reaching the end of the feed: fail closed.
+	return true
 }
 
 // FlushAcks drains terminal proactive playback outcomes from Session and
@@ -1205,8 +1257,7 @@ func (s *ProactiveScheduler) PlayPendingManual(ctx context.Context) bool {
 	if !acc.Allowed {
 		return refuseGate(GateReasonSourceAccessDenied)
 	}
-	if target.Category == store.VoiceProactiveCategoryDecision &&
-		acc.DecisionStatus != "" && acc.DecisionStatus != "pending" {
+	if isDecisionNotPending(target, acc) {
 		return refuseGate(GateReasonDecisionNotPending)
 	}
 
@@ -1285,8 +1336,7 @@ func (s *ProactiveScheduler) PlayPendingManual(ctx context.Context) bool {
 		if !liveAcc.Allowed {
 			return revalidateError{reason: GateReasonSourceAccessDenied}
 		}
-		if target.Category == store.VoiceProactiveCategoryDecision &&
-			liveAcc.DecisionStatus != "" && liveAcc.DecisionStatus != "pending" {
+		if isDecisionNotPending(target, liveAcc) {
 			return revalidateError{reason: GateReasonDecisionNotPending}
 		}
 		if !acc.Sensitive && liveAcc.Sensitive {

@@ -18,7 +18,9 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -233,6 +235,49 @@ func TestProactiveScheduler_SingleItem_DecisionNotPendingRevalidation(t *testing
 			require.False(t, isStart, "no playback.start may emit when decision resolves before claim")
 		}
 		require.GreaterOrEqual(t, h.sched.GateReasonCounts()[GateReasonDecisionNotPending.String()], int64(1))
+	})
+
+	t.Run("decision_with_id_empty_status_blocked_pre_synth_and_midflight", func(t *testing.T) {
+		// 1. Pre-synthesis empty DecisionStatus on a row with DecisionID must fail closed.
+		h := newParityHarness(t, "gemini", false, "")
+		h.accessResult = SourceAccessResult{
+			Allowed:         true,
+			SenderAgentSlug: "Design",
+			ProjectSlug:     "Atlas",
+			DecisionStatus:  "",
+		}
+		seedDecision(t, h)
+		h.advance(2 * time.Second)
+
+		require.False(t, h.sched.EvaluateAndSpeak(ctx))
+		calls, _, _ := h.mock.snapshot()
+		require.Equal(t, 0, calls, "empty DecisionStatus on decision row with DecisionID must not synthesize")
+		require.Equal(t, int64(1), h.sched.GateReasonCounts()[GateReasonDecisionNotPending.String()])
+
+		// 2. Mid-flight loss from "pending" to "" before claim must abort playback.
+		h2 := newParityHarness(t, "gemini", false, "")
+		h2.accessResult = SourceAccessResult{
+			Allowed:         true,
+			SenderAgentSlug: "Design",
+			ProjectSlug:     "Atlas",
+			DecisionStatus:  "pending",
+		}
+		h2.onVerifyAccess = func(callNum int, _ *store.VoiceProactiveUpdate) {
+			if callNum == 1 {
+				h2.mu.Lock()
+				h2.accessResult.DecisionStatus = ""
+				h2.mu.Unlock()
+			}
+		}
+		seedDecision(t, h2)
+		h2.advance(2 * time.Second)
+
+		require.False(t, h2.sched.EvaluateAndSpeak(ctx))
+		for _, it := range h2.rec.Session.DrainOutboundOrdered() {
+			_, isStart := it.Message.(voiceproto.PlaybackStartMessage)
+			require.False(t, isStart, "no playback.start may emit when DecisionStatus drops to empty before claim")
+		}
+		require.GreaterOrEqual(t, h2.sched.GateReasonCounts()[GateReasonDecisionNotPending.String()], int64(1))
 	})
 }
 
@@ -499,6 +544,304 @@ func TestProactiveScheduler_RenderProactiveSummary_SenderCollides(t *testing.T) 
 		require.Len(t, reqs, 1)
 		require.True(t, reqs[0].SenderCollides, "PrimaryFocus with same sender slug in another project must set SenderCollides=true")
 	})
+
+	t.Run("renamed_sender_in_other_project_sets_sender_collides", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		capRend := &capturingReplyRenderer{}
+		h.sched.replyRenderer = capRend
+		h.sched.replyRendererEnabled = func() bool { return true }
+
+		otherProjID := uuid.NewString()
+		otherAgentID := uuid.NewString()
+		// Stored slug is stale ("legacy-bot"), while live verifyAccess resolves "scout".
+		_, err := h.ps.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+			OwnerUserID:          h.ownerID,
+			SourceKey:            "message:" + uuid.NewString(),
+			SourceMessageID:      uuid.NewString(),
+			SourceConversationID: uuid.NewString(),
+			ProjectID:            otherProjID,
+			SenderAgentID:        otherAgentID,
+			SenderAgentSlug:      "legacy-bot",
+			ProjectSlug:          "orion",
+			Category:             store.VoiceProactiveCategoryCompletion,
+			TopicState:           store.VoiceProactiveTopicOpen,
+			Summary:              "Renamed agent update.",
+			DeliveryStatus:       store.VoiceProactiveStatusSpoken,
+			AttemptState:         store.VoiceProactiveAttemptCompleted,
+			CreatedAt:            h.clock().Add(-10 * time.Minute),
+			ExpiresAt:            h.clock().Add(24 * time.Hour),
+		})
+		require.NoError(t, err)
+
+		h.sched.verifyAccess = func(_ context.Context, _ AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+			if u.ProjectID == otherProjID {
+				return SourceAccessResult{
+					Allowed:         true,
+					SenderAgentSlug: "scout",
+					ProjectSlug:     "orion",
+				}, nil
+			}
+			return SourceAccessResult{
+				Allowed:            true,
+				SenderAgentSlug:    "scout",
+				ProjectSlug:        "atlas",
+				FullBodyAuthorized: true,
+				SourceMessageBody:  proactiveLongFullBody,
+			}, nil
+		}
+
+		_, err = h.ps.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+			OwnerUserID:          h.ownerID,
+			SourceKey:            "message:" + uuid.NewString(),
+			SourceMessageID:      uuid.NewString(),
+			SourceConversationID: uuid.NewString(),
+			ProjectID:            h.projectID,
+			SenderAgentID:        h.agentID,
+			SenderAgentSlug:      "scout",
+			ProjectSlug:          "atlas",
+			Category:             store.VoiceProactiveCategoryBlocker,
+			TopicState:           store.VoiceProactiveTopicOpen,
+			Summary:              proactiveShortPreview,
+			DeliveryStatus:       store.VoiceProactiveStatusPending,
+			AttemptState:         store.VoiceProactiveAttemptNone,
+			CreatedAt:            h.clock(),
+			ExpiresAt:            h.clock().Add(24 * time.Hour),
+		})
+		require.NoError(t, err)
+
+		h.advance(2 * time.Second)
+		require.True(t, h.sched.EvaluateAndSpeak(ctx))
+
+		reqs := capRend.snapshot()
+		require.Len(t, reqs, 1)
+		require.True(t, reqs[0].SenderCollides, "renamed live sender in another authorized project must set SenderCollides=true")
+	})
+
+	t.Run("authorized_match_beyond_page_1_sets_sender_collides_and_unauthorized_does_not", func(t *testing.T) {
+		for _, otherAuthorized := range []bool{true, false} {
+			name := "unauthorized_page2_control"
+			if otherAuthorized {
+				name = "authorized_page2_match"
+			}
+			t.Run(name, func(t *testing.T) {
+				h := newParityHarness(t, "gemini", false, "")
+				capRend := &capturingReplyRenderer{}
+				h.sched.replyRenderer = capRend
+				h.sched.replyRendererEnabled = func() bool { return true }
+
+				// Seed 105 spoken rows in the same project so the colliding row lands beyond page 1 (>100 rows).
+				for i := 0; i < 105; i++ {
+					_, err := h.ps.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+						OwnerUserID:          h.ownerID,
+						SourceKey:            "message:" + uuid.NewString(),
+						SourceMessageID:      uuid.NewString(),
+						SourceConversationID: uuid.NewString(),
+						ProjectID:            h.projectID,
+						SenderAgentID:        h.agentID,
+						SenderAgentSlug:      "scout",
+						ProjectSlug:          "atlas",
+						Category:             store.VoiceProactiveCategoryCompletion,
+						TopicState:           store.VoiceProactiveTopicOpen,
+						Summary:              "Same-project filler.",
+						DeliveryStatus:       store.VoiceProactiveStatusSpoken,
+						AttemptState:         store.VoiceProactiveAttemptCompleted,
+						CreatedAt:            h.clock().Add(-time.Duration(200-i) * time.Second),
+						ExpiresAt:            h.clock().Add(24 * time.Hour),
+					})
+					require.NoError(t, err)
+				}
+
+				otherProjID := uuid.NewString()
+				otherAgentID := uuid.NewString()
+				_, err := h.ps.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+					OwnerUserID:          h.ownerID,
+					SourceKey:            "message:" + uuid.NewString(),
+					SourceMessageID:      uuid.NewString(),
+					SourceConversationID: uuid.NewString(),
+					ProjectID:            otherProjID,
+					SenderAgentID:        otherAgentID,
+					SenderAgentSlug:      "scout",
+					ProjectSlug:          "orion",
+					Category:             store.VoiceProactiveCategoryCompletion,
+					TopicState:           store.VoiceProactiveTopicOpen,
+					Summary:              "Page 2 other-project update.",
+					DeliveryStatus:       store.VoiceProactiveStatusSpoken,
+					AttemptState:         store.VoiceProactiveAttemptCompleted,
+					CreatedAt:            h.clock().Add(-10 * time.Second),
+					ExpiresAt:            h.clock().Add(24 * time.Hour),
+				})
+				require.NoError(t, err)
+
+				var otherChecks atomic.Int64
+				h.sched.verifyAccess = func(_ context.Context, _ AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+					if u.ProjectID == otherProjID {
+						otherChecks.Add(1)
+						return SourceAccessResult{
+							Allowed:         otherAuthorized,
+							SenderAgentSlug: "scout",
+							ProjectSlug:     "orion",
+						}, nil
+					}
+					return SourceAccessResult{
+						Allowed:            true,
+						SenderAgentSlug:    "scout",
+						ProjectSlug:        "atlas",
+						FullBodyAuthorized: true,
+						SourceMessageBody:  proactiveLongFullBody,
+					}, nil
+				}
+
+				_, err = h.ps.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+					OwnerUserID:          h.ownerID,
+					SourceKey:            "message:" + uuid.NewString(),
+					SourceMessageID:      uuid.NewString(),
+					SourceConversationID: uuid.NewString(),
+					ProjectID:            h.projectID,
+					SenderAgentID:        h.agentID,
+					SenderAgentSlug:      "scout",
+					ProjectSlug:          "atlas",
+					Category:             store.VoiceProactiveCategoryBlocker,
+					TopicState:           store.VoiceProactiveTopicOpen,
+					Summary:              proactiveShortPreview,
+					DeliveryStatus:       store.VoiceProactiveStatusPending,
+					AttemptState:         store.VoiceProactiveAttemptNone,
+					CreatedAt:            h.clock(),
+					ExpiresAt:            h.clock().Add(24 * time.Hour),
+				})
+				require.NoError(t, err)
+
+				h.advance(2 * time.Second)
+				require.True(t, h.sched.EvaluateAndSpeak(ctx))
+
+				reqs := capRend.snapshot()
+				require.Len(t, reqs, 1)
+				require.Equal(t, int64(1), otherChecks.Load(), "same-project filler rows must not trigger extra verifyAccess calls")
+				require.Equal(t, otherAuthorized, reqs[0].SenderCollides)
+			})
+		}
+	})
+
+	t.Run("truncated_or_error_lookup_fails_closed_with_bounded_cost", func(t *testing.T) {
+		t.Run("list_error_fails_closed", func(t *testing.T) {
+			h := newParityHarness(t, "gemini", false, "")
+			capRend := &capturingReplyRenderer{}
+			h.sched.replyRenderer = capRend
+			h.sched.replyRendererEnabled = func() bool { return true }
+			h.sched.store = &listUpdatesFaultStore{
+				ProactiveStore: h.ps,
+				listFn: func(_ context.Context, _ string, _ store.VoiceProactiveUpdateListOptions) ([]*store.VoiceProactiveUpdate, error) {
+					return nil, errors.New("db unavailable")
+				},
+			}
+			h.accessResult = SourceAccessResult{
+				Allowed:            true,
+				SenderAgentSlug:    "scout",
+				ProjectSlug:        "atlas",
+				FullBodyAuthorized: true,
+				SourceMessageBody:  proactiveLongFullBody,
+			}
+
+			_, err := h.ps.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+				OwnerUserID:          h.ownerID,
+				SourceKey:            "message:" + uuid.NewString(),
+				SourceMessageID:      uuid.NewString(),
+				SourceConversationID: uuid.NewString(),
+				ProjectID:            h.projectID,
+				SenderAgentID:        h.agentID,
+				SenderAgentSlug:      "scout",
+				ProjectSlug:          "atlas",
+				Category:             store.VoiceProactiveCategoryBlocker,
+				TopicState:           store.VoiceProactiveTopicOpen,
+				Summary:              proactiveShortPreview,
+				DeliveryStatus:       store.VoiceProactiveStatusPending,
+				AttemptState:         store.VoiceProactiveAttemptNone,
+				CreatedAt:            h.clock(),
+				ExpiresAt:            h.clock().Add(24 * time.Hour),
+			})
+			require.NoError(t, err)
+
+			h.advance(2 * time.Second)
+			require.True(t, h.sched.EvaluateAndSpeak(ctx))
+
+			reqs := capRend.snapshot()
+			require.Len(t, reqs, 1)
+			require.True(t, reqs[0].SenderCollides, "ListUpdates error must fail closed to SenderCollides=true")
+		})
+
+		t.Run("page_cap_truncation_fails_closed_with_bounded_pages", func(t *testing.T) {
+			h := newParityHarness(t, "gemini", false, "")
+			capRend := &capturingReplyRenderer{}
+			h.sched.replyRenderer = capRend
+			h.sched.replyRendererEnabled = func() bool { return true }
+
+			var listCalls atomic.Int64
+			h.sched.store = &listUpdatesFaultStore{
+				ProactiveStore: h.ps,
+				listFn: func(_ context.Context, _ string, opts store.VoiceProactiveUpdateListOptions) ([]*store.VoiceProactiveUpdate, error) {
+					listCalls.Add(1)
+					limit := opts.Limit
+					if limit <= 0 {
+						limit = 100
+					}
+					rows := make([]*store.VoiceProactiveUpdate, limit)
+					for i := 0; i < limit; i++ {
+						rows[i] = &store.VoiceProactiveUpdate{
+							ID:              uuid.NewString(),
+							ProjectID:       h.projectID,
+							SenderAgentID:   h.agentID,
+							SenderAgentSlug: "scout",
+							ProjectSlug:     "atlas",
+							CursorSeq:       opts.Cursor + int64(i) + 1,
+						}
+					}
+					return rows, nil
+				},
+			}
+			h.accessResult = SourceAccessResult{
+				Allowed:            true,
+				SenderAgentSlug:    "scout",
+				ProjectSlug:        "atlas",
+				FullBodyAuthorized: true,
+				SourceMessageBody:  proactiveLongFullBody,
+			}
+
+			_, err := h.ps.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+				OwnerUserID:          h.ownerID,
+				SourceKey:            "message:" + uuid.NewString(),
+				SourceMessageID:      uuid.NewString(),
+				SourceConversationID: uuid.NewString(),
+				ProjectID:            h.projectID,
+				SenderAgentID:        h.agentID,
+				SenderAgentSlug:      "scout",
+				ProjectSlug:          "atlas",
+				Category:             store.VoiceProactiveCategoryBlocker,
+				TopicState:           store.VoiceProactiveTopicOpen,
+				Summary:              proactiveShortPreview,
+				DeliveryStatus:       store.VoiceProactiveStatusPending,
+				AttemptState:         store.VoiceProactiveAttemptNone,
+				CreatedAt:            h.clock(),
+				ExpiresAt:            h.clock().Add(24 * time.Hour),
+			})
+			require.NoError(t, err)
+
+			h.advance(2 * time.Second)
+			require.True(t, h.sched.EvaluateAndSpeak(ctx))
+
+			reqs := capRend.snapshot()
+			require.Len(t, reqs, 1)
+			require.True(t, reqs[0].SenderCollides, "truncated pagination beyond cap must fail closed to SenderCollides=true")
+			require.LessOrEqual(t, listCalls.Load(), int64(5), "pagination cost must remain strictly bounded")
+		})
+	})
+}
+
+type listUpdatesFaultStore struct {
+	ProactiveStore
+	listFn func(ctx context.Context, ownerUserID string, opts store.VoiceProactiveUpdateListOptions) ([]*store.VoiceProactiveUpdate, error)
+}
+
+func (s *listUpdatesFaultStore) ListUpdates(ctx context.Context, ownerUserID string, opts store.VoiceProactiveUpdateListOptions) ([]*store.VoiceProactiveUpdate, error) {
+	return s.listFn(ctx, ownerUserID, opts)
 }
 
 func TestProactiveManualPlay_ScopeAndDecisionRevalidation(t *testing.T) {
@@ -667,5 +1010,69 @@ func TestProactiveManualPlay_ScopeAndDecisionRevalidation(t *testing.T) {
 		})
 		h.sched.HandleWake(ctx, ProactiveWakeEvent{Kind: "prefs_changed"})
 		require.False(t, h.sched.IsBusy(), "narrowing ProjectScope must interrupt active manual playback")
+	})
+
+	t.Run("decision_with_id_empty_status_blocked_pre_synth_and_midflight_on_manual_play", func(t *testing.T) {
+		h := newParityHarness(t, "gemini", false, "")
+		msgID := uuid.NewString()
+		u, err := h.ps.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+			OwnerUserID:          h.ownerID,
+			SourceKey:            "message:" + msgID,
+			SourceMessageID:      msgID,
+			SourceConversationID: uuid.NewString(),
+			ProjectID:            h.projectID,
+			SenderAgentID:        h.agentID,
+			SenderAgentSlug:      "Design",
+			ProjectSlug:          "Atlas",
+			Category:             store.VoiceProactiveCategoryDecision,
+			DecisionID:           uuid.NewString(),
+			TopicState:           store.VoiceProactiveTopicOpen,
+			Summary:              "Approve rollout?",
+			DeliveryStatus:       store.VoiceProactiveStatusCardOnly,
+			AttemptState:         store.VoiceProactiveAttemptNone,
+			CreatedAt:            h.clock(),
+			ExpiresAt:            h.clock().Add(24 * time.Hour),
+		})
+		require.NoError(t, err)
+
+		// 1. Pre-synthesis empty DecisionStatus on a row with DecisionID must fail closed.
+		h.accessResult = SourceAccessResult{
+			Allowed:         true,
+			SenderAgentSlug: "Design",
+			ProjectSlug:     "Atlas",
+			DecisionStatus:  "",
+		}
+		deps := newManualPlayTestDeps(h.ps, h.ownerID)
+		httpHandler := NewProactiveHTTPHandler(deps)
+		uAfter := postPlayAction(t, httpHandler, u.ID, u.Revision, bindingForHarness(h))
+		wakes := deps.drainWakes()
+		require.Len(t, wakes, 1)
+		require.False(t, dispatchProactiveWake(ctx, h.sched, wakes[0]))
+		calls, _, _ := h.mock.snapshot()
+		require.Equal(t, 0, calls, "empty DecisionStatus must block manual Play before synthesis")
+		require.Equal(t, int64(1), h.sched.GateReasonCounts()[GateReasonDecisionNotPending.String()])
+
+		// 2. Mid-flight loss from "pending" to "" before claim must abort playback.
+		h.mu.Lock()
+		h.accessResult.DecisionStatus = "pending"
+		h.verifyCalls = 0
+		h.onVerifyAccess = func(callNum int, _ *store.VoiceProactiveUpdate) {
+			if callNum == 1 {
+				h.mu.Lock()
+				h.accessResult.DecisionStatus = ""
+				h.mu.Unlock()
+			}
+		}
+		h.mu.Unlock()
+
+		postPlayAction(t, httpHandler, uAfter.ID, uAfter.Revision, bindingForHarness(h))
+		wakes2 := deps.drainWakes()
+		require.Len(t, wakes2, 1)
+		require.False(t, dispatchProactiveWake(ctx, h.sched, wakes2[0]))
+		for _, it := range h.rec.Session.DrainOutboundOrdered() {
+			_, isStart := it.Message.(voiceproto.PlaybackStartMessage)
+			require.False(t, isStart, "no playback.start may emit when DecisionStatus drops to empty before manual Play claim")
+		}
+		require.GreaterOrEqual(t, h.sched.GateReasonCounts()[GateReasonDecisionNotPending.String()], int64(2))
 	})
 }
