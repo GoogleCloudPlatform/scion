@@ -118,13 +118,13 @@ func (s *DesktopStore) guestLaunchTx(ctx context.Context, c *ent.Client, l store
 		// Steady, or an explicit Restart whose advanced run is durably
 		// pending. Any other quarantine (a pending Stop, an unrelated hold)
 		// is not a launch.
-		if row.Quarantined && !(startPending && rotated) {
+		if row.Quarantined && (!startPending || !rotated) {
 			return nil, guestRefused(store.DesktopGuestNoLaunch)
 		}
 	case guestStatusStopped:
 		// A stopped row is a launch only during the exact durable pending
 		// Start: the advanced run identity plus the pending-start marker.
-		if !(startPending && rotated) {
+		if !startPending || !rotated {
 			return nil, guestRefused(store.DesktopGuestNoLaunch)
 		}
 	default:
