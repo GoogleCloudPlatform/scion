@@ -446,8 +446,8 @@ func ExportArchive(p *ParsedPack) ([]byte, error) {
 		return nil, err
 	}
 	// Zero all gzip header metadata for deterministic output.
-	gzw.Header.ModTime = gzw.Header.ModTime.UTC()
-	gzw.Header.OS = 255 // unknown OS, independent of host
+	gzw.ModTime = gzw.ModTime.UTC()
+	gzw.OS = 255 // unknown OS, independent of host
 
 	var totalExpanded int64
 	writeBlock := func(b []byte) error {

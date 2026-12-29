@@ -88,8 +88,8 @@ func (h *Handlers) HandleProjectAdmin(w http.ResponseWriter, r *http.Request, ra
 }
 
 func (h *Handlers) dispatchAdmin(w http.ResponseWriter, r *http.Request, rest, scopeKey, projectID string, _ bool) {
-	switch {
-	case rest == "":
+	switch rest {
+	case "":
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			apierr.MethodNotAllowed(w, r.Method, http.MethodGet, http.MethodHead)
 			return
@@ -99,7 +99,7 @@ func (h *Handlers) dispatchAdmin(w http.ResponseWriter, r *http.Request, rest, s
 		}
 		h.serveAdminList(w, r, scopeKey, projectID)
 
-	case rest == "validate":
+	case "validate":
 		if r.Method != http.MethodPost {
 			apierr.MethodNotAllowed(w, r.Method, http.MethodPost)
 			return
@@ -110,7 +110,7 @@ func (h *Handlers) dispatchAdmin(w http.ResponseWriter, r *http.Request, rest, s
 		}
 		h.serveAdminValidate(w, r, scopeKey, caller.ID)
 
-	case rest == "install":
+	case "install":
 		if r.Method != http.MethodPost {
 			apierr.MethodNotAllowed(w, r.Method, http.MethodPost)
 			return
@@ -156,22 +156,22 @@ func (h *Handlers) dispatchAdmin(w http.ResponseWriter, r *http.Request, rest, s
 }
 
 func (h *Handlers) dispatchProjectAdminAuthed(w http.ResponseWriter, r *http.Request, rest, scopeKey, projectID string, caller CallerIdentity) {
-	switch {
-	case rest == "":
+	switch rest {
+	case "":
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			apierr.MethodNotAllowed(w, r.Method, http.MethodGet, http.MethodHead)
 			return
 		}
 		h.serveAdminList(w, r, scopeKey, projectID)
 
-	case rest == "validate":
+	case "validate":
 		if r.Method != http.MethodPost {
 			apierr.MethodNotAllowed(w, r.Method, http.MethodPost)
 			return
 		}
 		h.serveAdminValidate(w, r, scopeKey, caller.ID)
 
-	case rest == "install":
+	case "install":
 		if r.Method != http.MethodPost {
 			apierr.MethodNotAllowed(w, r.Method, http.MethodPost)
 			return

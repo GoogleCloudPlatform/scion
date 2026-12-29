@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifactpacks"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 )
 
 var (
@@ -126,7 +127,7 @@ func resolveBuildPackProjectID(settings interface{ GetHubProjectID() string }) s
 			return id
 		}
 	}
-	return strings.TrimSpace(os.Getenv("SCION_PROJECT_ID"))
+	return strings.TrimSpace(projectkeys.ProjectIDFromEnv(os.Getenv))
 }
 
 func parsePackPin(arg string) (string, string, error) {
@@ -161,11 +162,11 @@ func listArtifactBuildPacks(ctx context.Context, svc hubclient.ArtifactService, 
 		return enc.Encode(res)
 	}
 	if len(res.Packs) == 0 {
-		fmt.Fprintln(out, "No active artifact build packs found.")
+		_, _ = fmt.Fprintln(out, "No active artifact build packs found.")
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SCOPE\tPROJECT\tID\tVERSION\tKIND\tENTRY\tDIGEST\tTITLE")
+	_, _ = fmt.Fprintln(tw, "SCOPE\tPROJECT\tID\tVERSION\tKIND\tENTRY\tDIGEST\tTITLE")
 	for _, p := range res.Packs {
 		projCol := "-"
 		if p.ProjectID != "" {
@@ -175,12 +176,12 @@ func listArtifactBuildPacks(ctx context.Context, svc hubclient.ArtifactService, 
 		if len(shortDigest) > 12 {
 			shortDigest = shortDigest[:12]
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			p.Scope, projCol, p.ID, p.Version, p.Kind, p.Entry, shortDigest, p.Title)
 	}
 	_ = tw.Flush()
 	if res.NextCursor != "" {
-		fmt.Fprintf(out, "\nNext cursor: %s\n", res.NextCursor)
+		_, _ = fmt.Fprintf(out, "\nNext cursor: %s\n", res.NextCursor)
 	}
 	return nil
 }
@@ -242,11 +243,11 @@ func getArtifactBuildPack(ctx context.Context, svc hubclient.ArtifactService, ou
 	}
 
 	if scope == "project" {
-		fmt.Fprintf(out, "Materialized %s@%s (scope=project, project=%s)\n", parsed.Manifest.ID, parsed.Manifest.Version, projectID)
+		_, _ = fmt.Fprintf(out, "Materialized %s@%s (scope=project, project=%s)\n", parsed.Manifest.ID, parsed.Manifest.Version, projectID)
 	} else {
-		fmt.Fprintf(out, "Materialized %s@%s (scope=hub)\n", parsed.Manifest.ID, parsed.Manifest.Version)
+		_, _ = fmt.Fprintf(out, "Materialized %s@%s (scope=hub)\n", parsed.Manifest.ID, parsed.Manifest.Version)
 	}
-	fmt.Fprintf(out, "Digest: %s\n", parsed.Digest)
-	fmt.Fprintf(out, "Destination: %s\n", destDir)
+	_, _ = fmt.Fprintf(out, "Digest: %s\n", parsed.Digest)
+	_, _ = fmt.Fprintf(out, "Destination: %s\n", destDir)
 	return nil
 }

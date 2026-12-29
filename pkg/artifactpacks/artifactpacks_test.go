@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -531,7 +532,7 @@ func TestMaterializeSource_ExclusivePublishAndRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if filepath.HasPrefix(e.Name(), ".scion-build-pack-staging-") {
+		if strings.HasPrefix(e.Name(), ".scion-build-pack-staging-") {
 			t.Fatalf("leftover staging directory found: %s", e.Name())
 		}
 	}

@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/util/rootopen"
 )
 
 // MaterializeSource re-verifies the pack digest and writes ONLY the contents
@@ -92,7 +94,7 @@ func MaterializeSource(pack *ParsedPack, destDir string) error {
 				return fmt.Errorf("create directory %q: %w", relDir, err)
 			}
 		}
-		f, err := root.OpenFile(filepath.FromSlash(rel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		f, err := rootopen.OpenFileForWrite(root, rel, 0o644, false)
 		if err != nil {
 			_ = root.Close()
 			return fmt.Errorf("create file %q: %w", rel, err)

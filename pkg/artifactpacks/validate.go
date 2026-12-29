@@ -461,7 +461,7 @@ func hasURLScheme(lower string) bool {
 		if i == 0 && (c < 'a' || c > 'z') {
 			return false
 		}
-		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '+' && c != '-' && c != '.' {
 			return false
 		}
 	}
