@@ -629,6 +629,33 @@ describe('ScionPageArtifactDetail HTML review (#12091)', () => {
     expect(el.shadowRoot!.querySelector('.html-mark-box.emphasized-selected')).not.toBeNull();
     expect(el.shadowRoot!.querySelector('.html-mark-box.emphasized-hover')).toBeNull();
 
+    // An over-limit rejected visibleLayout clears all prior clickable bubbles and marks
+    // so no stale hit targets remain over scrolled or updated content.
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      helperPort!.postMessage({
+        ...env,
+        type: 'visibleLayout',
+        file: 'index.html',
+        tags: [],
+        blocks: [
+          {
+            elementPath: [1, 0],
+            rect: { x: 0, y: 0, width: 100, height: 20 },
+            text: 'x'.repeat(50000),
+          },
+        ],
+        ambiguousTags: [],
+      });
+      await vi.waitFor(() => {
+        expect(el.shadowRoot!.querySelector('.html-comment-bubble')).toBeNull();
+        expect(el.shadowRoot!.querySelector('.html-mark-box')).toBeNull();
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      warnSpy.mockRestore();
+    }
+
     helperPort?.close();
   });
 });

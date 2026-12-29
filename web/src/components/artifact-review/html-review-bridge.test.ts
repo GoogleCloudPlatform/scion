@@ -700,6 +700,130 @@ describe('HTMLReviewBridge', () => {
     port.close();
   });
 
+  it('accepts dense-table visibleLayout snapshots above 32 KiB estimate while rejecting and warning on over-budget payloads', async () => {
+    let transferredPort: MessagePort | null = null;
+    let bootstrapMsg: Record<string, unknown> | null = null;
+
+    const fakeIframe = {
+      contentWindow: {
+        postMessage(
+          msg: Record<string, unknown>,
+          _targetOrigin: string,
+          transfer?: Transferable[]
+        ) {
+          bootstrapMsg = msg;
+          transferredPort = (transfer?.[0] as MessagePort) ?? null;
+        },
+      },
+    } as unknown as HTMLIFrameElement;
+
+    const layouts: HTMLVisibleLayoutEvent[] = [];
+    const rejectedReasons: Array<'budget' | 'invalid'> = [];
+    const selections: HTMLSelectionEvent[] = [];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const bridge = new HTMLReviewBridge({
+        onVisibleLayout: (ev) => layouts.push(ev),
+        onVisibleLayoutRejected: (reason) => rejectedReasons.push(reason),
+        onSelection: (sel) => selections.push(sel),
+      });
+      bridge.setAllowedFiles(['index.html']);
+      expect(bridge.attach(fakeIframe, 'system')).toBe(true);
+
+      const port = transferredPort!;
+      port.start();
+      const env = {
+        protocol: HTML_REVIEW_PROTOCOL,
+        mountId: bootstrapMsg!.mountId,
+        generation: bootstrapMsg!.generation,
+      };
+
+      // Dense dashboard table snapshot: 7 tags + 30 blocks + 60 lines (97 <= 100 rects,
+      // 3000 text chars <= 4096 helper cap, ~14 KiB JSON, ~34 KiB structured-clone estimate).
+      const denseTablePayload = {
+        ...env,
+        type: 'visibleLayout',
+        file: 'index.html',
+        tags: Array.from({ length: 7 }, (_, i) => ({
+          tag: i === 0 ? 'regional-units-north' : `regional-units-${i}`,
+          rect: { x: 120, y: 200 + i * 56, width: 88, height: 52 },
+          elementPath: [1, 0, 2, 1, 0, 1, i, 2],
+        })),
+        blocks: Array.from({ length: 30 }, (_, i) => ({
+          elementPath: [1, 0, 2, 1, 0, 1, Math.floor(i / 5), i % 5, 0, 1],
+          rect: { x: 120 + (i % 5) * 90, y: 200 + Math.floor(i / 5) * 56, width: 88, height: 52 },
+          nearestTag: i === 0 ? 'regional-units-north' : `regional-units-${i % 7}`,
+          text: `North region metric row ${i}: ${'140 '.repeat(18)}`.slice(0, 100),
+          lines: [
+            {
+              start: 0,
+              end: 50,
+              x: 120 + (i % 5) * 90,
+              y: 200 + Math.floor(i / 5) * 56,
+              width: 84,
+              height: 20,
+            },
+            {
+              start: 50,
+              end: 100,
+              x: 120 + (i % 5) * 90,
+              y: 222 + Math.floor(i / 5) * 56,
+              width: 84,
+              height: 20,
+            },
+          ],
+        })),
+        ambiguousTags: [],
+      };
+      expect(JSON.stringify(denseTablePayload).length).toBeLessThan(20 * 1024);
+      port.postMessage(denseTablePayload);
+
+      // Oversized visibleLayout payload (> 96 KiB budget) must still be rejected with a warning.
+      port.postMessage({
+        ...env,
+        type: 'visibleLayout',
+        file: 'index.html',
+        tags: [],
+        blocks: [
+          {
+            elementPath: [1, 0],
+            rect: { x: 0, y: 0, width: 100, height: 20 },
+            text: 'x'.repeat(50000),
+          },
+        ],
+        ambiguousTags: [],
+      });
+
+      // Non-visibleLayout messages must keep the 32 KiB MAX_MESSAGE_BYTES bound and warn.
+      port.postMessage({
+        ...env,
+        type: 'selection',
+        selectionKind: 'element',
+        file: 'index.html',
+        tag: 'regional-units-north',
+        excerpt: 'x'.repeat(20000),
+        rects: [],
+      });
+
+      await vi.waitFor(() => {
+        expect(layouts).toHaveLength(1);
+        expect(rejectedReasons).toEqual(['budget']);
+        expect(warnSpy).toHaveBeenCalledTimes(2);
+      });
+      expect(layouts[0].tags.some((t) => t.tag === 'regional-units-north')).toBe(true);
+      expect(layouts[0].blocks).toHaveLength(30);
+      expect(selections).toHaveLength(0);
+      expect(warnSpy.mock.calls[0]?.[0]).toContain('visibleLayout');
+      expect(warnSpy.mock.calls[1]?.[0]).toContain('selection');
+
+      bridge.destroy();
+      port.close();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('caches UTF-16 offset table in scion-review-helper.js scalarToUtf16Offset for surrogate-pair strings', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const helperSrc = readFileSync(

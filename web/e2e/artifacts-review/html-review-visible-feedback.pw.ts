@@ -287,4 +287,158 @@ test.describe('HTML review visible feedback and expanded layout (#12091)', () =>
     await expect(badTab.locator('scion-html-review-panel')).toHaveCount(0);
     await badTab.close();
   });
+
+  test('renders persistent comment bubbles and marks on scrolled dense-table cells', async ({
+    page,
+  }) => {
+    const helperJs = readFileSync(resolve(KIT_DIR, 'scion-review-helper.js'));
+    const reviewCss = readFileSync(resolve(KIT_DIR, 'scion-review.css'));
+    const regions = [
+      'east',
+      'north',
+      'south',
+      'west',
+      'central',
+      'mountain',
+      'pacific',
+      'atlantic',
+    ];
+    const rowsHtml = regions
+      .map(
+        (region, idx) => `
+        <tr>
+          <td><div class="cell-wrap"><strong>${region.toUpperCase()}</strong><br />Division ${idx + 1} regional operations summary</div></td>
+          <td data-review-id="regional-units-${region}">${120 + idx * 17} units<br />Target ${115 + idx * 15} (+4.3%)</td>
+          <td><div class="cell-wrap">${(94.2 + idx * 0.4).toFixed(1)}% pass<br />SLA 95.0% threshold</div></td>
+          <td><div class="cell-wrap">${(18.5 + idx * 1.2).toFixed(1)}h avg<br />Median ${(16.0 + idx).toFixed(1)}h turnaround</div></td>
+          <td><div class="cell-wrap">$${(420 + idx * 35).toFixed(0)}k rev<br />Q4 variance +${(2.1 + idx * 0.3).toFixed(1)}%</div></td>
+          <td><div class="cell-wrap">${12 + idx} active<br />${3 + (idx % 4)} pending reviews</div></td>
+        </tr>`
+      )
+      .join('\n');
+
+    const denseHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Dense Operations Table</title>
+  <link rel="stylesheet" href="scion-review.css" />
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; }
+    .hero { min-height: 920px; padding: 24px; border: 1px solid #cbd5e1; margin-bottom: 32px; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    th, td { border: 1px solid #cbd5e1; padding: 10px 8px; vertical-align: top; font-size: 13px; line-height: 1.4; }
+    .cell-wrap { width: 120px; }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="hero" data-review-id="kpi-summary">
+      <h1>Operations Summary</h1>
+      <p>Scroll down to inspect the regional operations breakdown table.</p>
+    </section>
+    <section class="table-section" data-review-id="regional-table">
+      <h2>Regional Breakdown</h2>
+      <div class="table-shell">
+        <div class="table-inner">
+          <table>
+            <thead>
+              <tr>
+                <th>Region</th>
+                <th>Units</th>
+                <th>Pass Rate</th>
+                <th>Turnaround</th>
+                <th>Revenue</th>
+                <th>Queue</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script src="scion-review-helper.js"></script>
+</body>
+</html>`;
+
+    const denseReviewJson = JSON.stringify({
+      schemaVersion: 1,
+      targets: [
+        { tag: 'kpi-summary', file: 'index.html', label: 'Operations Summary' },
+        { tag: 'regional-table', file: 'index.html', label: 'Regional Breakdown' },
+        ...regions.map((region) => ({
+          tag: `regional-units-${region}`,
+          file: 'index.html',
+          label: `${region.toUpperCase()} Units`,
+        })),
+      ],
+    });
+
+    const densePub = await publish({
+      project: projectId,
+      title: 'Dense Operations Table',
+      entry: 'index.html',
+      files: {
+        'index.html': Buffer.from(denseHtml, 'utf8'),
+        'scion-review-helper.js': helperJs,
+        'scion-review.css': reviewCss,
+        'scion-review.json': Buffer.from(denseReviewJson, 'utf8'),
+      },
+    });
+
+    const consoleWarnings: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'warning') {
+        consoleWarnings.push(msg.text());
+      }
+    });
+
+    await openArtifact(page, projectId, densePub.id);
+    await page.locator('.html-review-toggle').click();
+    await expect(page.locator('scion-html-review-panel')).toBeVisible();
+    await expect(page.locator('.html-toolbar-add-comment')).toContainText('Add comment');
+
+    const frameLocator = page.frameLocator('.untrusted iframe');
+    const northCell = frameLocator.locator('[data-review-id="regional-units-north"]');
+    await northCell.scrollIntoViewIfNeeded();
+    await expect(northCell).toBeVisible();
+
+    // Add a private comment on the scrolled dense-table target.
+    await northCell.click({ button: 'right', position: { x: 8, y: 8 } });
+    const noteDialog = page.locator('scion-review-note-dialog');
+    const noteTextarea = noteDialog.locator('textarea, sl-textarea textarea').first();
+    await expect(noteTextarea).toBeVisible();
+    await noteTextarea.fill('Verify North regional unit count');
+    await noteDialog.locator('sl-button[variant="primary"]').click();
+    await expect(noteTextarea).toBeHidden();
+
+    // Persistent bubble and mark must render on the scrolled table cell.
+    const northBubble = page.locator(
+      '.html-comment-bubble[data-bubble-id="tag:regional-units-north"]'
+    );
+    await expect(northBubble).toBeVisible();
+    await expect(northBubble).toHaveAttribute('data-private-count', '1');
+    await expect(page.locator('.html-mark-box.private').first()).toBeVisible();
+
+    // Submit the review and confirm the persistent shared bubble stays visible on the table cell.
+    await page
+      .locator('scion-html-review-panel .toolbar')
+      .getByRole('button', { name: /^Submit \d+$/ })
+      .click();
+    const submitBtn = page
+      .locator('scion-review-submit-dialog')
+      .locator('sl-button[variant="primary"]');
+    await expect(submitBtn).toBeVisible();
+    await submitBtn.click();
+
+    await expect(northBubble).toBeVisible();
+    await expect(northBubble).toHaveAttribute('data-shared-count', '1');
+    await expect(northBubble).toHaveAttribute('data-private-count', '0');
+
+    // No over-budget visibleLayout drop warnings should occur for this dense table.
+    expect(consoleWarnings.filter((w) => w.includes('Dropped visibleLayout'))).toHaveLength(0);
+  });
 });

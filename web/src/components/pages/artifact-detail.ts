@@ -7035,6 +7035,11 @@ export class ScionPageArtifactDetail extends LitElement {
         this.htmlVisibleLayout = ev;
         this.recomputeHtmlOverlay();
       },
+      onVisibleLayoutRejected: () => {
+        this.htmlVisibleLayout = null;
+        this.htmlPreviewBubbleId = null;
+        this.recomputeHtmlOverlay();
+      },
       onSelection: (sel) => {
         this.appController?.setReviewGestureBlocking(true, 'review_selection');
         const wasArmed = this.htmlReviewArmed;
