@@ -70,12 +70,16 @@ const (
 	StreamKindSSH    = "ssh"
 	StreamKindLogs   = "logs"
 	StreamKindEvents = "events"
+	// StreamKindDesktopWatch is a watch-only view of a managed desktop
+	// guest's guest-local capture source (ptone/scion#13142). It is the only
+	// kind a desktop target accepts, and a desktop target is the only target
+	// that accepts it (DesktopWatchPairing).
+	StreamKindDesktopWatch = "desktop-watch"
 )
 
 // Canonical target principal kinds (contracts.md §2). Brokers and agents
 // accept streams; desktop is a distinct target kind (ID = allocation id)
-// that no target verifier accepts yet, so no desktop grant can open a
-// stream until a desktop stream kind exists.
+// that accepts only StreamKindDesktopWatch.
 const (
 	TargetKindBroker  = "broker"
 	TargetKindAgent   = "agent"
@@ -93,12 +97,13 @@ const (
 	ViaTunnel = "tunnel" // POST /v1/tunnels
 	ViaProxy  = "proxy"  // the hub port proxy
 	ViaPTY    = "pty"    // hub PTY attach
+	ViaWatch  = "watch"  // a hub-issued desktop Watch (desktop-watch only)
 )
 
 // IsVia reports whether via is one of the origins.
 func IsVia(via string) bool {
 	switch via {
-	case ViaTunnel, ViaProxy, ViaPTY:
+	case ViaTunnel, ViaProxy, ViaPTY, ViaWatch:
 		return true
 	}
 	return false
@@ -107,10 +112,13 @@ func IsVia(via string) bool {
 // ViaAllows reports whether a stream of kind may have origin via: the one
 // table of origin and kind pairs (design v2.21.29 §3.5, Origin claim via).
 // The tunnel path carries tcp, ssh and pty streams, the port proxy tcp, and
-// PTY attach pty. The hub derives a stream's actions only for a pair in this
-// table, and a grant naming any other pair is refused.
+// PTY attach pty, and the desktop Watch origin desktop-watch only. The hub
+// derives a stream's actions only for a pair in this table, and a grant
+// naming any other pair is refused.
 func ViaAllows(via, kind string) bool {
 	switch via {
+	case ViaWatch:
+		return kind == StreamKindDesktopWatch
 	case ViaTunnel:
 		return kind == StreamKindTCP || kind == StreamKindSSH || kind == StreamKindPTY
 	case ViaProxy:
@@ -140,13 +148,51 @@ const (
 	ParamSession = "session"
 )
 
+// Desktop watch stream params. A desktop-watch grant carries exactly
+// {ParamSource: DesktopWatchSource}: it names the guest's one pinned local
+// capture source and never a host, port, path or listener. The guest
+// resolves the source from its own configuration.
+const (
+	ParamSource        = "source"
+	DesktopWatchSource = "capture"
+)
+
+// DesktopWatchParams returns the only params a desktop-watch stream carries.
+func DesktopWatchParams() map[string]string {
+	return map[string]string{ParamSource: DesktopWatchSource}
+}
+
 // IsStreamKind reports whether kind is one of the canonical stream kinds.
 func IsStreamKind(kind string) bool {
 	switch kind {
-	case StreamKindTCP, StreamKindPTY, StreamKindSSH, StreamKindLogs, StreamKindEvents:
+	case StreamKindTCP, StreamKindPTY, StreamKindSSH, StreamKindLogs, StreamKindEvents, StreamKindDesktopWatch:
 		return true
 	}
 	return false
+}
+
+// DesktopWatchPairing checks the desktop rule shared by open and renewal
+// grants: a desktop target takes only a desktop-watch stream with exactly
+// DesktopWatchParams, from the watch origin, with an authorization
+// deadline; and a desktop-watch stream is aimed only at a desktop target.
+// A structurally complete grant outside this pairing is refused at mint and
+// at verification alike.
+func DesktopWatchPairing(t Target, s StreamHeader, via string, deadline bool) error {
+	desktop := t.Kind == TargetKindDesktop
+	watch := s.Kind == StreamKindDesktopWatch
+	switch {
+	case !desktop && !watch:
+		return nil
+	case desktop != watch:
+		return fmt.Errorf("%w: desktop targets take only desktop-watch streams, and desktop-watch streams only desktop targets", ErrStream)
+	case !s.Equal(StreamHeader{Kind: StreamKindDesktopWatch, Params: DesktopWatchParams()}):
+		return fmt.Errorf("%w: desktop-watch params must be exactly the pinned capture source", ErrStream)
+	case via != ViaWatch:
+		return fmt.Errorf("%w: desktop-watch requires via %q", ErrVia, ViaWatch)
+	case !deadline:
+		return fmt.Errorf("%w: desktop-watch requires an authorization deadline", ErrAuthzUntil)
+	}
+	return nil
 }
 
 // Errors returned by Mint and Verify. Verify wraps one of these, so callers
@@ -303,7 +349,7 @@ func (c *Claims) validate() error {
 	case c.Scope != nil:
 		return c.Scope.validate()
 	}
-	return nil
+	return DesktopWatchPairing(c.Target, c.Stream, c.Via, !c.AuthzUntil.IsZero())
 }
 
 // NewJTI returns a random 128-bit grant ID.

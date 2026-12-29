@@ -57,8 +57,8 @@ enum PrincipalKind {
 }
 
 // StreamKind defines the target-side semantics of a stream. Canonical
-// strings: tcp, pty, ssh, logs, events. The zero value is rejected so that
-// an unset kind never means tcp.
+// strings: tcp, pty, ssh, logs, events, desktop-watch. The zero value is
+// rejected so that an unset kind never means tcp.
 enum StreamKind {
   STREAM_KIND_UNSPECIFIED = 0;
   STREAM_KIND_TCP = 1;
@@ -66,6 +66,9 @@ enum StreamKind {
   STREAM_KIND_SSH = 3;
   STREAM_KIND_LOGS = 4;
   STREAM_KIND_EVENTS = 5;
+  // A watch-only view of a managed desktop guest's local capture source.
+  // Only a desktop target accepts it, and it carries no input or control.
+  STREAM_KIND_DESKTOP_WATCH = 6;
 }
 
 // Hello is the first frame sent by the dialer. The credential is not part
