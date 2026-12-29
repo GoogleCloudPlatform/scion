@@ -43,14 +43,18 @@ func TestClassifyPendingQueueAsk(t *testing.T) {
 			t.Errorf("%q: got %v, want none", u, got)
 		}
 	}
+	for _, u := range []string{"pending", "Pending.", "what's pending", "anything pending", "is anything pending", "please pending"} {
+		if got := ClassifyPendingQueueAsk(u); got != PendingQueueBare {
+			t.Errorf("%q: got %v, want bare", u, got)
+		}
+	}
 	for _, u := range []string{
-		"pending", "Pending.", "what's pending", "anything pending", "is anything pending", "please pending",
 		"Do I have messages?", "Do I have any messages?", "do i have messages", "DO I HAVE ANY MESSAGES?!",
 		"Do I have messages.", "  Do  I  have   any   messages?  ",
 		"Hey, do I have any messages?", "Please do I have messages?", "Do I have any messages, please?",
 	} {
-		if got := ClassifyPendingQueueAsk(u); got != PendingQueueBare {
-			t.Errorf("%q: got %v, want bare", u, got)
+		if got := ClassifyPendingQueueAsk(u); got != PendingQueueMessages {
+			t.Errorf("%q: got %v, want messages", u, got)
 		}
 	}
 	for _, u := range []string{
@@ -89,8 +93,8 @@ func TestClassifySourceMismatch_PendingQueueWrongTool(t *testing.T) {
 				t.Errorf("%s pending=%d bare: got %q", name, pending, act)
 			}
 			for _, u := range []string{"Do I have messages?", "Do I have any messages?"} {
-				if act, _ := ClassifySourceMismatchWithPending(u, reqs, snap, pending); act != SourceMismatchPendingQueueBare {
-					t.Errorf("%s pending=%d %q: got %q", name, pending, u, act)
+				if act, _ := ClassifySourceMismatchWithPending(u, reqs, snap, pending); act != SourceMismatchPendingQueueMessages {
+					t.Errorf("%s pending=%d %q: got %q, want %q", name, pending, u, act, SourceMismatchPendingQueueMessages)
 				}
 			}
 		}

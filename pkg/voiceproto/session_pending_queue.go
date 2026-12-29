@@ -131,6 +131,17 @@ func (s *Session) handlePendingQueueAskLocked(
 		}
 	}
 
+	var updatesMayExist bool
+	if ask == catalog.PendingQueueMessages && s.proactiveNegotiated {
+		updates, updatesOK := s.countUnreadUpdatesWithUnlockLocked(turnCtx)
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", pendingQueueDetailSuperseded)
+			finish()
+			return nil
+		}
+		updatesMayExist = !updatesOK || !updates.Complete || updates.Count > 0
+	}
+
 	pending := s.authorizedPendingRecordsLocked(turnCtx)
 	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", pendingQueueDetailSuperseded)
@@ -145,6 +156,14 @@ func (s *Session) handlePendingQueueAskLocked(
 		detail string
 	)
 	switch {
+	case ask == catalog.PendingQueueMessages && (len(pending) == 0 || updatesMayExist):
+		s.spokenPresented = spokenPresentation{Epoch: s.epoch, Fenced: true}
+		text, kind, state, detail = catalog.CanonicalMessagesClarifyText, DirectOutcomeClarification, AnswerSourceAmbiguous, pendingQueueDetailClarify
+	case ask == catalog.PendingQueueMessages:
+		// Clear Live context: answer existence/count only and reserve content
+		// recap for explicit recap requests.
+		req, ids, _ := s.buildCatchupRecapRequestLocked(pending)
+		text, detail = formatCountLead(req.Groups, len(ids))+".", pendingQueueDetailOverview
 	case len(pending) == 0 && ask == catalog.PendingQueueBare:
 		text, kind, state, detail = catalog.CanonicalPendingClarifyText, DirectOutcomeClarification, AnswerSourceAmbiguous, pendingQueueDetailClarify
 	case len(pending) == 0:
