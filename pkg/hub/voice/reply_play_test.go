@@ -38,6 +38,10 @@ type rehearsalDeps struct {
 	deniedAgent map[string]bool
 	accessHook  func(ctx context.Context, snap AuthSnapshot, senderAgentID string) (handled bool, allowed bool)
 	listHook    func(ctx context.Context, snap AuthSnapshot)
+	// afterList fires after the underlying ListPendingReplies snapshot has
+	// been captured, so a test can order its own store writes strictly after
+	// a connection's catch-up read (listHook fires before the read).
+	afterList func(snap AuthSnapshot, replies []ResolvedReply, err error)
 }
 
 func newRehearsalDeps(t *testing.T) *rehearsalDeps {
@@ -81,11 +85,16 @@ func (d *rehearsalDeps) CheckReplyAccess(ctx context.Context, snap AuthSnapshot,
 func (d *rehearsalDeps) ListPendingReplies(ctx context.Context, snap AuthSnapshot) ([]ResolvedReply, error) {
 	d.accessMu.RLock()
 	hook := d.listHook
+	after := d.afterList
 	d.accessMu.RUnlock()
 	if hook != nil {
 		hook(ctx, snap)
 	}
-	return d.replyDiagDeps.ListPendingReplies(ctx, snap)
+	replies, err := d.replyDiagDeps.ListPendingReplies(ctx, snap)
+	if after != nil {
+		after(snap, replies, err)
+	}
+	return replies, err
 }
 
 // rehearsalProvider tracks concurrent synthesis count and supports per-refID
@@ -839,6 +848,18 @@ func TestRehearsal12607_Req4_RevalidationBeforeFrames(t *testing.T) {
 	}
 }
 
+// rehearsalSession returns the retained voiceproto.Session for sessionID.
+func rehearsalSession(t *testing.T, h *Handler, sessionID string) *voiceproto.Session {
+	t.Helper()
+	h.registry.mu.Lock()
+	rec := h.registry.bySessionID[sessionID]
+	h.registry.mu.Unlock()
+	if rec == nil || rec.Session == nil {
+		t.Fatalf("no retained session for %q", sessionID)
+	}
+	return rec.Session
+}
+
 // --- Designer Staging Gate #3: Delayed failing execGate across reconnect ---
 
 func TestRehearsal12607_DelayedFailingExecGate_ReconnectPlaysAndSettlesOnce(t *testing.T) {
@@ -876,13 +897,23 @@ func TestRehearsal12607_DelayedFailingExecGate_ReconnectPlaysAndSettlesOnce(t *t
 			time.Sleep(30 * time.Millisecond)
 		}
 	}
+	// conn1's asynchronous catch-up read (call #1) must capture its snapshot
+	// before msg-reconn is stored, so conn1 learns of msg-reconn only through
+	// the fresh-arrival wake path and never through its initial backlog.
+	conn1Listed := make(chan []ResolvedReply, 1)
+	var afterListCalls atomic.Int32
+	deps.afterList = func(_ AuthSnapshot, replies []ResolvedReply, _ error) {
+		if afterListCalls.Add(1) == 1 {
+			conn1Listed <- append([]ResolvedReply(nil), replies...)
+		}
+	}
 	deps.accessMu.Unlock()
 
 	cfg := DefaultConfig()
 	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
 		return voiceproto.NewSession(rehearsalTranscriptProvider{baseProv}, voiceproto.NewSimDispatcher(deps.directory), sc)
 	}
-	ts, _ := startTestServer(t, deps, cfg)
+	ts, h := startTestServer(t, deps, cfg)
 
 	conn1, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
 	if err != nil {
@@ -898,6 +929,15 @@ func TestRehearsal12607_DelayedFailingExecGate_ReconnectPlaysAndSettlesOnce(t *t
 	ready1 := readControl(t, conn1).(voiceproto.SessionReadyMessage)
 	_ = conn1.SetReadDeadline(time.Time{})
 	ev1 := startWSCollector(conn1)
+
+	select {
+	case snap1 := <-conn1Listed:
+		if len(snap1) != 0 {
+			t.Fatalf("conn1 initial catch-up snapshot = %d replies, want 0", len(snap1))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("conn1 initial catch-up never listed pending replies")
+	}
 
 	pastTS := time.Now().Add(-5 * time.Minute)
 	reconnReply := ResolvedReply{
@@ -924,6 +964,9 @@ func TestRehearsal12607_DelayedFailingExecGate_ReconnectPlaysAndSettlesOnce(t *t
 	case <-gateEntered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("conn1 execGate never entered CheckReplyAccess")
+	}
+	if rec, ok := rehearsalSession(t, h, ready1.SessionID).Reply("msg-reconn"); !ok || rec.IsBacklog || rec.AwaitExplicitSelection {
+		t.Fatalf("msg-reconn record = %+v (ok=%v), want fresh arrival (IsBacklog=false, AwaitExplicitSelection=false)", rec, ok)
 	}
 
 	// Reconnect on conn2 with the same SessionID while conn1's execGate is stalled.
@@ -991,6 +1034,307 @@ func TestRehearsal12607_DelayedFailingExecGate_ReconnectPlaysAndSettlesOnce(t *t
 	}
 	if got := ev1.binaryFrames.Load(); got != 0 {
 		t.Fatalf("old socket received %d binary audio frames, want 0", got)
+	}
+}
+
+// --- Backlog ordering: conn1's single-item backlog auto-play superseded by reconnect ---
+
+// rehearsalBacklogReply returns a single linked, non-sensitive reply created
+// before any connection's reconnect cutoff so it classifies as backlog.
+func rehearsalBacklogReply(id, agentID string) ResolvedReply {
+	return ResolvedReply{
+		ReplyID: "rep-" + id, SenderAgentID: agentID,
+		Incoming: voiceproto.IncomingReply{
+			MessageID: "msg-" + id, Sender: "build-alpha", SenderAgentID: agentID,
+			Project: "alpha", Summary: "Backlog reply.", FrameCount: 2,
+			CreatedAt: time.Now().Add(-5 * time.Minute), ParentVerified: true,
+		},
+	}
+}
+
+func snapshotHasMessage(replies []ResolvedReply, messageID string) bool {
+	for _, r := range replies {
+		if r.Incoming.MessageID == messageID {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRehearsal12607_BacklogAutoPlaySupersededByReconnect_HeldForExplicitSelection(t *testing.T) {
+	deps := newRehearsalDeps(t)
+	baseProv := newRehearsalProvider()
+
+	gateEntered := make(chan struct{})
+	gateRelease := make(chan struct{})
+	gateReturned := make(chan struct{})
+	t.Cleanup(func() { safeClose(gateRelease) })
+
+	var accessCalls atomic.Int32
+	deps.accessMu.Lock()
+	deps.accessHook = func(_ context.Context, _ AuthSnapshot, senderAgentID string) (bool, bool) {
+		if senderAgentID != "agent-backlog" {
+			return false, true
+		}
+		if accessCalls.Add(1) == 1 {
+			close(gateEntered)
+			<-gateRelease
+			close(gateReturned)
+			// Allow the superseded check so only the epoch fence can stop a
+			// cross-epoch auto-play.
+			return true, true
+		}
+		return true, true
+	}
+	conn1Listed := make(chan []ResolvedReply, 1)
+	conn2Listed := make(chan []ResolvedReply, 1)
+	var afterListCalls atomic.Int32
+	deps.afterList = func(_ AuthSnapshot, replies []ResolvedReply, _ error) {
+		snap := append([]ResolvedReply(nil), replies...)
+		switch afterListCalls.Add(1) {
+		case 1:
+			conn1Listed <- snap
+		case 2:
+			conn2Listed <- snap
+		}
+	}
+	deps.accessMu.Unlock()
+
+	cfg := DefaultConfig()
+	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
+		return voiceproto.NewSession(rehearsalTranscriptProvider{baseProv}, voiceproto.NewSimDispatcher(deps.directory), sc)
+	}
+	ts, h := startTestServer(t, deps, cfg)
+
+	// Store the reply before conn1 connects so conn1's initial catch-up
+	// snapshot contains it and DeliverInitialBacklog owns the auto-play.
+	deps.addPending(rehearsalBacklogReply("backlog", "agent-backlog"))
+
+	conn1, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+	if err != nil {
+		t.Fatalf("Dial conn1: %v", err)
+	}
+	t.Cleanup(func() { _ = conn1.Close() })
+	writeControl(t, conn1, voiceproto.SessionHelloMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
+		Capabilities: []string{voiceproto.CapabilityCatchupRecapV1},
+	})
+	ready1 := readControl(t, conn1).(voiceproto.SessionReadyMessage)
+	_ = conn1.SetReadDeadline(time.Time{})
+	ev1 := startWSCollector(conn1)
+
+	select {
+	case snap1 := <-conn1Listed:
+		if !snapshotHasMessage(snap1, "msg-backlog") {
+			t.Fatalf("conn1 initial catch-up snapshot lacks msg-backlog: %d replies", len(snap1))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("conn1 initial catch-up never listed pending replies")
+	}
+	select {
+	case c := <-ev1.cards:
+		if c.MessageID != "msg-backlog" {
+			t.Fatalf("conn1 card = %q, want msg-backlog", c.MessageID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("conn1 never received backlog reply.card")
+	}
+	select {
+	case <-gateEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("conn1 backlog auto-play never entered CheckReplyAccess")
+	}
+	sess := rehearsalSession(t, h, ready1.SessionID)
+	if rec, ok := sess.Reply("msg-backlog"); !ok || !rec.IsBacklog || !rec.AwaitExplicitSelection {
+		t.Fatalf("msg-backlog record = %+v (ok=%v), want backlog held during access check", rec, ok)
+	}
+
+	// Reconnect on conn2 with the same SessionID while conn1's check is stalled.
+	conn2, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+	if err != nil {
+		t.Fatalf("Dial conn2: %v", err)
+	}
+	t.Cleanup(func() { _ = conn2.Close() })
+	writeControl(t, conn2, voiceproto.SessionHelloMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+		SessionID: ready1.SessionID, ClientKind: voiceproto.ClientKindWeb,
+		Audio: voiceproto.DefaultAudioFormat(), Capabilities: []string{voiceproto.CapabilityCatchupRecapV1},
+	})
+	ready2 := readControl(t, conn2).(voiceproto.SessionReadyMessage)
+	if ready2.Epoch <= ready1.Epoch {
+		t.Fatalf("epoch did not advance: %d <= %d", ready2.Epoch, ready1.Epoch)
+	}
+	_ = conn2.SetReadDeadline(time.Time{})
+	ev2 := startWSCollector(conn2)
+
+	select {
+	case snap2 := <-conn2Listed:
+		if !snapshotHasMessage(snap2, "msg-backlog") {
+			t.Fatalf("conn2 initial catch-up snapshot lacks msg-backlog: %d replies", len(snap2))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("conn2 initial catch-up never listed pending replies")
+	}
+
+	// Release conn1's superseded check.
+	safeClose(gateRelease)
+	select {
+	case <-gateReturned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("conn1 access check never returned")
+	}
+
+	// The pending card stays visible on conn2 for explicit selection.
+	select {
+	case c := <-ev2.cards:
+		if c.MessageID != "msg-backlog" {
+			t.Fatalf("conn2 card = %q, want msg-backlog", c.MessageID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("conn2 never received the retained msg-backlog reply.card")
+	}
+
+	// Absence check (all orderings above are barrier-established): no
+	// automatic retry, frames or played credit on either connection.
+	select {
+	case pb := <-ev2.starts:
+		t.Fatalf("conn2 received automatic playback.start before selection: %+v", pb)
+	case pb := <-ev1.starts:
+		t.Fatalf("conn1 received playback.start after supersession: %+v", pb)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if got1, got2 := ev1.binaryFrames.Load(), ev2.binaryFrames.Load(); got1 != 0 || got2 != 0 {
+		t.Fatalf("binary frames before selection: conn1=%d conn2=%d, want 0", got1, got2)
+	}
+	if got := baseProv.replySynthCalls.Load(); got != 0 {
+		t.Fatalf("replySynthCalls before selection = %d, want 0", got)
+	}
+	if got := deps.acknowledgedCount(); got != 0 {
+		t.Fatalf("acknowledgedCount before selection = %d, want 0", got)
+	}
+	if rec, ok := sess.Reply("msg-backlog"); !ok || !rec.AwaitExplicitSelection || rec.Completed {
+		t.Fatalf("msg-backlog record = %+v (ok=%v), want held for explicit selection", rec, ok)
+	}
+
+	// Explicit selection on conn2 plays and settles exactly once.
+	writeControl(t, conn2, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction,
+		Epoch: ready2.Epoch, MessageID: "msg-backlog", Action: voiceproto.CardActionSelected,
+	})
+	var pb2 voiceproto.PlaybackStartMessage
+	dl := time.After(3 * time.Second)
+	for pb2.Kind != voiceproto.PlaybackKindReply {
+		select {
+		case pb2 = <-ev2.starts:
+		case <-dl:
+			t.Fatal("conn2 explicit selection never emitted playback.start")
+		}
+	}
+	if pb2.Epoch != ready2.Epoch {
+		t.Fatalf("conn2 playback.start epoch = %d, want %d", pb2.Epoch, ready2.Epoch)
+	}
+	if len(pb2.MessageIDs) != 1 || pb2.MessageIDs[0] != "msg-backlog" {
+		t.Fatalf("conn2 playback.start MessageIDs = %v, want [msg-backlog]", pb2.MessageIDs)
+	}
+	writeControl(t, conn2, voiceproto.PlaybackAckMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck,
+		Epoch: ready2.Epoch, PlaybackID: pb2.PlaybackID, Generation: pb2.Generation,
+		Seq: 1, Status: voiceproto.PlaybackAckCompleted,
+	})
+	ackDeadline := time.Now().Add(2 * time.Second)
+	for deps.acknowledgedCount() < 1 && time.Now().Before(ackDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := deps.acknowledgedCount(); got != 1 {
+		t.Fatalf("acknowledgedCount = %d, want exactly 1", got)
+	}
+	if got := baseProv.replySynthCalls.Load(); got != 1 {
+		t.Fatalf("replySynthCalls = %d, want exactly 1", got)
+	}
+	select {
+	case pb1 := <-ev1.starts:
+		t.Fatalf("old socket received unexpected playback.start: %+v", pb1)
+	default:
+	}
+	if got := ev1.binaryFrames.Load(); got != 0 {
+		t.Fatalf("old socket received %d binary audio frames, want 0", got)
+	}
+}
+
+func TestRehearsal12607_SingleBacklogUninterrupted_AutoPlaysAndSettlesOnce(t *testing.T) {
+	deps := newRehearsalDeps(t)
+	baseProv := newRehearsalProvider()
+
+	listed := make(chan []ResolvedReply, 1)
+	var afterListCalls atomic.Int32
+	deps.accessMu.Lock()
+	deps.afterList = func(_ AuthSnapshot, replies []ResolvedReply, _ error) {
+		if afterListCalls.Add(1) == 1 {
+			listed <- append([]ResolvedReply(nil), replies...)
+		}
+	}
+	deps.accessMu.Unlock()
+
+	cfg := DefaultConfig()
+	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
+		return voiceproto.NewSession(rehearsalTranscriptProvider{baseProv}, voiceproto.NewSimDispatcher(deps.directory), sc)
+	}
+	ts, h := startTestServer(t, deps, cfg)
+	deps.addPending(rehearsalBacklogReply("solo", "agent-solo"))
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	writeControl(t, conn, voiceproto.SessionHelloMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
+		Capabilities: []string{voiceproto.CapabilityCatchupRecapV1},
+	})
+	ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+	_ = conn.SetReadDeadline(time.Time{})
+	ev := startWSCollector(conn)
+
+	select {
+	case snap := <-listed:
+		if !snapshotHasMessage(snap, "msg-solo") {
+			t.Fatalf("initial catch-up snapshot lacks msg-solo: %d replies", len(snap))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial catch-up never listed pending replies")
+	}
+
+	var pb voiceproto.PlaybackStartMessage
+	dl := time.After(3 * time.Second)
+	for pb.Kind != voiceproto.PlaybackKindReply {
+		select {
+		case pb = <-ev.starts:
+		case <-dl:
+			t.Fatal("single backlog reply never auto-played")
+		}
+	}
+	if len(pb.MessageIDs) != 1 || pb.MessageIDs[0] != "msg-solo" {
+		t.Fatalf("playback.start MessageIDs = %v, want [msg-solo]", pb.MessageIDs)
+	}
+	if rec, ok := rehearsalSession(t, h, ready.SessionID).Reply("msg-solo"); !ok || !rec.IsBacklog {
+		t.Fatalf("msg-solo record = %+v (ok=%v), want backlog auto-play", rec, ok)
+	}
+	writeControl(t, conn, voiceproto.PlaybackAckMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck,
+		Epoch: ready.Epoch, PlaybackID: pb.PlaybackID, Generation: pb.Generation,
+		Seq: 1, Status: voiceproto.PlaybackAckCompleted,
+	})
+	ackDeadline := time.Now().Add(2 * time.Second)
+	for deps.acknowledgedCount() < 1 && time.Now().Before(ackDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := deps.acknowledgedCount(); got != 1 {
+		t.Fatalf("acknowledgedCount = %d, want exactly 1", got)
+	}
+	if got := baseProv.replySynthCalls.Load(); got != 1 {
+		t.Fatalf("replySynthCalls = %d, want exactly 1", got)
 	}
 }
 
