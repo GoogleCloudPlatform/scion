@@ -163,6 +163,38 @@ func TestVerifyTranscript_NumericSignGuards(t *testing.T) {
 			a:    "The two deltas were -5 and 10 across the staging nodes.",
 			b:    "The two deltas were 5 and -10 across the staging nodes.",
 		},
+
+		// Horizontal whitespace (space, tab, NBSP U+00A0, narrow NBSP U+202F) between unary sign and digit.
+		{
+			name: "spaced ASCII minus dropped (- 5% vs 5%)",
+			a:    "The measured change is - 5% today.",
+			b:    "The measured change is 5% today.",
+		},
+		{
+			name: "spaced unicode minus vs spaced plus (\u2212 5% vs + 5%)",
+			a:    "The measured change is \u2212 5% today.",
+			b:    "The measured change is + 5% today.",
+		},
+		{
+			name: "NBSP unicode minus dropped (\u2212\\u00a05 vs 5)",
+			a:    "The measured change is \u2212\u00a05 today.",
+			b:    "The measured change is 5 today.",
+		},
+		{
+			name: "narrow NBSP unicode minus dropped (\u2212\\u202f5 vs 5)",
+			a:    "The measured change is \u2212\u202f5 today.",
+			b:    "The measured change is 5 today.",
+		},
+		{
+			name: "tab-separated ASCII minus dropped (-\t5% vs 5%)",
+			a:    "The measured change is -\t5% today.",
+			b:    "The measured change is 5% today.",
+		},
+		{
+			name: "moved spaced minus across repeated equal values (- 5 and 5 vs 5 and - 5)",
+			a:    "The two deltas were - 5 and 5 across the staging nodes.",
+			b:    "The two deltas were 5 and - 5 across the staging nodes.",
+		},
 	}
 
 	for _, tc := range bidirectionalRejects {
@@ -286,6 +318,26 @@ func TestVerifyTranscript_NumericSignGuards(t *testing.T) {
 			name: "multi-word folded number before signed digit stays aligned",
 			a:    "Forty seven workers shifted by -3.2 ms today.",
 			b:    "47 workers shifted by -3.2 ms today.",
+		},
+		{
+			name: "matching NBSP unicode minus vs adjacent ASCII minus",
+			a:    "The measured change is \u2212\u00a05% today.",
+			b:    "The measured change is -5% today.",
+		},
+		{
+			name: "spaced ASCII range hyphen vs en-dash (5 - 10 vs 5\u201310)",
+			a:    "Expect 5 - 10 minutes for the staging rollout.",
+			b:    "Expect 5\u201310 minutes for the staging rollout.",
+		},
+		{
+			name: "sign separated by LF line break does not bind across lines",
+			a:    "The measured change is -\n5 today.",
+			b:    "The measured change is 5 today.",
+		},
+		{
+			name: "sign separated by CRLF line break does not bind across lines",
+			a:    "The measured change is -\r\n5 today.",
+			b:    "The measured change is 5 today.",
 		},
 	}
 
