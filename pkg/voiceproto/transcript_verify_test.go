@@ -549,3 +549,113 @@ func TestTranscriptRejection_FeedbackPrecedesNextSynthesis(t *testing.T) {
 		t.Fatalf("order = %v, want feedback for the first reply before the next synthesis", order)
 	}
 }
+
+// TestTranscriptVerification_ApostropheHomographPlaybackControls exercises
+// offline synthetic playback through Session.DeliverDelayedReply for faithful
+// homograph transcripts (audio released) versus altered-meaning homograph
+// transcripts (audio withheld, local cue + preserved card fallback).
+func TestTranscriptVerification_ApostropheHomographPlaybackControls(t *testing.T) {
+	tests := []struct {
+		name         string
+		summary      string
+		transform    func(spoken string) string
+		wantReleased bool
+	}{
+		{
+			name:    "faithful straight to curly apostrophe releases audio",
+			summary: "It's clear the cluster renewed its lease before the cutoff today.",
+			transform: func(s string) string {
+				return strings.ReplaceAll(s, "'", "\u2019")
+			},
+			wantReleased: true,
+		},
+		{
+			name:    "faithful plain homograph releases audio",
+			summary: "The nightly rollout went well on the staging cluster today.",
+			transform: func(s string) string {
+				return s
+			},
+			wantReleased: true,
+		},
+		{
+			name:    "faithful can't straight to curly releases audio",
+			summary: "The agent can't reach the staging cluster right now.",
+			transform: func(s string) string {
+				return strings.ReplaceAll(s, "'", "\u2019")
+			},
+			wantReleased: true,
+		},
+		{
+			name:    "altered its to it's withholds audio",
+			summary: "The cluster renewed its lease before the cutoff today.",
+			transform: func(s string) string {
+				return strings.Replace(s, " its ", " it's ", 1)
+			},
+			wantReleased: false,
+		},
+		{
+			name:    "altered well to we'll withholds audio",
+			summary: "The nightly rollout went well on the staging cluster today.",
+			transform: func(s string) string {
+				return strings.Replace(s, " well ", " we'll ", 1)
+			},
+			wantReleased: false,
+		},
+		{
+			name:    "altered ID to I'd withholds audio",
+			summary: "Please check the ID before starting the staging rollout today.",
+			transform: func(s string) string {
+				return strings.Replace(s, " ID ", " I'd ", 1)
+			},
+			wantReleased: false,
+		},
+		{
+			name:    "altered can't to cant withholds audio",
+			summary: "The agent can't reach the staging cluster right now.",
+			transform: func(s string) string {
+				return strings.Replace(s, " can't ", " cant ", 1)
+			},
+			wantReleased: false,
+		},
+		{
+			name:    "altered repeated word with moved apostrophe withholds audio",
+			summary: "It's clear the cluster renewed its lease before the cutoff today.",
+			transform: func(s string) string {
+				s = strings.Replace(s, "It's ", "Its ", 1)
+				return strings.Replace(s, " its ", " it's ", 1)
+			},
+			wantReleased: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sess, _ := newTranscriptSession(t, tc.transform)
+			err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+				MessageID: "msg_homograph", Sender: "build-red", Project: "red", Summary: tc.summary, FrameCount: 4,
+			})
+			if err != nil {
+				t.Fatalf("DeliverDelayedReply: %v", err)
+			}
+			cues, starts, frames, card := verifyOutcome(sess)
+			if card.Summary != tc.summary {
+				t.Errorf("card summary = %q, want byte-identical %q", card.Summary, tc.summary)
+			}
+			if tc.wantReleased {
+				if starts != 1 || frames != 4 || cues != 1 {
+					t.Errorf("faithful playback: starts=%d frames=%d cues=%d, want 1/4/1", starts, frames, cues)
+				}
+				if card.PlaybackState != CardPlaybackPlaying {
+					t.Errorf("card state = %q, want %q", card.PlaybackState, CardPlaybackPlaying)
+				}
+			} else {
+				if starts != 0 || frames != 0 || cues != 1 {
+					t.Errorf("rejected playback: starts=%d frames=%d cues=%d, want 0/0/1", starts, frames, cues)
+				}
+				if card.PlaybackState != CardPlaybackSpeechFailed {
+					t.Errorf("card state = %q, want %q", card.PlaybackState, CardPlaybackSpeechFailed)
+				}
+			}
+		})
+	}
+}

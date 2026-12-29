@@ -110,7 +110,10 @@ func VerifyTranscript(approved, transcript string) VerifyReason {
 	}
 	wantSpanKeys, wantSpans := ownerRepoTokenKeys(approved)
 	gotSpanKeys, gotSpans := ownerRepoTokenKeys(transcript)
-	if !ownerRepoBindingsMatch(wantSpans, gotSpans, want, got) || !editsAllowed(want, got, wantSpanKeys, gotSpanKeys) {
+	wantHomographKeys := homographTokenKeys(approved)
+	gotHomographKeys := homographTokenKeys(transcript)
+	if !ownerRepoBindingsMatch(wantSpans, gotSpans, want, got) ||
+		!editsAllowed(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys) {
 		return VerifyMismatch
 	}
 	return VerifyOK
@@ -135,13 +138,43 @@ func tokenize(s string) []string {
 	return foldNumbers(rawTokensOf(strings.ToLower(stripPrivate(s))))
 }
 
+// apostropheHomographWords lists folded (apostrophe-stripped) tokens whose
+// plain and apostrophe-bearing English forms are distinct words with different
+// meanings. VerifyTranscript guards these per occurrence before apostrophe
+// stripping collapses them.
+var apostropheHomographWords = map[string]bool{
+	"its":   true, // its vs it's
+	"well":  true, // well vs we'll
+	"were":  true, // were vs we're
+	"shell": true, // shell vs she'll
+	"lets":  true, // lets vs let's
+	"id":    true, // ID vs I'd
+	"ill":   true, // ill vs I'll
+	"cant":  true, // cant vs can't
+	"wont":  true, // wont vs won't
+}
+
 func rawTokensOf(s string) []string {
+	raw, _ := rawTokensWithHomographKeys(s)
+	return raw
+}
+
+func rawTokensWithHomographKeys(s string) ([]string, []string) {
 	var raw []string
+	var keys []string
 	var cur []rune
+	var curApos []rune
 	flush := func() {
 		if len(cur) > 0 {
-			raw = append(raw, string(cur))
+			tok := string(cur)
+			raw = append(raw, tok)
+			if apostropheHomographWords[tok] {
+				keys = append(keys, string(curApos))
+			} else {
+				keys = append(keys, "")
+			}
 			cur = cur[:0]
+			curApos = curApos[:0]
 		}
 	}
 	rs := []rune(s)
@@ -149,19 +182,27 @@ func rawTokensOf(s string) []string {
 		switch {
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
 			cur = append(cur, r)
-		case (r == '\'' || r == '’' || r == '.') && i > 0 && i+1 < len(rs) &&
+			curApos = append(curApos, r)
+		case (r == '\'' || r == '’') && i > 0 && i+1 < len(rs) &&
 			unicode.IsLetter(rs[i-1]) && unicode.IsLetter(rs[i+1]):
-			// "it's" -> "its", "p.m." -> "pm"
+			// Folded token strips the apostrophe ("it's" -> "its"), while
+			// curApos keeps a normalized ASCII apostrophe so homograph pairs
+			// remain distinguishable per occurrence.
+			curApos = append(curApos, '\'')
+		case r == '.' && i > 0 && i+1 < len(rs) &&
+			unicode.IsLetter(rs[i-1]) && unicode.IsLetter(rs[i+1]):
+			// "p.m." -> "pm", "i.d." -> "id"
 		case r == ',' && i > 0 && i+1 < len(rs) && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
 			// 1,000 -> 1000
 		case r == '.' && i > 0 && i+1 < len(rs) && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
 			cur = append(cur, r) // decimals stay whole
+			curApos = append(curApos, r)
 		default:
 			flush()
 		}
 	}
 	flush()
-	return raw
+	return raw, keys
 }
 
 // foldNumbers turns runs of number words into digit tokens: tens followed by
@@ -705,9 +746,10 @@ func spanKeysCompatible(wantKey, gotKey string) bool {
 // choice labels guarded on both sides, bounded complementizer "that",
 // non-meridiem "I am", and same-class outcome inflections). When both aligned
 // tokens carry an explicit owner/repo span key, their canonical slash-delimited
-// keys must also match at that occurrence. It uses two rolling rows of
-// O(len(got)) memory, matching lcsLen.
-func editsAllowed(want, got, wantSpanKeys, gotSpanKeys []string) bool {
+// keys must also match at that occurrence. For apostrophe-stripping homographs,
+// aligned tokens must carry the same pre-strip form key at that occurrence. It
+// uses two rolling rows of O(len(got)) memory, matching lcsLen.
+func editsAllowed(want, got, wantSpanKeys, gotSpanKeys, wantHomographKeys, gotHomographKeys []string) bool {
 	n, m := len(want), len(got)
 	prev := make([]bool, m+1)
 	cur := make([]bool, m+1)
@@ -720,6 +762,7 @@ func editsAllowed(want, got, wantSpanKeys, gotSpanKeys []string) bool {
 		for j := 1; j <= m; j++ {
 			ok := false
 			if prev[j-1] && spanKeysCompatible(wantSpanKeys[i-1], gotSpanKeys[j-1]) &&
+				wantHomographKeys[i-1] == gotHomographKeys[j-1] &&
 				(want[i-1] == got[j-1] || isApprovedSubstitution(want, i-1, got, j-1)) {
 				ok = true
 			} else if prev[j] && isApprovedSingleTokenEdit(want, i-1) {
@@ -799,6 +842,17 @@ func ownerRepoTokenKeys(s string) ([]string, []ownerRepoSpan) {
 			}
 		}
 	}
+	return foldTokenKeys(allRaw, allRawKeys), spans
+}
+
+// homographTokenKeys extracts per-token pre-apostrophe-strip homograph keys
+// aligned 1:1 with tokenize(s).
+func homographTokenKeys(s string) []string {
+	raw, rawKeys := rawTokensWithHomographKeys(strings.ToLower(stripPrivate(s)))
+	return foldTokenKeys(raw, rawKeys)
+}
+
+func foldTokenKeys(allRaw, allRawKeys []string) []string {
 	outKeys := make([]string, 0, len(allRaw))
 	for i := 0; i < len(allRaw); i++ {
 		w := allRaw[i]
@@ -827,7 +881,7 @@ func ownerRepoTokenKeys(s string) ([]string, []ownerRepoSpan) {
 		}
 		outKeys = append(outKeys, key)
 	}
-	return outKeys, spans
+	return outKeys
 }
 
 func isRepoSegment(s string) (valid, hasLetter bool) {
