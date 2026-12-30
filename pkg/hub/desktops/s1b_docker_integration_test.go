@@ -1158,12 +1158,17 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		require.Len(t, rows, 1)
 		dID := rows[0].ID
 
+		intentA, err := ie.st.GetDesktopCreateIntent(ctx, ie.proj.ID, store.DesktopPrincipalHuman, "owner-1", "req-s1b-cancel")
+		require.NoError(t, err)
+		require.NotEmpty(t, intentA.DesktopID)
+		require.Equal(t, dID, intentA.DesktopID, "intent A DesktopID must match barrier desktop")
+
 		// Before competition: Desktop A alone holds 1 unreleased CPU + 1 unreleased memory row (1/0/1).
 		const wantCPUMillis, wantMemMiB int64 = 1000, 2048
 		pairsPre, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
 		require.NoError(t, err)
 		require.Len(t, pairsPre, 1)
-		_, err = verifyDesktopReservationPair(pairsPre, dID, ie.broker.ID, wantCPUMillis, wantMemMiB, false)
+		pairAPre, err := verifyDesktopReservationPair(pairsPre, intentA.DesktopID, ie.broker.ID, wantCPUMillis, wantMemMiB, false)
 		require.NoError(t, err, "Desktop A must hold unreleased CPU+memory pair before competition")
 		cPre, rPre, hPre := ie.ledger.snapshot()
 		assert.Equal(t, 1, cPre)
@@ -1172,7 +1177,7 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 
 		// Competing launch B WHILE startup of A is unresolved (MaxDesktops=1) must be
 		// refused with exact HTTP 409 + desktop_capacity_exhausted, B's CPU+memory pair
-		// released immediately, A's CPU+memory pair still unreleased, aggregate 2/1/1,
+		// released immediately, A's exact CPU+memory rows still unreleased, aggregate 2/1/1,
 		// and zero extra containers created.
 		rCompeteUnresolved := ie.create(t, "owner-1", CreateDesktopRequest{
 			Name: "S1B-CompeteUnresolved", RequestID: "req-s1b-compete-unresolved",
@@ -1182,6 +1187,12 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		assert.Equal(t, http.StatusConflict, competeUnresolvedStatus, "competing launch during unresolved startup must return 409 Conflict")
 		assert.Equal(t, "desktop_capacity_exhausted", competeUnresolvedCode, "competing launch must return desktop_capacity_exhausted")
 
+		intentB, err := ie.st.GetDesktopCreateIntent(ctx, ie.proj.ID, store.DesktopPrincipalHuman, "owner-1", "req-s1b-compete-unresolved")
+		require.NoError(t, err)
+		require.NotEmpty(t, intentB.DesktopID)
+		require.NotEqual(t, intentA.DesktopID, intentB.DesktopID, "competing intent B must have a distinct DesktopID")
+		bID := intentB.DesktopID
+
 		invDuringUnresolved, err := mp.Inventory(ctx)
 		require.NoError(t, err)
 		require.Len(t, invDuringUnresolved, 1, "refused competing launch must create zero extra containers")
@@ -1190,18 +1201,11 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		pairsMid, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
 		require.NoError(t, err)
 		require.Len(t, pairsMid, 2, "expected distinct SQLite UsageReservation pairs for Desktop A and refused Desktop B")
-		var bID string
-		for id := range pairsMid {
-			if id != dID {
-				bID = id
-			}
-		}
-		require.NotEmpty(t, bID)
-		require.NotEqual(t, dID, bID)
-		_, err = verifyDesktopReservationPair(pairsMid, dID, ie.broker.ID, wantCPUMillis, wantMemMiB, false)
+		pairAMid, err := verifyDesktopReservationPair(pairsMid, intentA.DesktopID, ie.broker.ID, wantCPUMillis, wantMemMiB, false)
 		require.NoError(t, err, "Desktop A CPU+memory pair must remain unreleased after B refusal")
+		require.NoError(t, verifyReservationPairRowContinuity(pairAPre, pairAMid, false), "Desktop A row IDs and amounts must remain unchanged across B refusal")
 		pairBMid, err := verifyDesktopReservationPair(pairsMid, bID, ie.broker.ID, wantCPUMillis, wantMemMiB, true)
-		require.NoError(t, err, "refused Desktop B CPU+memory pair must both be released")
+		require.NoError(t, err, "refused Desktop B CPU+memory pair (bound by intentB.DesktopID) must both be released")
 
 		uMid, _, _ := mgr.CapacitySnapshot()
 		cMid, rMid, hMid := ie.ledger.snapshot()
@@ -1270,11 +1274,12 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		require.Len(t, pairsAfterCancel, 2)
 		pairAAfterCancel, err := verifyDesktopReservationPair(pairsAfterCancel, dID, ie.broker.ID, wantCPUMillis, wantMemMiB, true)
 		require.NoError(t, err, "Desktop A CPU+memory pair must both be released after confirmed cancellation")
+		require.NoError(t, verifyReservationPairRowContinuity(pairAMid, pairAAfterCancel, true), "Desktop A row IDs and amounts must remain identical with only ReleasedAt transitioning nil->non-nil")
 		pairBAfterCancel, err := verifyDesktopReservationPair(pairsAfterCancel, bID, ie.broker.ID, wantCPUMillis, wantMemMiB, true)
 		require.NoError(t, err, "Desktop B CPU+memory pair must remain released after A cancellation")
 		require.NoError(t, verifyReservationPairSnapshotUnchanged(pairBMid, pairBAfterCancel))
 
-		// Replay cancelled RequestID -> terminal deduplication (410 Gone + desktop_deleted),
+		// Replay cancelled RequestID A -> terminal deduplication (410 Gone + desktop_deleted),
 		// exact same A & B reservation rows and ReleasedAt timestamps unchanged, aggregate 2/2/0.
 		rReplay := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Cancel", RequestID: "req-s1b-cancel"})
 		replayCode := decodeErrorCode(rReplay)
@@ -1293,6 +1298,35 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, verifyReservationPairSnapshotUnchanged(pairAAfterCancel, pairAAfterReplay))
 		require.NoError(t, verifyReservationPairSnapshotUnchanged(pairBAfterCancel, pairBAfterReplay))
+
+		// Explicitly replay refused RequestID B after A's confirmed cleanup (before any reuse):
+		// must return the exact same typed refusal (409 + desktop_capacity_exhausted),
+		// leave A & B reservation rows/timestamps unchanged (2/2/0), empty Inventory, used == 0.
+		rReplayB := ie.create(t, "owner-1", CreateDesktopRequest{
+			Name: "S1B-CompeteUnresolved", RequestID: "req-s1b-compete-unresolved",
+		})
+		replayBStatus := rReplayB.StatusCode
+		replayBCode := decodeErrorCode(rReplayB)
+		assert.Equal(t, http.StatusConflict, replayBStatus, "replay of refused competing Create B must return 409 Conflict")
+		assert.Equal(t, "desktop_capacity_exhausted", replayBCode, "replay of refused competing Create B must return desktop_capacity_exhausted")
+		cAfterReplayB, rAfterReplayB, hAfterReplayB := ie.ledger.snapshot()
+		assert.Equal(t, 2, cAfterReplayB)
+		assert.Equal(t, 2, rAfterReplayB)
+		assert.Zero(t, hAfterReplayB)
+		pairsAfterReplayB, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
+		require.NoError(t, err)
+		require.Len(t, pairsAfterReplayB, 2)
+		pairAAfterReplayB, err := verifyDesktopReservationPair(pairsAfterReplayB, dID, ie.broker.ID, wantCPUMillis, wantMemMiB, true)
+		require.NoError(t, err)
+		pairBAfterReplayB, err := verifyDesktopReservationPair(pairsAfterReplayB, bID, ie.broker.ID, wantCPUMillis, wantMemMiB, true)
+		require.NoError(t, err)
+		require.NoError(t, verifyReservationPairSnapshotUnchanged(pairAAfterCancel, pairAAfterReplayB))
+		require.NoError(t, verifyReservationPairSnapshotUnchanged(pairBAfterCancel, pairBAfterReplayB))
+		invAfterReplayB, err := mp.Inventory(ctx)
+		require.NoError(t, err)
+		assert.Empty(t, invAfterReplayB, "replay of refused B must create zero workloads")
+		usedAfterReplayB, _, _ := mgr.CapacitySnapshot()
+		assert.Zero(t, usedAfterReplayB, "replay of refused B must leave broker used == 0")
 
 		// Now verify missing/conflicting authority on a live desktop retains occupancy.
 		mpClean := newProvider(t)
@@ -1342,6 +1376,8 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		hubChecks["cancel_error_code"] = cancelErrCode
 		hubChecks["replay_http_status"] = rReplay.StatusCode
 		hubChecks["replay_error_code"] = replayCode
+		hubChecks["b_replay_http_status"] = replayBStatus
+		hubChecks["b_replay_error_code"] = replayBCode
 		hubChecks["competing_during_unresolved_status"] = competeUnresolvedStatus
 		hubChecks["competing_during_unresolved_code"] = competeUnresolvedCode
 		hubChecks["desktop_a_id"] = dID
@@ -2620,6 +2656,32 @@ func verifyReservationPairSnapshotUnchanged(before, after desktopReservationPair
 	return nil
 }
 
+func verifyReservationPairRowContinuity(before, after desktopReservationPair, wantTransitionToReleased bool) error {
+	if before.DesktopID != after.DesktopID ||
+		before.ResourceID != after.ResourceID ||
+		before.BrokerID != after.BrokerID ||
+		before.CPURowID != after.CPURowID ||
+		before.MemRowID != after.MemRowID ||
+		before.CPUReserved != after.CPUReserved ||
+		before.MemReserved != after.MemReserved {
+		return fmt.Errorf("reservation row identity changed for desktop %s (cpu %s->%s, mem %s->%s)",
+			before.DesktopID, before.CPURowID, after.CPURowID, before.MemRowID, after.MemRowID)
+	}
+	if before.CPUReleased != nil || before.MemReleased != nil {
+		return fmt.Errorf("expected unreleased before-state for desktop %s", before.DesktopID)
+	}
+	if wantTransitionToReleased {
+		if after.CPUReleased == nil || after.MemReleased == nil {
+			return fmt.Errorf("expected both CPU and memory rows released for desktop %s", before.DesktopID)
+		}
+	} else {
+		if after.CPUReleased != nil || after.MemReleased != nil {
+			return fmt.Errorf("expected both CPU and memory rows still unreleased for desktop %s", before.DesktopID)
+		}
+	}
+	return nil
+}
+
 // TestS1B_ConcurrentDuplicateAttributionOffline exercises verifyConcurrentDuplicateOutcomes
 // without Docker across both winner orders, both legal observer modes, and negative controls.
 func TestS1B_ConcurrentDuplicateAttributionOffline(t *testing.T) {
@@ -2756,24 +2818,34 @@ func TestS1B_SQLiteReservationAttributionOffline(t *testing.T) {
 	require.Len(t, rows, 1)
 	idA := rows[0].ID
 
+	intentA, err := ie.st.GetDesktopCreateIntent(ctx, ie.proj.ID, store.DesktopPrincipalHuman, "owner-1", "req-off-a")
+	require.NoError(t, err)
+	require.Equal(t, idA, intentA.DesktopID)
+
+	pairsPre, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
+	require.NoError(t, err)
+	require.Len(t, pairsPre, 1)
+	pairAPre, err := verifyDesktopReservationPair(pairsPre, idA, ie.broker.ID, 1000, 2048, false)
+	require.NoError(t, err)
+
 	// Competing B hits 409 desktop_capacity_exhausted; B released, A unreleased.
 	rB := ie.create(t, "owner-1", CreateDesktopRequest{Name: "B", RequestID: "req-off-b"})
 	assert.Equal(t, http.StatusConflict, rB.StatusCode)
 	assert.Equal(t, "desktop_capacity_exhausted", decodeErrorCode(rB))
 
+	intentB, err := ie.st.GetDesktopCreateIntent(ctx, ie.proj.ID, store.DesktopPrincipalHuman, "owner-1", "req-off-b")
+	require.NoError(t, err)
+	require.NotEmpty(t, intentB.DesktopID)
+	require.NotEqual(t, idA, intentB.DesktopID)
+	idB := intentB.DesktopID
+
 	pairsMid, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
 	require.NoError(t, err)
 	require.Len(t, pairsMid, 2)
-	var idB string
-	for id := range pairsMid {
-		if id != idA {
-			idB = id
-		}
-	}
-	require.NotEmpty(t, idB)
 
 	pairA, err := verifyDesktopReservationPair(pairsMid, idA, ie.broker.ID, 1000, 2048, false)
 	require.NoError(t, err)
+	require.NoError(t, verifyReservationPairRowContinuity(pairAPre, pairA, false))
 	pairB, err := verifyDesktopReservationPair(pairsMid, idB, ie.broker.ID, 1000, 2048, true)
 	require.NoError(t, err)
 
@@ -2783,7 +2855,11 @@ func TestS1B_SQLiteReservationAttributionOffline(t *testing.T) {
 	_, err = verifyDesktopReservationPair(pairsMid, idB, ie.broker.ID, 1000, 2048, false)
 	require.Error(t, err)
 
-	// Negative control 2: partial pair (only CPU released, memory still held) MUST fail both checks.
+	// Negative control 2: substituted B resource key (wrong intentB.DesktopID at equal counts) MUST fail.
+	_, err = verifyDesktopReservationPair(pairsMid, "substituted-desktop-b-id", ie.broker.ID, 1000, 2048, true)
+	require.Error(t, err)
+
+	// Negative control 3: partial pair (only CPU released, memory still held) MUST fail both checks.
 	now := time.Now().UTC()
 	partial := map[string]desktopReservationPair{
 		idA: {
@@ -2797,14 +2873,62 @@ func TestS1B_SQLiteReservationAttributionOffline(t *testing.T) {
 	_, err = verifyDesktopReservationPair(partial, idA, ie.broker.ID, 1000, 2048, false)
 	require.Error(t, err)
 
-	// Negative control 3: replay ReleasedAt timestamp drift MUST fail.
-	driftedB := pairB
-	later := pairB.CPUReleased.Add(time.Second)
-	driftedB.CPUReleased = &later
-	require.Error(t, verifyReservationPairSnapshotUnchanged(pairB, driftedB))
+	// Negative control 4: changed A row ID between pre -> mid -> cancel at equal counts MUST fail.
+	changedMid := pairA
+	changedMid.CPURowID = "mutated-cpu-row-id"
+	require.Error(t, verifyReservationPairRowContinuity(pairAPre, changedMid, false))
 
-	// Cleanly finish A.
+	changedCancel := pairA
+	changedCancel.MemRowID = "mutated-mem-row-id"
+	changedCancel.CPUReleased = &now
+	changedCancel.MemReleased = &now
+	require.Error(t, verifyReservationPairRowContinuity(pairA, changedCancel, true))
+
+	// Cancel A while blocked -> verify mid -> cancel row continuity + A & B replay immutability.
+	delCh := make(chan int, 1)
+	go func() { delCh <- ie.deleteDesktopHTTP(t, idA) }()
+	require.Eventually(t, func() bool {
+		cur, gerr := ie.st.GetDesktop(ctx, idA)
+		return gerr == nil && cur.DeletedAt != nil
+	}, 5*time.Second, 10*time.Millisecond)
 	unblock()
 	rA := <-createCh
-	_ = rA.Body.Close()
+	assert.Equal(t, http.StatusGone, rA.StatusCode)
+	assert.Equal(t, ErrCodeDesktopDeleted, decodeErrorCode(rA))
+	assert.Equal(t, http.StatusOK, <-delCh)
+
+	pairsCancel, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
+	require.NoError(t, err)
+	require.Len(t, pairsCancel, 2)
+	pairACancel, err := verifyDesktopReservationPair(pairsCancel, idA, ie.broker.ID, 1000, 2048, true)
+	require.NoError(t, err)
+	require.NoError(t, verifyReservationPairRowContinuity(pairA, pairACancel, true))
+	pairBCancel, err := verifyDesktopReservationPair(pairsCancel, idB, ie.broker.ID, 1000, 2048, true)
+	require.NoError(t, err)
+	require.NoError(t, verifyReservationPairSnapshotUnchanged(pairB, pairBCancel))
+
+	// Replay A and replay B: both must preserve exact rows & timestamps (2/2/0).
+	rReplayA := ie.create(t, "owner-1", CreateDesktopRequest{Name: "A", RequestID: "req-off-a"})
+	assert.Equal(t, http.StatusGone, rReplayA.StatusCode)
+	assert.Equal(t, ErrCodeDesktopDeleted, decodeErrorCode(rReplayA))
+
+	rReplayB := ie.create(t, "owner-1", CreateDesktopRequest{Name: "B", RequestID: "req-off-b"})
+	assert.Equal(t, http.StatusConflict, rReplayB.StatusCode)
+	assert.Equal(t, "desktop_capacity_exhausted", decodeErrorCode(rReplayB))
+
+	pairsAfterReplays, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
+	require.NoError(t, err)
+	require.Len(t, pairsAfterReplays, 2)
+	require.NoError(t, verifyReservationPairSnapshotUnchanged(pairACancel, pairsAfterReplays[idA]))
+	require.NoError(t, verifyReservationPairSnapshotUnchanged(pairBCancel, pairsAfterReplays[idB]))
+
+	// Negative control 5: replay drift (row ID or ReleasedAt timestamp change on A or B) MUST fail.
+	driftedA := pairACancel
+	driftedA.CPURowID = "recreated-row-on-replay"
+	require.Error(t, verifyReservationPairSnapshotUnchanged(pairACancel, driftedA))
+
+	driftedB := pairBCancel
+	later := pairBCancel.CPUReleased.Add(time.Second)
+	driftedB.CPUReleased = &later
+	require.Error(t, verifyReservationPairSnapshotUnchanged(pairBCancel, driftedB))
 }
