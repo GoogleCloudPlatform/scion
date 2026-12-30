@@ -57,7 +57,42 @@ var (
 	unsafeRunNameChars          = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 	validDockerAPIVerNumPattern = regexp.MustCompile(`^[0-9]{1,3}\.[0-9]{1,3}$`)
 	errRawDockerBodyTooLarge    = errors.New("docker response exceeded maximum allowed size")
+	errRawDockerDisallowedRedir = errors.New("docker endpoint returned disallowed redirect")
 )
+
+// newS1BDockerMgmtConfig is the shared dockermgmt.Config factory used by both
+// the Slice 1b acceptance suite and the offline v1.41 wire-contract suite.
+func newS1BDockerMgmtConfig(runID, imageID, socketPath string, onCreated func(string), opts ...func(*dockermgmt.Config)) dockermgmt.Config {
+	cfg := dockermgmt.Config{
+		RunID:              runID,
+		ImageID:            imageID,
+		SocketPath:         socketPath,
+		APIVersion:         s1bDockerAPIVersion,
+		OnContainerCreated: onCreated,
+	}
+	for _, fn := range opts {
+		fn(&cfg)
+	}
+	return cfg
+}
+
+// sanitizedTransportErrorCategory maps HTTP/transport errors to a fixed
+// bounded category so helper errors never interpolate raw daemon bodies,
+// headers, argv, or transport text.
+func sanitizedTransportErrorCategory(err error) string {
+	switch {
+	case errors.Is(err, errRawDockerBodyTooLarge):
+		return "response_too_large"
+	case errors.Is(err, errRawDockerDisallowedRedir):
+		return "disallowed_redirect"
+	case errors.Is(err, context.Canceled):
+		return "context_canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "context_deadline_exceeded"
+	default:
+		return "transport_error"
+	}
+}
 
 // runContainerNamePrefix derives the exact detection prefix emitted by
 // dockermgmt.ContainerName(runID, ...): "scion-desktop-<sanitized_24_seg>-".
@@ -194,7 +229,7 @@ func (d *rawDockerHelper) doURL(ctx context.Context, method, fullURL string, bod
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return resp.StatusCode, nil, fmt.Errorf("docker endpoint returned disallowed redirect status %d", resp.StatusCode)
+		return resp.StatusCode, nil, fmt.Errorf("%w: status %d", errRawDockerDisallowedRedir, resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, rawDockerMaxBodyBytes+1))
 	if err != nil {
@@ -313,12 +348,12 @@ func (d *rawDockerHelper) forceRemoveChecked(ctx context.Context, id string) err
 	if !validFullContainerIDPattern.MatchString(id) {
 		return fmt.Errorf("refusing to delete non-64-hex container ID %q", id)
 	}
-	code, body, err := d.do(ctx, http.MethodDelete, "/containers/"+url.PathEscape(id)+"?force=true&v=true", nil)
+	code, _, err := d.do(ctx, http.MethodDelete, "/containers/"+url.PathEscape(id)+"?force=true&v=true", nil)
 	if err != nil {
-		return fmt.Errorf("delete container %s: %w", id, err)
+		return fmt.Errorf("delete container %s failed (status=%d): %s", id, code, sanitizedTransportErrorCategory(err))
 	}
 	if code != http.StatusNoContent && code != http.StatusNotFound {
-		return fmt.Errorf("delete container %s returned status %d: %s", id, code, strings.TrimSpace(string(body)))
+		return fmt.Errorf("delete container %s returned status %d", id, code)
 	}
 	return nil
 }
@@ -450,21 +485,27 @@ func (d *rawDockerHelper) runExec(ctx context.Context, containerID, user string,
 		"Env":          env,
 		"Cmd":          cmd,
 	})
-	if err != nil || code != http.StatusCreated {
-		return "", fmt.Errorf("create exec status=%d err=%v body=%s", code, err, string(data))
+	if err != nil {
+		return "", fmt.Errorf("create exec failed (status=%d): %s", code, sanitizedTransportErrorCategory(err))
+	}
+	if code != http.StatusCreated {
+		return "", fmt.Errorf("create exec returned status %d", code)
 	}
 	var created struct {
 		ID string `json:"Id"`
 	}
 	if err := json.Unmarshal(data, &created); err != nil {
-		return "", err
+		return "", fmt.Errorf("create exec returned malformed JSON")
 	}
 	code, raw, err := d.do(ctx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
 		"Detach": detach,
 		"Tty":    false,
 	})
-	if err != nil || code != http.StatusOK {
-		return "", fmt.Errorf("start exec status=%d err=%v", code, err)
+	if err != nil {
+		return "", fmt.Errorf("start exec failed (status=%d): %s", code, sanitizedTransportErrorCategory(err))
+	}
+	if code != http.StatusOK {
+		return "", fmt.Errorf("start exec returned status %d", code)
 	}
 	if detach {
 		return "", nil
@@ -521,21 +562,27 @@ func (d *rawDockerHelper) createRawServiceContainer(ctx context.Context, imageID
 			"Privileged":  false,
 		},
 	})
-	if err != nil || code != http.StatusCreated {
-		return "", fmt.Errorf("create raw container status=%d err=%v body=%s", code, err, string(data))
+	if err != nil {
+		return "", fmt.Errorf("create raw container failed (status=%d): %s", code, sanitizedTransportErrorCategory(err))
+	}
+	if code != http.StatusCreated {
+		return "", fmt.Errorf("create raw container returned status %d", code)
 	}
 	var resp struct {
 		ID string `json:"Id"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return "", err
+		return "", fmt.Errorf("create raw container returned malformed JSON")
 	}
 	if err := d.ledger.recordReceipt(resp.ID); err != nil {
 		return "", err
 	}
 	code, _, err = d.do(ctx, http.MethodPost, "/containers/"+url.PathEscape(resp.ID)+"/start", nil)
-	if err != nil || (code != http.StatusNoContent && code != http.StatusNotModified) {
-		return "", fmt.Errorf("start raw container status=%d err=%v", code, err)
+	if err != nil {
+		return "", fmt.Errorf("start raw container failed (status=%d): %s", code, sanitizedTransportErrorCategory(err))
+	}
+	if code != http.StatusNoContent && code != http.StatusNotModified {
+		return "", fmt.Errorf("start raw container returned status %d", code)
 	}
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
@@ -650,20 +697,11 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 
 	newProvider := func(t *testing.T, opts ...func(*dockermgmt.Config)) *dockermgmt.Provider {
 		t.Helper()
-		cfg := dockermgmt.Config{
-			RunID:      runID,
-			ImageID:    imageID,
-			SocketPath: socketPath,
-			APIVersion: s1bDockerAPIVersion,
-			OnContainerCreated: func(cid string) {
-				if rerr := ledger.recordReceipt(cid); rerr != nil {
-					t.Errorf("record creation receipt %q: %v", cid, rerr)
-				}
-			},
-		}
-		for _, fn := range opts {
-			fn(&cfg)
-		}
+		cfg := newS1BDockerMgmtConfig(runID, imageID, socketPath, func(cid string) {
+			if rerr := ledger.recordReceipt(cid); rerr != nil {
+				t.Errorf("record creation receipt %q: %v", cid, rerr)
+			}
+		}, opts...)
 		p, err := dockermgmt.New(cfg)
 		require.NoError(t, err)
 		return p
@@ -1455,10 +1493,15 @@ func TestS1B_RunOccupantNamePrefixParityOffline(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/"+s1bDockerAPIVersion+"/containers/json":
+				case r.Method == http.MethodGet && r.URL.Path == "/"+s1bDockerAPIVersion+"/containers/json" && r.URL.Query().Get("all") == "true":
 					_ = json.NewEncoder(w).Encode(rows)
-				case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, apiPrefix):
+				case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, apiPrefix) && r.URL.Query().Get("force") == "true" && r.URL.Query().Get("v") == "true":
 					id := strings.TrimPrefix(r.URL.Path, apiPrefix)
+					if !validFullContainerIDPattern.MatchString(id) {
+						t.Errorf("unexpected non-64-hex delete path: %s", r.URL.Path)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
 					deletes = append(deletes, id)
 					w.WriteHeader(http.StatusNoContent)
 				case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, apiPrefix) && strings.HasSuffix(r.URL.Path, "/json"):
@@ -1795,67 +1838,403 @@ func TestS1B_DockerAPIVersionPreflightAndRouteControlsOffline(t *testing.T) {
 		})
 	})
 
-	t.Run("exact_v141_routes_across_helper_and_cold_reconstructed_provider", func(t *testing.T) {
-		var routeMu sync.Mutex
-		var versionCalls, v141Calls, badCalls int
-		targetID := strings.Repeat("c", 64)
+	t.Run("complete_v141_wire_contract_and_cold_recovery_without_relaunch", func(t *testing.T) {
+		const (
+			runID   = "s1b-12345678-1234-4000-8000-123456789abc"
+			alloc1  = "alloc-wire-1"
+			alloc2  = "alloc-wire-raw"
+			cid1    = "1111111111111111111111111111111111111111111111111111111111111111"
+			cid2    = "2222222222222222222222222222222222222222222222222222222222222222"
+			wantVer = "/" + s1bDockerAPIVersion
+		)
+		name1 := dockermgmt.ContainerName(runID, alloc1)
+		name2 := dockermgmt.ContainerName(runID, alloc2)
 
-		sock, mutCalls, mu := startUnixMock(t, func(w http.ResponseWriter, r *http.Request) {
-			routeMu.Lock()
-			defer routeMu.Unlock()
+		encodeStdout := func(payload []byte) []byte {
+			var buf bytes.Buffer
+			hdr := make([]byte, 8)
+			hdr[0] = 1
+			binary.BigEndian.PutUint32(hdr[4:8], uint32(len(payload)))
+			buf.Write(hdr)
+			buf.Write(payload)
+			return buf.Bytes()
+		}
+
+		type fakeCtr struct {
+			id      string
+			name    string
+			image   string
+			labels  map[string]string
+			running bool
+			footOn  bool
+		}
+		type fakeExec struct {
+			cid    string
+			user   string
+			cmd    []string
+			detach bool
+		}
+
+		var stateMu sync.Mutex
+		ctrs := map[string]*fakeCtr{}
+		byName := map[string]string{}
+		execs := map[string]*fakeExec{}
+		nextExec := 0
+		counts := map[string]int{}
+
+		sock, _, _ := startUnixMock(t, func(w http.ResponseWriter, r *http.Request) {
+			stateMu.Lock()
+			defer stateMu.Unlock()
+
+			q := r.URL.Query()
 			switch {
-			case r.Method == http.MethodGet && r.URL.Path == "/version":
-				versionCalls++
+			case r.Method == http.MethodGet && r.URL.Path == "/version" && len(q) == 0:
+				counts["version"]++
 				_ = json.NewEncoder(w).Encode(map[string]string{
 					"MinAPIVersion": "1.12",
 					"ApiVersion":    "1.41",
 				})
-			case r.Method == http.MethodGet && r.URL.Path == "/"+s1bDockerAPIVersion+"/containers/json":
-				v141Calls++
-				_, _ = w.Write([]byte("[]"))
-			case r.Method == http.MethodGet && r.URL.Path == "/"+s1bDockerAPIVersion+"/containers/"+targetID+"/json":
-				v141Calls++
+
+			case r.Method == http.MethodGet && r.URL.Path == wantVer+"/containers/json" && q.Get("all") == "true":
+				var filterLabels []string
+				if rawF := q.Get("filters"); rawF != "" {
+					var f map[string][]string
+					if err := json.Unmarshal([]byte(rawF), &f); err != nil {
+						t.Errorf("invalid filters JSON: %q", rawF)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					filterLabels = f["label"]
+					assert.Contains(t, filterLabels, dockermgmt.LabelManaged+"=true")
+					assert.Contains(t, filterLabels, dockermgmt.LabelRunID+"="+runID)
+					counts["list_filtered"]++
+				} else {
+					counts["list"]++
+				}
+				out := make([]map[string]any, 0, len(ctrs))
+				for _, c := range ctrs {
+					ok := true
+					for _, kv := range filterLabels {
+						k, v, _ := strings.Cut(kv, "=")
+						if c.labels[k] != v {
+							ok = false
+							break
+						}
+					}
+					if !ok {
+						continue
+					}
+					st := "exited"
+					if c.running {
+						st = "running"
+					}
+					out = append(out, map[string]any{
+						"Id":      c.id,
+						"Names":   []string{"/" + c.name},
+						"Image":   c.image,
+						"ImageID": c.image,
+						"State":   st,
+						"Labels":  c.labels,
+					})
+				}
+				_ = json.NewEncoder(w).Encode(out)
+
+			case r.Method == http.MethodPost && r.URL.Path == wantVer+"/containers/create" && (q.Get("name") == name1 || q.Get("name") == name2):
+				counts["create"]++
+				cname := q.Get("name")
+				if _, exists := byName[cname]; exists {
+					w.WriteHeader(http.StatusConflict)
+					_, _ = w.Write([]byte(`{"message":"conflict"}`))
+					return
+				}
+				var req struct {
+					Image  string            `json:"Image"`
+					Labels map[string]string `json:"Labels"`
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				cid := cid1
+				if cname == name2 {
+					cid = cid2
+				}
+				ctrs[cid] = &fakeCtr{id: cid, name: cname, image: req.Image, labels: req.Labels}
+				byName[cname] = cid
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": cid})
+
+			case r.Method == http.MethodPost && (r.URL.Path == wantVer+"/containers/"+cid1+"/start" || r.URL.Path == wantVer+"/containers/"+cid2+"/start") && len(q) == 0:
+				counts["start"]++
+				cid := cid1
+				if strings.Contains(r.URL.Path, cid2) {
+					cid = cid2
+				}
+				if c := ctrs[cid]; c != nil {
+					c.running = true
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
 				w.WriteHeader(http.StatusNotFound)
+
+			case r.Method == http.MethodGet && (r.URL.Path == wantVer+"/containers/"+cid1+"/json" || r.URL.Path == wantVer+"/containers/"+cid2+"/json" || r.URL.Path == wantVer+"/containers/"+name1+"/json") && len(q) == 0:
+				counts["inspect"]++
+				key := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, wantVer+"/containers/"), "/json")
+				c := ctrs[key]
+				if c == nil {
+					if id, ok := byName[key]; ok {
+						c = ctrs[id]
+					}
+				}
+				if c == nil {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id":     c.id,
+					"Image":  c.image,
+					"Name":   "/" + c.name,
+					"State":  map[string]any{"Running": c.running, "Status": "running"},
+					"Config": map[string]any{"Image": c.image, "User": "10002:10002", "Labels": c.labels},
+				})
+
+			case r.Method == http.MethodPost && (r.URL.Path == wantVer+"/containers/"+cid1+"/exec" || r.URL.Path == wantVer+"/containers/"+cid2+"/exec") && len(q) == 0:
+				counts["exec_create"]++
+				cid := cid1
+				if strings.Contains(r.URL.Path, cid2) {
+					cid = cid2
+				}
+				var req struct {
+					User string   `json:"User"`
+					Cmd  []string `json:"Cmd"`
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				nextExec++
+				eid := fmt.Sprintf("exec-%d", nextExec)
+				execs[eid] = &fakeExec{cid: cid, user: req.User, cmd: req.Cmd}
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]string{"Id": eid})
+
+			case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, wantVer+"/exec/") && strings.HasSuffix(r.URL.Path, "/start") && len(q) == 0:
+				eid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, wantVer+"/exec/"), "/start")
+				ex := execs[eid]
+				if ex == nil {
+					t.Errorf("unknown exec start %s", eid)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				var sreq struct {
+					Detach bool `json:"Detach"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&sreq)
+				ex.detach = sreq.Detach
+				c := ctrs[ex.cid]
+				if sreq.Detach {
+					counts["exec_start_detached"]++
+					if c != nil && len(ex.cmd) > 0 && ex.cmd[0] == "/usr/bin/foot" {
+						c.footOn = true
+						counts["app_exec_launch"]++
+					}
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				counts["exec_start_attached"]++
+				var out []byte
+				cmdJoined := strings.Join(ex.cmd, " ")
+				switch {
+				case strings.Contains(cmdJoined, `print("OK"`):
+					out = []byte("OK\n")
+				case strings.Contains(cmdJoined, "print(count)"):
+					out = []byte("1\n")
+				case ex.user == "10002:10002":
+					nodes := []map[string]any{}
+					if c != nil && c.footOn {
+						nodes = append(nodes, map[string]any{
+							"pid": 42, "app_id": "foot", "visible": true,
+							"width": 1280, "height": 800,
+							"uid_real": 10001, "uid_eff": 10001,
+							"gid_real": 10003, "gid_eff": 10003, "state": "S",
+						})
+					}
+					out, _ = json.Marshal(map[string]any{
+						"display_ready": true, "sway_ipc_ok": true, "nodes": nodes,
+					})
+				case ex.user == "10001:10003":
+					out, _ = json.Marshal(map[string]any{
+						"procs": []map[string]any{{
+							"pid": 42, "readable": true,
+							"uid_real": 10001, "uid_eff": 10001, "state": "S",
+							"exe": "/usr/bin/foot", "wayland_display": "/run/scion-wayland/wayland-1",
+						}},
+					})
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(encodeStdout(out))
+
+			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, wantVer+"/exec/") && strings.HasSuffix(r.URL.Path, "/json") && len(q) == 0:
+				counts["exec_inspect"]++
+				_ = json.NewEncoder(w).Encode(map[string]any{"ID": "ok", "Running": false, "ExitCode": 0})
+
+			case r.Method == http.MethodDelete && (r.URL.Path == wantVer+"/containers/"+cid1 || r.URL.Path == wantVer+"/containers/"+cid2) && q.Get("force") == "true" && q.Get("v") == "true":
+				counts["delete"]++
+				cid := strings.TrimPrefix(r.URL.Path, wantVer+"/containers/")
+				if c := ctrs[cid]; c != nil {
+					delete(byName, c.name)
+					delete(ctrs, cid)
+				}
+				w.WriteHeader(http.StatusNoContent)
+
 			default:
-				badCalls++
-				t.Errorf("disallowed route %s %s (only GET /version and /%s/... are permitted)", r.Method, r.URL.Path, s1bDockerAPIVersion)
+				counts["unknown"]++
+				t.Errorf("disallowed wire call: %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 				w.WriteHeader(http.StatusBadRequest)
 			}
 		})
 
 		ctx := context.Background()
-		runID := "s1b-12345678-1234-4000-8000-123456789abc"
-		raw := newRawDockerHelper(sock, newOwnedIDLedger(""))
+		ledger := newOwnedIDLedger("")
+		raw := newRawDockerHelper(sock, ledger)
+
+		// 1. Preflight /version + full list.
 		require.NoError(t, raw.verifyDaemonAPIVersion(ctx, s1bDockerAPIVersion))
 		occ, err := raw.listRunOccupants(ctx, runID)
 		require.NoError(t, err)
 		assert.Empty(t, occ)
 
-		// Provider instance 1 (warm) + instance 2 (cold reconstruction), both pinned to v1.41.
-		for i := 0; i < 2; i++ {
-			mp, err := dockermgmt.New(dockermgmt.Config{
-				RunID:      runID,
-				ImageID:    testImage,
-				SocketPath: sock,
-				APIVersion: s1bDockerAPIVersion,
-			})
-			require.NoError(t, err)
-			inv, err := mp.Inventory(ctx)
-			require.NoError(t, err)
-			assert.Empty(t, inv)
-			st, err := mp.Inspect(ctx, targetID)
-			require.NoError(t, err)
-			assert.False(t, st.Present)
+		// 2. Fresh allocation via shared config factory (Create -> start -> exec -> inspect).
+		mp1, err := dockermgmt.New(newS1BDockerMgmtConfig(runID, testImage, sock, func(id string) {
+			require.NoError(t, ledger.recordReceipt(id))
+		}, func(c *dockermgmt.Config) {
+			c.PollInterval = 5 * time.Millisecond
+		}))
+		require.NoError(t, err)
+		req1 := desktop.ManagementCreateRequest{
+			OperationID: "op-wire-1", AllocationID: alloc1, Incarnation: 1,
+			ProjectID: "proj-wire", DesktopID: "desk-wire-1", Name: "Wire1",
 		}
+		st1, err := mp1.Create(ctx, req1)
+		require.NoError(t, err)
+		assert.Equal(t, cid1, st1.InstanceID)
+		assert.True(t, st1.InteractiveAppRunning)
+		assert.True(t, ledger.has(cid1))
 
-		routeMu.Lock()
-		assert.Equal(t, 1, versionCalls)
-		assert.Equal(t, 5, v141Calls)
-		assert.Zero(t, badCalls)
-		routeMu.Unlock()
+		// 3. Cold reconstruction on retained daemon state: Inventory + Inspect +
+		//    exact retry (409 conflict observer) MUST recover WITHOUT relaunch.
+		stateMu.Lock()
+		startsBeforeCold := counts["start"]
+		appExecsBeforeCold := counts["app_exec_launch"]
+		stateMu.Unlock()
 
+		mp2, err := dockermgmt.New(newS1BDockerMgmtConfig(runID, testImage, sock, func(id string) {
+			t.Errorf("cold recovery must not record a new creation receipt (%s)", id)
+		}, func(c *dockermgmt.Config) {
+			c.PollInterval = 5 * time.Millisecond
+		}))
+		require.NoError(t, err)
+		inv, err := mp2.Inventory(ctx)
+		require.NoError(t, err)
+		require.Len(t, inv, 1)
+		assert.Equal(t, cid1, inv[0].InstanceID)
+		stCold, err := mp2.Inspect(ctx, cid1)
+		require.NoError(t, err)
+		assert.True(t, stCold.InteractiveAppRunning)
+		stRetry, err := mp2.Create(ctx, req1)
+		require.NoError(t, err)
+		assert.Equal(t, cid1, stRetry.InstanceID)
+
+		stateMu.Lock()
+		assert.Equal(t, startsBeforeCold, counts["start"], "cold recovery must not call start")
+		assert.Equal(t, appExecsBeforeCold, counts["app_exec_launch"], "cold recovery must not relaunch foot")
+		stateMu.Unlock()
+
+		// 4. Exact-instance conditional DestroyInstance.
+		require.NoError(t, mp2.DestroyInstance(ctx, cid1, desktop.ManagementInstanceIdentity{
+			InstanceID: cid1, AllocationID: alloc1, DesktopID: "desk-wire-1",
+			ProjectID: "proj-wire", Incarnation: 1, OperationID: "op-wire-1",
+		}))
+
+		// 5. Helper raw container create + countFootProcs + forceRemoveChecked.
+		rawID, err := raw.createRawServiceContainer(ctx, testImage, name2, map[string]string{
+			dockermgmt.LabelManaged: "true", dockermgmt.LabelRunID: runID,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, cid2, rawID)
+		fc, err := raw.countFootProcs(ctx, rawID)
+		require.NoError(t, err)
+		assert.Equal(t, 1, fc)
+		require.NoError(t, raw.forceRemoveChecked(ctx, rawID))
+
+		// 6. Verify every required wire-contract operation was observed and zero unknown calls occurred.
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		for _, op := range []string{
+			"version", "list", "list_filtered", "inspect", "create", "start",
+			"exec_create", "exec_start_detached", "exec_start_attached", "exec_inspect", "delete",
+		} {
+			assert.Greater(t, counts[op], 0, "expected wire-contract operation %q to be exercised", op)
+		}
+		assert.Equal(t, 1, counts["app_exec_launch"], "exactly 1 detached foot launch across warm + cold recovery")
+		assert.Zero(t, counts["unknown"], "zero unknown/off-contract wire calls permitted")
+	})
+
+	t.Run("sanitized_helper_errors_zero_sentinel_leak", func(t *testing.T) {
+		const (
+			delSentinel    = "SECRET_DELETE_DAEMON_BODY_991"
+			execSentinel   = "SECRET_EXEC_DAEMON_BODY_992"
+			createSentinel = "SECRET_CREATE_DAEMON_BODY_993"
+			cid            = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		)
+		var startCalled, execStartCalled int
+		var mu sync.Mutex
+
+		sock, _, _ := startUnixMock(t, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodDelete && r.URL.Path == "/"+s1bDockerAPIVersion+"/containers/"+cid:
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"` + delSentinel + `"}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/"+s1bDockerAPIVersion+"/containers/"+cid+"/exec":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"` + execSentinel + `"}`))
+			case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/"+s1bDockerAPIVersion+"/exec/") && strings.HasSuffix(r.URL.Path, "/start"):
+				execStartCalled++
+				w.WriteHeader(http.StatusOK)
+			case r.Method == http.MethodPost && r.URL.Path == "/"+s1bDockerAPIVersion+"/containers/create":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"` + createSentinel + `"}`))
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/start"):
+				startCalled++
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		ctx := context.Background()
+		ledger := newOwnedIDLedger("")
+		raw := newRawDockerHelper(sock, ledger)
+
+		// 1. forceRemoveChecked failure path.
+		err := raw.forceRemoveChecked(ctx, cid)
+		require.Error(t, err)
+		assert.Equal(t, fmt.Sprintf("delete container %s returned status 500", cid), err.Error())
+		assert.NotContains(t, err.Error(), delSentinel)
+
+		// 2. runExec create failure path.
+		_, err = raw.runExec(ctx, cid, "10002:10002", nil, []string{"/usr/bin/python3", "-c", "print(1)"}, false)
+		require.Error(t, err)
+		assert.Equal(t, "create exec returned status 500", err.Error())
+		assert.NotContains(t, err.Error(), execSentinel)
+
+		// 3. createRawServiceContainer failure path.
+		_, err = raw.createRawServiceContainer(ctx, testImage, "scion-desktop-test-raw", map[string]string{})
+		require.Error(t, err)
+		assert.Equal(t, "create raw container returned status 500", err.Error())
+		assert.NotContains(t, err.Error(), createSentinel)
+
+		// Zero follow-on start calls and zero spurious creation receipts.
 		mu.Lock()
-		assert.Zero(t, *mutCalls)
+		assert.Zero(t, startCalled, "failed create must not invoke container start")
+		assert.Zero(t, execStartCalled, "failed exec create must not invoke exec start")
 		mu.Unlock()
+		assert.Empty(t, ledger.snapshot(), "failed create must not record a creation receipt")
 	})
 }
