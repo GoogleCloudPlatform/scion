@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "editorial-brief",
+  "version": "1.0.0",
+  "title": "Editorial pages",
+  "kind": "html",
+  "entry": "index.html"
+}

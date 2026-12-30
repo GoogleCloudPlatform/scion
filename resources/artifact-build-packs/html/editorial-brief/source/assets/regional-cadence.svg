@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 220" width="680" height="220" role="img" aria-labelledby="cadence-title cadence-desc">
+  <title id="cadence-title">Edition Turnaround and Checklist Pass Rate Summary</title>
+  <desc id="cadence-desc">Diagram showing three editorial milestones: Draft Intake, Local Asset Verification at 98 percent pass rate, and Final Publication averaging 2.4 days turnaround across 12 placeholder editions.</desc>
+  <rect width="680" height="220" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <text x="32" y="38" fill="#0f172a" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700">EDITORIAL PRODUCTION PIPELINE (PLACEHOLDER CYCLE)</text>
+  <text x="32" y="58" fill="#475569" font-family="system-ui, -apple-system, sans-serif" font-size="12">Average end-to-end turnaround: 2.4 days across 12 monthly placeholder editions</text>
+
+  <!-- Step 1 -->
+  <rect x="32" y="84" width="180" height="96" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <rect x="32" y="84" width="180" height="6" rx="3" fill="#2563eb"/>
+  <text x="48" y="114" fill="#1e293b" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">1. Draft Intake</text>
+  <text x="48" y="136" fill="#475569" font-family="system-ui, -apple-system, sans-serif" font-size="12">4 regional desks</text>
+  <text x="48" y="156" fill="#2563eb" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">12 editions queued</text>
+
+  <!-- Arrow 1 -->
+  <line x1="216" y1="132" x2="246" y2="132" stroke="#2563eb" stroke-width="2"/>
+  <polygon points="246,127 256,132 246,137" fill="#2563eb"/>
+
+  <!-- Step 2 -->
+  <rect x="256" y="84" width="180" height="96" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <rect x="256" y="84" width="180" height="6" rx="3" fill="#0284c7"/>
+  <text x="272" y="114" fill="#1e293b" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">2. Local Verification</text>
+  <text x="272" y="136" fill="#475569" font-family="system-ui, -apple-system, sans-serif" font-size="12">Links &amp; assets checked</text>
+  <text x="272" y="156" fill="#0284c7" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">98% checklist pass rate</text>
+
+  <!-- Arrow 2 -->
+  <line x1="440" y1="132" x2="470" y2="132" stroke="#2563eb" stroke-width="2"/>
+  <polygon points="470,127 480,132 470,137" fill="#2563eb"/>
+
+  <!-- Step 3 -->
+  <rect x="480" y="84" width="168" height="96" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+  <rect x="480" y="84" width="168" height="6" rx="3" fill="#1d4ed8"/>
+  <text x="496" y="114" fill="#0f172a" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">3. Final Copy</text>
+  <text x="496" y="136" fill="#334155" font-family="system-ui, -apple-system, sans-serif" font-size="12">Self-contained bundle</text>
+  <text x="496" y="156" fill="#1d4ed8" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">2.4 days avg cycle</text>
+</svg>

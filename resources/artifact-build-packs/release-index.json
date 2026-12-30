@@ -1,0 +1,238 @@
+{
+  "schemaVersion": 1,
+  "release": "artifact-build-packs-1.0.0-prep",
+  "status": "preparation",
+  "coordinationIssue": "ptone/scion#13243",
+  "parentIssue": "ptone/scion#13231",
+  "preparedAt": "2026-12-29",
+  "packagingCommand": "python3 packaging/pack.py --all --out <external-dir> --verify-index release-index.json --strict-verify",
+  "notes": [
+    "Portable maintained-source distribution index for the initial five HTML and interactive artifact build packs. Contains no private host paths, no shared-volume paths, and no live demo artifact IDs.",
+    "No generated .tgz or .tar.gz archives are stored inside maintained source trees; build archives into an external --out directory with packaging/pack.py (Python USTAR + gzip.GzipFile(filename='', compresslevel=9, mtime=0)).",
+    "All five entries record exact generated .scion-build-pack.tgz filenames, archiveBytes, archiveSha256, and canonicalDigest values verified with --strict-verify. Both interactive packs retain their exact recipe-pinned archiveSha256 values unchanged; the three HTML packs also retain their historical Go/Hub-exported .tar.gz metadata under testedHubExport.",
+    "GoogleCloudPlatform/scion#8197 merged upstream at 3f2e12cb3d59dad12b6f5731d3fe9066bcaa2a41; follow-up CI/catalog validator integration runs against pkg/artifactpacks alongside #8203 and #8201."
+  ],
+  "mergeDependencies": [
+    "GoogleCloudPlatform/scion#8197",
+    "GoogleCloudPlatform/scion#8203",
+    "GoogleCloudPlatform/scion#8201"
+  ],
+  "packs": [
+    {
+      "id": "review-report",
+      "version": "1.0.0",
+      "title": "Reports",
+      "category": "reports",
+      "kind": "review",
+      "entry": "index.html",
+      "issue": "ptone/scion#13238",
+      "owner": "Scion Artifacts maintainers",
+      "license": "Apache-2.0",
+      "sourcePath": "html/review-report",
+      "filename": "review-report-1.0.0.scion-build-pack.tgz",
+      "archiveBytes": 12658,
+      "expandedTarBytes": 61440,
+      "fileCount": 7,
+      "archiveSha256": "f146ea16f6662da9d59394ed102bd8e67e65ea6fdcc70b790978b409957db81b",
+      "canonicalDigest": "354a7abea407b436498c42266fe03125a2f33b23bdc1a6392ce6f2eec77e630f",
+      "testedHubExport": {
+        "filename": "review-report.tar.gz",
+        "archiveBytes": 12707,
+        "archiveSha256": "0dc011fbdd75033a3ab26485685daaf1e20b943360190d028d041ebcba43c6db",
+        "note": "Go archive/tar + compress/gzip export from #8197/#8203 disposable Hub rehearsal; identical canonicalDigest."
+      },
+      "helpers": {
+        "scion-review-helper.js": "2a34d2432f409b4323ab3751e814080bdb0a7faff9ea9949126e9d0e523d95c4"
+      },
+      "officialHelperRecognized": true,
+      "expectedWarnings": [
+        "contains_scripts"
+      ],
+      "publicationRecipe": "scion artifact build-pack get review-report@1.0.0 --scope hub --dest ./my-report && scion artifact publish ./my-report --entry index.html --title \"Review Report\"",
+      "mergeDependencies": [
+        "GoogleCloudPlatform/scion#8197",
+        "GoogleCloudPlatform/scion#8203"
+      ]
+    },
+    {
+      "id": "editorial-brief",
+      "version": "1.0.0",
+      "title": "Editorial pages",
+      "category": "editorial",
+      "kind": "html",
+      "entry": "index.html",
+      "issue": "ptone/scion#13239",
+      "owner": "Scion Artifacts maintainers",
+      "license": "Apache-2.0",
+      "sourcePath": "html/editorial-brief",
+      "filename": "editorial-brief-1.0.0.scion-build-pack.tgz",
+      "archiveBytes": 6568,
+      "expandedTarBytes": 30720,
+      "fileCount": 7,
+      "archiveSha256": "8aef1320dd8227147e8ee123e66987e21b5e2809c28df726ba841599dc04ca22",
+      "canonicalDigest": "63d1fa9bb414899f5652c16257d3bf32230a064c22818fb94f7d72d9b98180c1",
+      "testedHubExport": {
+        "filename": "editorial-brief.tar.gz",
+        "archiveBytes": 6596,
+        "archiveSha256": "60e394a15e836722f83443b3ca9a5e937a27b658bc715b7f2df51f797f442192",
+        "note": "Go archive/tar + compress/gzip export from #8197/#8203 disposable Hub rehearsal; identical canonicalDigest."
+      },
+      "helpers": {},
+      "officialHelperRecognized": false,
+      "expectedWarnings": [],
+      "publicationRecipe": "scion artifact build-pack get editorial-brief@1.0.0 --scope hub --dest ./my-brief && scion artifact publish ./my-brief --entry index.html --title \"Editorial Brief\"",
+      "mergeDependencies": [
+        "GoogleCloudPlatform/scion#8197"
+      ]
+    },
+    {
+      "id": "operations-dashboard",
+      "version": "1.0.0",
+      "title": "Dashboards",
+      "category": "dashboards",
+      "kind": "review",
+      "entry": "index.html",
+      "issue": "ptone/scion#13240",
+      "owner": "Scion Artifacts maintainers",
+      "license": "Apache-2.0",
+      "sourcePath": "html/operations-dashboard",
+      "filename": "operations-dashboard-1.0.0.scion-build-pack.tgz",
+      "archiveBytes": 19117,
+      "expandedTarBytes": 92160,
+      "fileCount": 9,
+      "archiveSha256": "25007e44ca9cf1e81731d9bc04f1c7d39ab60ab9fe26d71bfe8a3debcdc42727",
+      "canonicalDigest": "324d4f2fedbe404bf9b272f629a406014984ad7cf13d33e149195a0bd88e549e",
+      "testedHubExport": {
+        "filename": "operations-dashboard.tar.gz",
+        "archiveBytes": 19258,
+        "archiveSha256": "c544a3fd0c08a2a5d1854c87f858a8296981129dce406a3cda9c0c73a696edfc",
+        "note": "Go archive/tar + compress/gzip export from #8197/#8203 disposable Hub rehearsal; identical canonicalDigest."
+      },
+      "helpers": {
+        "scion-review-helper.js": "2a34d2432f409b4323ab3751e814080bdb0a7faff9ea9949126e9d0e523d95c4"
+      },
+      "officialHelperRecognized": true,
+      "expectedWarnings": [
+        "contains_scripts"
+      ],
+      "publicationRecipe": "scion artifact build-pack get operations-dashboard@1.0.0 --scope hub --dest ./my-dashboard && scion artifact publish ./my-dashboard --entry index.html --title \"Operations Dashboard\"",
+      "mergeDependencies": [
+        "GoogleCloudPlatform/scion#8197",
+        "GoogleCloudPlatform/scion#8203"
+      ]
+    },
+    {
+      "id": "task-list",
+      "version": "1.0.0",
+      "title": "Interactive lists",
+      "category": "interactive-lists",
+      "kind": "app",
+      "entry": "index.html",
+      "issue": "ptone/scion#13241",
+      "owner": "Scion Interactive Apps maintainers",
+      "license": "Apache-2.0",
+      "sourcePath": "interactive/packs/task-list",
+      "filename": "task-list-1.0.0.scion-build-pack.tgz",
+      "archiveBytes": 17460,
+      "expandedTarBytes": 92160,
+      "fileCount": 8,
+      "archiveSha256": "8595eaf44d3feecf9c3f08c178f675c1015aa0c9cd971a3f9c2880bdfbce327e",
+      "canonicalDigest": "339edf3c65c623c079823683431cfe8894b0076fb81d5f1c520acc694a5c1192",
+      "helpers": {
+        "scion-app-helper.js": "902c89a5bf2c93fd06bd80e2e552e44060cbfaf7543cb79a5d4bc8e5d2120ead",
+        "scion-optimistic-helper.js": "218d84f79b4b6d9d9b7b04f2f81d5a0f11fbcd93f5655622d7b2548b8f2ad7a2"
+      },
+      "officialHelperRecognized": true,
+      "expectedWarnings": [
+        "contains_scripts"
+      ],
+      "actionPolicy": {
+        "delete_task": "always",
+        "clear_completed": "always"
+      },
+      "setupRecipe": "interactive/recipes/task-list-portable-recipe.md",
+      "validationReceipt": "interactive/recipes/README.md",
+      "publicationRecipe": "scion artifact build-pack get task-list@1.0.0 --scope hub --dest ./my-task-list && scion artifact publish ./my-task-list --entry index.html --app --title \"Interactive List\"",
+      "mergeDependencies": [
+        "GoogleCloudPlatform/scion#8197",
+        "GoogleCloudPlatform/scion#8203",
+        "GoogleCloudPlatform/scion#8201"
+      ]
+    },
+    {
+      "id": "interactive-board",
+      "version": "1.0.0",
+      "title": "Interactive boards",
+      "category": "interactive-boards",
+      "kind": "app",
+      "entry": "index.html",
+      "issue": "ptone/scion#13242",
+      "owner": "Scion Interactive Apps maintainers",
+      "license": "Apache-2.0",
+      "sourcePath": "interactive/packs/interactive-board",
+      "filename": "interactive-board-1.0.0.scion-build-pack.tgz",
+      "archiveBytes": 15745,
+      "expandedTarBytes": 81920,
+      "fileCount": 10,
+      "archiveSha256": "72b4e44724186936021251af1c028228afae5a2d95d80283110286564c8c857d",
+      "canonicalDigest": "96e325889b8f268a28874f34fcd4f58e870be049507663f88b88943a1166f39e",
+      "helpers": {
+        "scion-app-helper.js": "902c89a5bf2c93fd06bd80e2e552e44060cbfaf7543cb79a5d4bc8e5d2120ead",
+        "scion-optimistic-helper.js": "218d84f79b4b6d9d9b7b04f2f81d5a0f11fbcd93f5655622d7b2548b8f2ad7a2"
+      },
+      "officialHelperRecognized": true,
+      "expectedWarnings": [
+        "contains_scripts"
+      ],
+      "actionPolicy": {
+        "make_move": "none",
+        "new_game": "default",
+        "reset_scores": "always"
+      },
+      "setupRecipe": "interactive/recipes/interactive-board-portable-recipe.md",
+      "validationReceipt": "interactive/recipes/README.md",
+      "publicationRecipe": "scion artifact build-pack get interactive-board@1.0.0 --scope hub --dest ./my-board && scion artifact publish ./my-board --entry index.html --app --title \"Interactive Board\"",
+      "mergeDependencies": [
+        "GoogleCloudPlatform/scion#8197",
+        "GoogleCloudPlatform/scion#8203",
+        "GoogleCloudPlatform/scion#8201"
+      ]
+    }
+  ],
+  "excludedPreReleaseArchives": [
+    {
+      "id": "task-list",
+      "version": "1.0.0",
+      "archiveSha256": "0f46d7161369522ab638b9557f6b2edee964271c5ee5d0f50f1241f1d63453fd",
+      "canonicalDigest": "0645a4fdfd120f785e0874ab837efdc0f65d8babfa96daa581a6d1994121b0c9",
+      "status": "excluded",
+      "reason": "Failed pre-release fixture: native <form> submit was blocked inside sandbox=\"allow-scripts\" without allow-forms. Superseded by 8595eaf44d3feecf9c3f08c178f675c1015aa0c9cd971a3f9c2880bdfbce327e."
+    },
+    {
+      "id": "task-list",
+      "version": "1.0.0",
+      "archiveSha256Prefix": "5cd08466",
+      "canonicalDigestPrefix": "26391be3",
+      "status": "excluded",
+      "reason": "Intermediate mid-build archive read during repackaging; never release-verified. Superseded by 8595eaf44d3feecf9c3f08c178f675c1015aa0c9cd971a3f9c2880bdfbce327e."
+    },
+    {
+      "id": "interactive-board",
+      "version": "1.0.0",
+      "archiveSha256": "7131fceacad0ffcea5bc4a939f12f1dd25840c4365df75dfefe9995617af945a",
+      "canonicalDigest": "dded63fbdc4718ed7f15b6621a17487bc6b2251f576f2d2819280bcd9ebe0029",
+      "status": "excluded",
+      "reason": "Failed pre-release fixture: source/scion-review.json used {\"files\": {\"index.html\": {\"targets\": [{\"id\": ...}]}}} and was rejected with HTTP 422 invalid_review_index (unknown field \"files\") on #8197 head 645f3a85. Superseded by 72b4e44724186936021251af1c028228afae5a2d95d80283110286564c8c857d."
+    }
+  ],
+  "historicalReferences": [
+    {
+      "id": "review-report",
+      "version": "1.0.0",
+      "canonicalDigest": "47acef6dfb6895c4221e8be94b4641fc5cdf80685d0cc91e0a55e039e64b0d7f",
+      "helperSha256Prefix": "b8392082",
+      "status": "historical-qa-only",
+      "reason": "Pre-#8203 P1 QA round-trip fixture using the older scion-review-helper.js. Superseded by the active #8203 release archive (0dc011fb... / 354a7abe...); install active releases into a clean catalog to avoid 409 version_conflict."
+    }
+  ]
+}

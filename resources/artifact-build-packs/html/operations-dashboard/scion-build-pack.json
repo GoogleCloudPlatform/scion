@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "operations-dashboard",
+  "version": "1.0.0",
+  "title": "Dashboards",
+  "kind": "review",
+  "entry": "index.html"
+}

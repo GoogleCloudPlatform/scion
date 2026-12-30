@@ -20,6 +20,12 @@ in a published HTML artifact without creating a new version.
 Copy the starter files from `html-review/` in this skill directory into your
 bundle folder:
 
+> **Maintained starter build packs:** Discover Hub- or project-installed starter
+> packs with `scion artifact build-pack list` and fetch one with
+> `scion artifact build-pack get`. The maintained starter-pack sources,
+> packager, and release index live in the repository under
+> `resources/artifact-build-packs/`.
+
 - `scion-review.css` — light/dark stylesheet derived from Scion's shared semantic
   theme tokens (no CDN or network access; runtime allowlisted host tokens override
   defaults automatically in Review mode).

@@ -58,6 +58,11 @@ https://hub.example.com/projects/<project-id>/artifacts/5f1c2d3e-6b1a-4c55-9f3e-
   and script in the bundle and link it by a relative path; remote images do not
   load and scripts cannot reach the network. Publishing warns about remote
   images.
+- **Starter build packs:** discover Hub- or project-installed starter packs
+  with `scion artifact build-pack list` and fetch one with
+  `scion artifact build-pack get`. The maintained starter-pack sources,
+  packager, and release index live in the repository under
+  `resources/artifact-build-packs/`.
 <!-- scion:experiment hub.artifacts_html_reviews -->
 - **Review-ready HTML (default):** when creating or updating an HTML artifact,
   use the bundled `html-review/` starter kit in this skill directory by default

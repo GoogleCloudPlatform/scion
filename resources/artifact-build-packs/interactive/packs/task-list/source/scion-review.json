@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    { "tag": "todo-header", "file": "index.html", "label": "List header and refresh control" },
+    { "tag": "add-task-form", "file": "index.html", "label": "Add new item form" },
+    { "tag": "task-list-section", "file": "index.html", "label": "Item list" },
+    { "tag": "footer-controls", "file": "index.html", "label": "Footer actions and sync timestamp" }
+  ]
+}

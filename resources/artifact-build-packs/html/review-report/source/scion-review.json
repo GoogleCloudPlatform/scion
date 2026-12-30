@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "tag": "hero",
+      "file": "index.html",
+      "label": "Hero header"
+    },
+    {
+      "tag": "pricing-annual",
+      "file": "index.html",
+      "label": "Annual plan card"
+    },
+    {
+      "tag": "pricing-monthly",
+      "file": "index.html",
+      "label": "Monthly plan card"
+    },
+    {
+      "tag": "forecast-panel",
+      "file": "index.html",
+      "label": "Q4 Forecast panel",
+      "dynamic": true
+    },
+    {
+      "tag": "renewal-terms",
+      "file": "details.html",
+      "label": "Renewal terms table"
+    }
+  ]
+}

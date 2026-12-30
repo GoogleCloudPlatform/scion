@@ -1,0 +1,32 @@
+/* Tic-Tac-Toe domain styles layered on top of shared interactive-board styles.css.
+ * Owns game-specific accents (X/O colors, winning highlight, oversized single-glyph mark).
+ */
+:root {
+  --x-color: #2563eb;
+  --o-color: #dc2626;
+  --win-bg: var(--board-positive-bg);
+  --win-border: var(--board-positive-border);
+  --cell-mark-size: clamp(2.1rem, 11vw, 3.1rem);
+}
+
+html[data-scion-theme="dark"] {
+  --x-color: #60a5fa;
+  --o-color: #f87171;
+}
+
+.mark-x {
+  color: var(--x-color);
+}
+
+.mark-o {
+  color: var(--o-color);
+}
+
+.cell.is-occupied {
+  background: var(--surface);
+}
+
+.cell.is-win {
+  background: var(--win-bg);
+  border-color: var(--win-border);
+}
