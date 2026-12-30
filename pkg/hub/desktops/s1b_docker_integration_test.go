@@ -44,10 +44,19 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
+const (
+	// s1bDockerAPIVersion pins the controlled Slice 1b test suite to Docker
+	// Engine API v1.41 (without altering dockermgmt's production default).
+	s1bDockerAPIVersion   = "v1.41"
+	rawDockerMaxBodyBytes = 4 << 20
+)
+
 var (
 	validFullContainerIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	validS1BRunIDPattern        = regexp.MustCompile(`^s1b-[A-Za-z0-9][A-Za-z0-9._-]{7,59}$`)
 	unsafeRunNameChars          = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+	validDockerAPIVerNumPattern = regexp.MustCompile(`^[0-9]{1,3}\.[0-9]{1,3}$`)
+	errRawDockerBodyTooLarge    = errors.New("docker response exceeded maximum allowed size")
 )
 
 // runContainerNamePrefix derives the exact detection prefix emitted by
@@ -150,14 +159,20 @@ func newRawDockerHelper(socketPath string, ledger *ownedIDLedger) *rawDockerHelp
 		},
 	}
 	return &rawDockerHelper{
-		hc:         &http.Client{Transport: tr, Timeout: 20 * time.Second},
+		hc: &http.Client{
+			Transport: tr,
+			Timeout:   20 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 		socketPath: socketPath,
-		apiVersion: "v1.45",
+		apiVersion: s1bDockerAPIVersion,
 		ledger:     ledger,
 	}
 }
 
-func (d *rawDockerHelper) do(ctx context.Context, method, path string, body any) (int, []byte, error) {
+func (d *rawDockerHelper) doURL(ctx context.Context, method, fullURL string, body any) (int, []byte, error) {
 	var r io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -166,7 +181,7 @@ func (d *rawDockerHelper) do(ctx context.Context, method, path string, body any)
 		}
 		r = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://docker/"+d.apiVersion+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, r)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -178,8 +193,90 @@ func (d *rawDockerHelper) do(ctx context.Context, method, path string, body any)
 		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	return resp.StatusCode, data, err
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return resp.StatusCode, nil, fmt.Errorf("docker endpoint returned disallowed redirect status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, rawDockerMaxBodyBytes+1))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	if len(data) > rawDockerMaxBodyBytes {
+		return resp.StatusCode, nil, errRawDockerBodyTooLarge
+	}
+	return resp.StatusCode, data, nil
+}
+
+func (d *rawDockerHelper) do(ctx context.Context, method, path string, body any) (int, []byte, error) {
+	return d.doURL(ctx, method, "http://docker/"+d.apiVersion+path, body)
+}
+
+func parseDockerAPIVerNum(raw string) (major, minor int, ok bool) {
+	if !validDockerAPIVerNumPattern.MatchString(raw) {
+		return 0, 0, false
+	}
+	majStr, minStr, found := strings.Cut(raw, ".")
+	if !found {
+		return 0, 0, false
+	}
+	maj, err1 := strconv.Atoi(majStr)
+	mn, err2 := strconv.Atoi(minStr)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return maj, mn, true
+}
+
+func compareAPIVer(majA, minA, majB, minB int) int {
+	if majA != majB {
+		if majA < majB {
+			return -1
+		}
+		return 1
+	}
+	if minA < minB {
+		return -1
+	}
+	if minA > minB {
+		return 1
+	}
+	return 0
+}
+
+// verifyDaemonAPIVersion queries GET /version on the same explicit Unix socket
+// before any mutation and enforces MinAPIVersion <= expectedVersion <= ApiVersion.
+// Errors report only sanitized numeric bounds or fixed categories (never raw bodies).
+func (d *rawDockerHelper) verifyDaemonAPIVersion(ctx context.Context, expectedVersion string) error {
+	wantStr := strings.TrimPrefix(expectedVersion, "v")
+	wantMaj, wantMin, ok := parseDockerAPIVerNum(wantStr)
+	if !ok {
+		return fmt.Errorf("invalid expected docker API version %q", expectedVersion)
+	}
+	code, data, err := d.doURL(ctx, http.MethodGet, "http://docker/version", nil)
+	if err != nil {
+		return fmt.Errorf("daemon /version request failed (status=%d): %w", code, err)
+	}
+	if code != http.StatusOK {
+		return fmt.Errorf("daemon /version returned unexpected status %d", code)
+	}
+	var payload struct {
+		APIVersion    string `json:"ApiVersion"`
+		MinAPIVersion string `json:"MinAPIVersion"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return fmt.Errorf("daemon /version returned malformed JSON")
+	}
+	minMaj, minMin, minOK := parseDockerAPIVerNum(payload.MinAPIVersion)
+	maxMaj, maxMin, maxOK := parseDockerAPIVerNum(payload.APIVersion)
+	if !minOK || !maxOK {
+		return fmt.Errorf("daemon /version missing or malformed numeric ApiVersion/MinAPIVersion")
+	}
+	if compareAPIVer(minMaj, minMin, maxMaj, maxMin) > 0 {
+		return fmt.Errorf("daemon /version bounds inverted (min=%d.%d > max=%d.%d)", minMaj, minMin, maxMaj, maxMin)
+	}
+	if compareAPIVer(minMaj, minMin, wantMaj, wantMin) > 0 || compareAPIVer(wantMaj, wantMin, maxMaj, maxMin) > 0 {
+		return fmt.Errorf("daemon /version range [%d.%d, %d.%d] does not support required %d.%d", minMaj, minMin, maxMaj, maxMin, wantMaj, wantMin)
+	}
+	return nil
 }
 
 func (d *rawDockerHelper) inspectJSON(ctx context.Context, id string) (map[string]any, int, error) {
@@ -235,12 +332,18 @@ type daemonContainerRow struct {
 
 func (d *rawDockerHelper) listAllContainers(ctx context.Context) ([]daemonContainerRow, error) {
 	code, data, err := d.do(ctx, http.MethodGet, "/containers/json?all=true", nil)
-	if err != nil || code != http.StatusOK {
-		return nil, fmt.Errorf("list containers: status=%d err=%v", code, err)
+	if err != nil {
+		return nil, fmt.Errorf("list containers failed (status=%d): %w", code, err)
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("list containers returned unexpected status %d", code)
 	}
 	var items []daemonContainerRow
 	if err := json.Unmarshal(data, &items); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list containers returned malformed JSON")
+	}
+	if items == nil {
+		return nil, fmt.Errorf("list containers returned null array")
 	}
 	return items, nil
 }
@@ -495,8 +598,11 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 	ledger := newOwnedIDLedger(ownedIDsFile)
 	raw := newRawDockerHelper(socketPath, ledger)
 
-	// Pre-flight check BEFORE registering cleanup or mutating Docker daemon:
-	// an occupied namespace MUST fail immediately without deleting foreign occupants.
+	// Pre-flight checks BEFORE registering cleanup or mutating Docker daemon:
+	// 1. Verify daemon /version bounds include s1bDockerAPIVersion (v1.41).
+	// 2. Verify complete non-null v1.41 inventory shows zero run occupants
+	//    (an occupied namespace MUST fail immediately without pre-cleaning).
+	require.NoError(t, raw.verifyDaemonAPIVersion(ctx, s1bDockerAPIVersion), "preflight daemon /version compatibility check failed")
 	preOccupants, err := raw.listRunOccupants(ctx, runID)
 	require.NoError(t, err, "preflight daemon query failed")
 	require.Empty(t, preOccupants, "preflight refused: run namespace %s is already occupied (must not pre-clean)", runID)
@@ -548,6 +654,7 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 			RunID:      runID,
 			ImageID:    imageID,
 			SocketPath: socketPath,
+			APIVersion: s1bDockerAPIVersion,
 			OnContainerCreated: func(cid string) {
 				if rerr := ledger.recordReceipt(cid); rerr != nil {
 					t.Errorf("record creation receipt %q: %v", cid, rerr)
@@ -612,10 +719,29 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, code)
 		assert.Equal(t, imageID, info["Image"])
-		hc := info["HostConfig"].(map[string]any)
+		hc, _ := info["HostConfig"].(map[string]any)
+		require.NotNil(t, hc, "HostConfig must be present in container inspect")
 		assert.Equal(t, "none", hc["NetworkMode"])
 		assert.Equal(t, false, hc["Privileged"])
-		cfgMap := info["Config"].(map[string]any)
+
+		capDrop := jsonStringSlice(hc["CapDrop"])
+		secOpt := jsonStringSlice(hc["SecurityOpt"])
+		groupAdd := jsonStringSlice(hc["GroupAdd"])
+		binds := jsonStringSlice(hc["Binds"])
+		hcMounts, _ := hc["Mounts"].([]any)
+		topMounts, _ := info["Mounts"].([]any)
+
+		hasCapDropAll := sliceContains(capDrop, "ALL")
+		hasNoNewPrivs := sliceContains(secOpt, "no-new-privileges:true") || sliceContains(secOpt, "no-new-privileges")
+		hasGroup10003 := sliceContains(groupAdd, "10003")
+		zeroHostMounts := len(binds) == 0 && len(hcMounts) == 0 && len(topMounts) == 0
+		assert.True(t, hasCapDropAll, "HostConfig.CapDrop must contain ALL, got %v", capDrop)
+		assert.True(t, hasNoNewPrivs, "HostConfig.SecurityOpt must enforce no-new-privileges, got %v", secOpt)
+		assert.True(t, hasGroup10003, "HostConfig.GroupAdd must contain 10003, got %v", groupAdd)
+		assert.True(t, zeroHostMounts, "container must have zero host binds/mounts")
+
+		cfgMap, _ := info["Config"].(map[string]any)
+		require.NotNil(t, cfgMap)
 		assert.Equal(t, "10002:10002", cfgMap["User"])
 
 		st, err := mp.Inspect(ctx, alloc.InstanceID)
@@ -638,9 +764,16 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		assert.Equal(t, 1, held)
 
 		daemonChecks["instance_id"] = alloc.InstanceID
+		daemonChecks["api_version"] = s1bDockerAPIVersion
 		daemonChecks["image_pinned_ok"] = info["Image"] == imageID
 		daemonChecks["network_none"] = hc["NetworkMode"] == "none"
+		daemonChecks["privileged_false"] = hc["Privileged"] == false
+		daemonChecks["cap_drop_all"] = hasCapDropAll
+		daemonChecks["no_new_privileges"] = hasNoNewPrivs
+		daemonChecks["group_add_10003"] = hasGroup10003
+		daemonChecks["zero_host_mounts"] = zeroHostMounts
 		daemonChecks["service_user_10002"] = cfgMap["User"] == "10002:10002"
+		daemonChecks["app_non_root_uid_10001"] = st.NonRootApp && st.InteractiveAppRunning
 		daemonChecks["foot_procs"] = footCount
 		daemonChecks["interactive_app_running"] = st.InteractiveAppRunning
 		hubChecks["mux_nil"] = alloc.Mux == nil
@@ -1316,19 +1449,20 @@ func TestS1B_RunOccupantNamePrefixParityOffline(t *testing.T) {
 		ln, err := net.Listen("unix", sockPath)
 		require.NoError(t, err)
 
+		const apiPrefix = "/" + s1bDockerAPIVersion + "/containers/"
 		srv := &http.Server{
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
 				switch {
-				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/json"):
+				case r.Method == http.MethodGet && r.URL.Path == "/"+s1bDockerAPIVersion+"/containers/json":
 					_ = json.NewEncoder(w).Encode(rows)
-				case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/containers/"):
-					id := strings.TrimPrefix(r.URL.Path, "/v1.45/containers/")
+				case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, apiPrefix):
+					id := strings.TrimPrefix(r.URL.Path, apiPrefix)
 					deletes = append(deletes, id)
 					w.WriteHeader(http.StatusNoContent)
-				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/json"):
-					id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1.45/containers/"), "/json")
+				case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, apiPrefix) && strings.HasSuffix(r.URL.Path, "/json"):
+					id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, apiPrefix), "/json")
 					for _, row := range rows {
 						if row.ID == id {
 							_ = json.NewEncoder(w).Encode(map[string]any{
@@ -1341,6 +1475,7 @@ func TestS1B_RunOccupantNamePrefixParityOffline(t *testing.T) {
 					}
 					w.WriteHeader(http.StatusNotFound)
 				default:
+					t.Errorf("unexpected mock docker request: %s %s (expected /%s/...)", r.Method, r.URL.Path, s1bDockerAPIVersion)
 					w.WriteHeader(http.StatusNotFound)
 				}
 			}),
@@ -1471,6 +1606,256 @@ func TestS1B_RunOccupantNamePrefixParityOffline(t *testing.T) {
 
 		mu.Lock()
 		assert.Empty(t, *deletes, "foreign name-prefix occupant must NEVER be deleted")
+		mu.Unlock()
+	})
+}
+
+func jsonStringSlice(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func sliceContains(items []string, want string) bool {
+	for _, it := range items {
+		if it == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestS1B_DockerAPIVersionPreflightAndRouteControlsOffline verifies bounded
+// same-socket /version bounds checking, redirect/oversize/null-inventory
+// rejection, and exact /v1.41/ routing across rawDockerHelper and
+// dockermgmt.Provider (including cold reconstruction) without a Docker daemon.
+func TestS1B_DockerAPIVersionPreflightAndRouteControlsOffline(t *testing.T) {
+	const testImage = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	startUnixMock := func(t *testing.T, handler http.HandlerFunc) (string, *int, *sync.Mutex) {
+		t.Helper()
+		var mu sync.Mutex
+		mutatingCalls := 0
+		sockPath := filepath.Join(t.TempDir(), "docker.sock")
+		ln, err := net.Listen("unix", sockPath)
+		require.NoError(t, err)
+		srv := &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost || r.Method == http.MethodDelete || r.Method == http.MethodPut || r.Method == http.MethodPatch {
+					mu.Lock()
+					mutatingCalls++
+					mu.Unlock()
+				}
+				handler(w, r)
+			}),
+		}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() {
+			_ = srv.Close()
+			_ = ln.Close()
+		})
+		return sockPath, &mutatingCalls, &mu
+	}
+
+	t.Run("positive_version_bounds", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			minVer string
+			maxVer string
+		}{
+			{name: "cloud_build_1.12_to_1.41", minVer: "1.12", maxVer: "1.41"},
+			{name: "newer_daemon_1.24_to_1.47", minVer: "1.24", maxVer: "1.47"},
+			{name: "exact_boundary_1.41_to_1.41", minVer: "1.41", maxVer: "1.41"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				sock, mutCalls, mu := startUnixMock(t, func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, http.MethodGet, r.Method)
+					assert.Equal(t, "/version", r.URL.Path)
+					_ = json.NewEncoder(w).Encode(map[string]string{
+						"MinAPIVersion": tc.minVer,
+						"ApiVersion":    tc.maxVer,
+					})
+				})
+				raw := newRawDockerHelper(sock, newOwnedIDLedger(""))
+				require.NoError(t, raw.verifyDaemonAPIVersion(context.Background(), s1bDockerAPIVersion))
+				mu.Lock()
+				assert.Zero(t, *mutCalls)
+				mu.Unlock()
+			})
+		}
+	})
+
+	t.Run("negative_version_bounds_and_transport_guards", func(t *testing.T) {
+		const secretSentinel = "DO_NOT_LEAK_RAW_DAEMON_BODY_SENTINEL"
+		cases := []struct {
+			name    string
+			handler http.HandlerFunc
+		}{
+			{
+				name: "missing_min_api_version",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(`{"ApiVersion":"1.41","Note":"` + secretSentinel + `"}`))
+				},
+			},
+			{
+				name: "missing_api_version",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(`{"MinAPIVersion":"1.12","Note":"` + secretSentinel + `"}`))
+				},
+			},
+			{
+				name: "malformed_version_string",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(`{"MinAPIVersion":"v1.12","ApiVersion":"1.41.0","Note":"` + secretSentinel + `"}`))
+				},
+			},
+			{
+				name: "inverted_bounds_1.45_to_1.40",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(`{"MinAPIVersion":"1.45","ApiVersion":"1.40"}`))
+				},
+			},
+			{
+				name: "incompatible_max_1.12_to_1.40",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(`{"MinAPIVersion":"1.12","ApiVersion":"1.40"}`))
+				},
+			},
+			{
+				name: "incompatible_min_1.42_to_1.47",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(`{"MinAPIVersion":"1.42","ApiVersion":"1.47"}`))
+				},
+			},
+			{
+				name: "http_400_bad_request",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"message":"` + secretSentinel + `"}`))
+				},
+			},
+			{
+				name: "http_500_internal_error",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message":"` + secretSentinel + `"}`))
+				},
+			},
+			{
+				name: "http_302_redirect_refused",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Location", "http://docker/v1.45/version")
+					w.WriteHeader(http.StatusFound)
+				},
+			},
+			{
+				name: "oversized_limit_plus_one_body",
+				handler: func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(bytes.Repeat([]byte("a"), rawDockerMaxBodyBytes+1))
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				sock, mutCalls, mu := startUnixMock(t, tc.handler)
+				raw := newRawDockerHelper(sock, newOwnedIDLedger(""))
+				err := raw.verifyDaemonAPIVersion(context.Background(), s1bDockerAPIVersion)
+				require.Error(t, err)
+				assert.NotContains(t, err.Error(), secretSentinel, "error must not dump raw daemon body")
+				mu.Lock()
+				assert.Zero(t, *mutCalls, "negative preflight must perform zero mutating calls")
+				mu.Unlock()
+			})
+		}
+
+		t.Run("json_null_inventory_rejected", func(t *testing.T) {
+			sock, mutCalls, mu := startUnixMock(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/"+s1bDockerAPIVersion+"/containers/json", r.URL.Path)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("null"))
+			})
+			raw := newRawDockerHelper(sock, newOwnedIDLedger(""))
+			_, err := raw.listAllContainers(context.Background())
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "null")
+			mu.Lock()
+			assert.Zero(t, *mutCalls)
+			mu.Unlock()
+		})
+	})
+
+	t.Run("exact_v141_routes_across_helper_and_cold_reconstructed_provider", func(t *testing.T) {
+		var routeMu sync.Mutex
+		var versionCalls, v141Calls, badCalls int
+		targetID := strings.Repeat("c", 64)
+
+		sock, mutCalls, mu := startUnixMock(t, func(w http.ResponseWriter, r *http.Request) {
+			routeMu.Lock()
+			defer routeMu.Unlock()
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/version":
+				versionCalls++
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"MinAPIVersion": "1.12",
+					"ApiVersion":    "1.41",
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/"+s1bDockerAPIVersion+"/containers/json":
+				v141Calls++
+				_, _ = w.Write([]byte("[]"))
+			case r.Method == http.MethodGet && r.URL.Path == "/"+s1bDockerAPIVersion+"/containers/"+targetID+"/json":
+				v141Calls++
+				w.WriteHeader(http.StatusNotFound)
+			default:
+				badCalls++
+				t.Errorf("disallowed route %s %s (only GET /version and /%s/... are permitted)", r.Method, r.URL.Path, s1bDockerAPIVersion)
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		})
+
+		ctx := context.Background()
+		runID := "s1b-12345678-1234-4000-8000-123456789abc"
+		raw := newRawDockerHelper(sock, newOwnedIDLedger(""))
+		require.NoError(t, raw.verifyDaemonAPIVersion(ctx, s1bDockerAPIVersion))
+		occ, err := raw.listRunOccupants(ctx, runID)
+		require.NoError(t, err)
+		assert.Empty(t, occ)
+
+		// Provider instance 1 (warm) + instance 2 (cold reconstruction), both pinned to v1.41.
+		for i := 0; i < 2; i++ {
+			mp, err := dockermgmt.New(dockermgmt.Config{
+				RunID:      runID,
+				ImageID:    testImage,
+				SocketPath: sock,
+				APIVersion: s1bDockerAPIVersion,
+			})
+			require.NoError(t, err)
+			inv, err := mp.Inventory(ctx)
+			require.NoError(t, err)
+			assert.Empty(t, inv)
+			st, err := mp.Inspect(ctx, targetID)
+			require.NoError(t, err)
+			assert.False(t, st.Present)
+		}
+
+		routeMu.Lock()
+		assert.Equal(t, 1, versionCalls)
+		assert.Equal(t, 5, v141Calls)
+		assert.Zero(t, badCalls)
+		routeMu.Unlock()
+
+		mu.Lock()
+		assert.Zero(t, *mutCalls)
 		mu.Unlock()
 	})
 }
