@@ -1997,3 +1997,256 @@ func TestManagementOnly_RefusalAfterUncertainCreateRetainsOccupancy(t *testing.T
 		assert.Equal(t, StateLive, res.State)
 	})
 }
+
+func TestManagementOnly_DeletePendingWaitRespectsContextAndExecuteSerialization(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("pending_wait_cancelled_preserves_uncertainty", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var enterOnce, releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+
+		mp.onCreate = func(ManagementCreateRequest) {
+			enterOnce.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		// Launch Create directly (without holding allocLock) so Delete reaches
+		// the pending wait inside execDeleteManagement while Create is blocked.
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		createErrCh := make(chan error, 1)
+		go func() {
+			_, cerr := mgr.Create(ctx, spec)
+			createErrCh <- cerr
+		}()
+		<-entered
+
+		delCtx, delCancel := context.WithCancel(ctx)
+		delErrCh := make(chan error, 1)
+		go func() {
+			_, derr := ep.Execute(delCtx, signCmd(key, ManagementCommand{
+				Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+				AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+			}))
+			delErrCh <- derr
+		}()
+
+		// Cancel Delete while Create is still blocked: Delete must return
+		// context.Canceled promptly without waiting for Create or releasing occupancy.
+		time.Sleep(20 * time.Millisecond)
+		delCancel()
+		select {
+		case derr := <-delErrCh:
+			require.ErrorIs(t, derr, context.Canceled)
+		case <-time.After(2 * time.Second):
+			t.Fatal("Delete hung on pending wait after context cancellation")
+		}
+
+		// Cancellation preserves slot occupancy and does not tombstone the allocation.
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Equal(t, 1, used)
+		assert.Zero(t, rel)
+		assert.False(t, mgr.DesktopSettledAbsent("desk-1"))
+		mp.mu.Lock()
+		assert.Zero(t, mp.destroyCalls)
+		mp.mu.Unlock()
+
+		// Unblock Create; it finishes cleanly, then a fresh Delete tears down inst-1.
+		unblock()
+		require.NoError(t, <-createErrCh)
+
+		dres, err := ep.Execute(ctx, signCmd(key, ManagementCommand{
+			Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+			AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+		}))
+		require.NoError(t, err)
+		assert.Equal(t, StateAbsent, dres.State)
+		assert.True(t, dres.Released)
+		used, _, rel = mgr.CapacitySnapshot()
+		assert.Zero(t, used)
+		assert.Equal(t, 1, rel)
+	})
+
+	t.Run("execute_serializes_delete_behind_alloc_lock", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var enterOnce, releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+
+		mp.onCreate = func(ManagementCreateRequest) {
+			enterOnce.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		// Launch Create through Execute so allocLock is held across provider Create.
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		createDone := make(chan error, 1)
+		go func() {
+			_, cerr := ep.Execute(ctx, signCmd(key, ManagementCommand{
+				Verb: VerbCreate, ProjectID: "proj-1", DesktopID: "desk-1",
+				AllocationID: "alloc-1", Incarnation: 1, Revision: 1, Launch: &spec,
+			}))
+			createDone <- cerr
+		}()
+		<-entered
+
+		// A concurrent Execute(VerbDelete) serializes on allocLock before reaching
+		// execDeleteManagement; it must NOT return until Create releases allocLock.
+		delDone := make(chan ManagementResult, 1)
+		delErr := make(chan error, 1)
+		go func() {
+			dres, derr := ep.Execute(ctx, signCmd(key, ManagementCommand{
+				Verb: VerbDelete, ProjectID: "proj-1", DesktopID: "desk-1",
+				AllocationID: "alloc-1", Incarnation: 1, Revision: 2, OperationID: "op-1",
+			}))
+			delDone <- dres
+			delErr <- derr
+		}()
+
+		select {
+		case derr := <-delErr:
+			t.Fatalf("Delete returned before Create released allocLock: err=%v", derr)
+		case <-time.After(40 * time.Millisecond):
+		}
+
+		unblock()
+		require.NoError(t, <-createDone)
+		require.NoError(t, <-delErr)
+		dres := <-delDone
+		assert.Equal(t, StateAbsent, dres.State)
+		assert.True(t, dres.Released)
+		used, _, rel := mgr.CapacitySnapshot()
+		assert.Zero(t, used)
+		assert.Equal(t, 1, rel)
+	})
+}
+
+func TestManagementOnly_DefensiveClaimAndSlotGuards(t *testing.T) {
+	ctx := context.Background()
+
+	// Defense-in-depth: in normal flow Delete waits on pend.ready so the slot
+	// owner cannot change while pend is registered. This test exercises the
+	// owner guard in the refusal branch directly to ensure a refusal never
+	// aborts a replacement owner's slot.
+	t.Run("owner_replacement_prevents_refusal_abort", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var enterOnce sync.Once
+		mp.onCreate = func(ManagementCreateRequest) {
+			enterOnce.Do(func() {
+				close(entered)
+				<-release
+			})
+		}
+		mp.createErr = fmt.Errorf("%w: refused before start", ErrCreateRefusedBeforeStart)
+
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		errCh := make(chan error, 1)
+		go func() {
+			_, cerr := mgr.Create(ctx, spec)
+			errCh <- cerr
+		}()
+		<-entered
+
+		// Simulate a newer slot owner while pend is still in flight.
+		mgr.mu.Lock()
+		mgr.slots["alloc-1"].owner = 888888
+		mgr.mu.Unlock()
+		close(release)
+
+		err = <-errCh
+		require.ErrorIs(t, err, ErrProviderUnconfirmed)
+		assert.NotErrorIs(t, err, ErrCreateRefusedBeforeStart)
+		mgr.mu.Lock()
+		s := mgr.slots["alloc-1"]
+		mgr.mu.Unlock()
+		require.NotNil(t, s, "newer owner's slot must not be aborted by stale refusal")
+		assert.Equal(t, uint64(888888), s.owner)
+	})
+
+	// Defense-in-depth: normal bindSlotInstanceLocked sets s.instanceID whenever
+	// an instance is learned, so prev.instanceID is only consulted if a prior
+	// quarantine record carries an instance ID while the slot is unbound.
+	t.Run("quarantine_preserves_prior_instance_id_when_slot_unbound", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mgr, _, _ := newTestMgmtManager(mp, 1)
+
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		mgr.mu.Lock()
+		slot := mgr.reserveSlotLocked("alloc-1", "proj-1", "desk-1", 1, slotPending)
+		slot.operationID = "op-1"
+		pend := &pendingAllocation{ready: make(chan struct{}), spec: spec, owner: slot.owner}
+		mgr.pending["desk-1"] = pend
+		mgr.pendingByAlloc["alloc-1"] = pend
+		mgr.quarantined["alloc-1"] = &quarantinedAllocation{
+			operationID: "op-1",
+			instanceID:  "prior-inst-1",
+			reason:      ReasonInspectUnconfirmed,
+		}
+		c := &claim{spec: spec, pend: pend}
+		mgr.failUncertainManagementCreateLocked(c, "", ReasonInspectUnconfirmed, ErrProviderUnconfirmed)
+		q := mgr.quarantined["alloc-1"]
+		mgr.mu.Unlock()
+
+		require.NotNil(t, q)
+		assert.Equal(t, "prior-inst-1", q.instanceID)
+	})
+
+	// Defense-in-depth: m.ops and m.allocOps normally align with held.operationID.
+	// Verify that a mismatched held.operationID on the slot prevents slot reuse
+	// and fails closed with ErrOperationMismatch.
+	t.Run("slot_reuse_requires_matching_operation_id", func(t *testing.T) {
+		mp := newFakeManagementProvider()
+		mgr, ep, key := newTestMgmtManager(mp, 1)
+		_, err := ep.Execute(ctx, signCmd(key, ManagementCommand{Verb: VerbInventory}))
+		require.NoError(t, err)
+
+		spec := CreateSpec{
+			OperationID: "op-1", AllocationID: "alloc-1", Incarnation: 1,
+			ProjectID: "proj-1", DesktopID: "desk-1", Name: "d1", Revision: 1,
+		}
+		mgr.mu.Lock()
+		slot := mgr.reserveSlotLocked("alloc-1", "proj-1", "desk-1", 1, slotQuarantine)
+		slot.operationID = "op-other"
+		mgr.ops["op-1"] = &opRecord{spec: spec}
+		mgr.mu.Unlock()
+
+		_, err = mgr.Create(ctx, spec)
+		require.ErrorIs(t, err, ErrOperationMismatch)
+		mp.mu.Lock()
+		assert.Zero(t, mp.createCalls)
+		mp.mu.Unlock()
+	})
+}

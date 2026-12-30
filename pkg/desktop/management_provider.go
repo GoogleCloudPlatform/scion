@@ -582,7 +582,11 @@ func (m *BrokerDesktopManager) execDeleteManagement(ctx context.Context, c Manag
 	pend := m.pendingByAlloc[c.AllocationID]
 	m.mu.Unlock()
 	if pend != nil {
-		<-pend.ready
+		select {
+		case <-pend.ready:
+		case <-ctx.Done():
+			return ManagementResult{}, ctx.Err()
+		}
 	}
 
 	// Capture original bound instance, owner, and unresolved-create state
