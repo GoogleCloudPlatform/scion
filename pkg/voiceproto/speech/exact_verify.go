@@ -138,9 +138,9 @@ func exactTokensInternal(s string, harden bool) []string {
 			if harden {
 				curApos = append(curApos, r)
 			}
-		case r == '.' && !isWord(prev) && (!harden || prev != '.') && unicode.IsDigit(next):
+		case r == '.' && !isWord(prev) && (!harden || !isProseEllipsisDot(rs, i)) && unicode.IsDigit(next):
 			flush()
-			cur = append(cur, r) // leading decimal: ".5" stays whole; ellipsis "...1,000" flushes
+			cur = append(cur, r) // leading decimal: ".5" stays whole; prose ellipsis "Wait...1,000" flushes
 			if harden {
 				curApos = append(curApos, r)
 			}
@@ -190,33 +190,76 @@ func exactTokensInternal(s string, harden bool) []string {
 // validThousandsSpan finds the maximal contiguous numeric span containing the
 // comma at rs[i] (already known to sit between two digits) and reports its
 // exclusive end index and whether the span is a valid ASCII thousands-grouped
-// numeric literal (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$). Because adjacent maximal
-// spans are strictly disjoint, caching (end, valid) in the caller validates
-// each span once in O(n) total time.
+// numeric literal (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$). Comma runs bounded on
+// both sides by digits (e.g. "1,000,,234", "1,,234,567") belong to the same
+// span so no valid-looking prefix or suffix is stripped. Because adjacent
+// maximal spans are strictly disjoint, caching (end, valid) in the caller
+// validates each span once in O(n) total time.
 func validThousandsSpan(rs []rune, i int) (int, bool) {
 	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 	start := i
 	for start > 0 {
 		prev := rs[start-1]
-		if unicode.IsDigit(prev) ||
-			(prev == ',' && unicode.IsDigit(rs[start]) && start-2 >= 0 && unicode.IsDigit(rs[start-2])) ||
-			(prev == '.' && unicode.IsDigit(rs[start]) && (start-1 == 0 || unicode.IsDigit(rs[start-2]) || (!isWord(rs[start-2]) && rs[start-2] != '.'))) {
+		switch {
+		case unicode.IsDigit(prev):
 			start--
-		} else {
-			break
+		case prev == ',' && unicode.IsDigit(rs[start]):
+			k := start - 1
+			for k >= 0 && rs[k] == ',' {
+				k--
+			}
+			if k >= 0 && unicode.IsDigit(rs[k]) {
+				start = k + 1
+			} else {
+				goto doneBack
+			}
+		case prev == '.' && unicode.IsDigit(rs[start]) &&
+			(start-1 == 0 || unicode.IsDigit(rs[start-2]) || (!isWord(rs[start-2]) && !isProseEllipsisDot(rs, start-1))):
+			start--
+		default:
+			goto doneBack
 		}
 	}
+doneBack:
 	end := i + 1
 	for end < len(rs) {
 		cur := rs[end]
-		if unicode.IsDigit(cur) ||
-			((cur == ',' || cur == '.') && end+1 < len(rs) && unicode.IsDigit(rs[end+1])) {
+		switch {
+		case unicode.IsDigit(cur):
 			end++
-		} else {
-			break
+		case cur == '.' && end+1 < len(rs) && unicode.IsDigit(rs[end+1]):
+			end++
+		case cur == ',':
+			k := end
+			for k < len(rs) && rs[k] == ',' {
+				k++
+			}
+			if k < len(rs) && unicode.IsDigit(rs[k]) {
+				end = k
+			} else {
+				goto doneFwd
+			}
+		default:
+			goto doneFwd
 		}
 	}
+doneFwd:
 	return end, hasValidRawNumericSpan(rs, start, end)
+}
+
+// isProseEllipsisDot reports whether rs[i] is the final '.' of a prose
+// ellipsis ("...") immediately following a letter (e.g. "Wait...1,000"),
+// distinguishing it from numeric or bare dot runs ("1..5", "..5", "1..1,000",
+// "1...5").
+func isProseEllipsisDot(rs []rune, i int) bool {
+	if i < 3 || rs[i] != '.' || rs[i-1] != '.' || rs[i-2] != '.' {
+		return false
+	}
+	k := i - 2
+	for k > 0 && rs[k-1] == '.' {
+		k--
+	}
+	return k > 0 && unicode.IsLetter(rs[k-1])
 }
 
 // isCommaRunBetweenDigits reports the exclusive end of the contiguous ',' run

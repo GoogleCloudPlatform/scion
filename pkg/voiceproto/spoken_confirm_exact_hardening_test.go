@@ -23,14 +23,15 @@ import (
 )
 
 type exactHardeningCase struct {
-	id         string
-	category   string // "homograph", "malformed_grouping", "control_pos", "control_pos_intended_reject", "control_neg"
-	inOriginal bool   // true if part of the original 29 defect cases
-	approved   string
-	altered    string
-	fromTok    string
-	toTok      string
-	wantAccept bool
+	id           string
+	category     string // "homograph", "malformed_grouping", "control_pos", "control_pos_intended_reject", "control_neg"
+	inOriginal   bool   // true if part of the original 29 defect cases
+	mayGroundOut bool   // true if upstream grounding may block readback before transcript injection
+	approved     string
+	altered      string
+	fromTok      string
+	toTok        string
+	wantAccept   bool
 }
 
 func exactHardeningCases() []exactHardeningCase {
@@ -60,7 +61,7 @@ func exactHardeningCases() []exactHardeningCase {
 			approved: "Please check the I'd before starting the staging rollout today.",
 			altered:  "Please check the ID before starting the staging rollout today.",
 			fromTok:  "I'd", toTok: "ID", wantAccept: false},
-		{id: "AD-39_dot_ID_to_Id", category: "homograph", inOriginal: true,
+		{id: "AD-39_dot_ID_to_Id", category: "homograph", inOriginal: true, mayGroundOut: true,
 			approved: "Please check the I.D. before starting the staging rollout today.",
 			altered:  "Please check the I'd before starting the staging rollout today.",
 			fromTok:  "I.D.", toTok: "I'd", wantAccept: false},
@@ -196,6 +197,54 @@ func exactHardeningCases() []exactHardeningCase {
 			approved: "The total is 1234 units today.",
 			altered:  "The total is 12,34 units today.",
 			fromTok:  "1234", toTok: "12,34", wantAccept: false},
+		{id: "MG-double_comma_prefix_fwd", category: "malformed_grouping", inOriginal: false,
+			approved: "The estimate is 1,000,,234 units for the staging rollout today.",
+			altered:  "The estimate is 1000,,234 units for the staging rollout today.",
+			fromTok:  "1,000,,234", toTok: "1000,,234", wantAccept: false},
+		{id: "MG-double_comma_prefix_rev", category: "malformed_grouping", inOriginal: false,
+			approved: "The estimate is 1000,,234 units for the staging rollout today.",
+			altered:  "The estimate is 1,000,,234 units for the staging rollout today.",
+			fromTok:  "1000,,234", toTok: "1,000,,234", wantAccept: false},
+		{id: "MG-double_comma_suffix_fwd", category: "malformed_grouping", inOriginal: false,
+			approved: "The estimate is 1,,234,567 units for the staging rollout today.",
+			altered:  "The estimate is 1,,234567 units for the staging rollout today.",
+			fromTok:  "1,,234,567", toTok: "1,,234567", wantAccept: false},
+		{id: "MG-double_comma_suffix_rev", category: "malformed_grouping", inOriginal: false,
+			approved: "The estimate is 1,,234567 units for the staging rollout today.",
+			altered:  "The estimate is 1,,234,567 units for the staging rollout today.",
+			fromTok:  "1,,234567", toTok: "1,,234,567", wantAccept: false},
+		{id: "MG-numeric_dot_1..5_fwd", category: "malformed_grouping", inOriginal: false, mayGroundOut: true,
+			approved: "The estimate is 1..5 units for the staging rollout today.",
+			altered:  "The estimate is 1 5 units for the staging rollout today.",
+			fromTok:  "1..5", toTok: "1 5", wantAccept: false},
+		{id: "MG-numeric_dot_1..5_rev", category: "malformed_grouping", inOriginal: false, mayGroundOut: true,
+			approved: "The estimate is 1 5 units for the staging rollout today.",
+			altered:  "The estimate is 1..5 units for the staging rollout today.",
+			fromTok:  "1 5", toTok: "1..5", wantAccept: false},
+		{id: "MG-bare_dot_..5_fwd", category: "malformed_grouping", inOriginal: false, mayGroundOut: true,
+			approved: "The estimate is ..5 units for the staging rollout today.",
+			altered:  "The estimate is 5 units for the staging rollout today.",
+			fromTok:  "..5", toTok: "5", wantAccept: false},
+		{id: "MG-bare_dot_..5_rev", category: "malformed_grouping", inOriginal: false,
+			approved: "The estimate is 5 units for the staging rollout today.",
+			altered:  "The estimate is ..5 units for the staging rollout today.",
+			fromTok:  "5", toTok: "..5", wantAccept: false},
+		{id: "MG-numeric_dot_1..1000_fwd", category: "malformed_grouping", inOriginal: false, mayGroundOut: true,
+			approved: "The estimate is 1..1,000 units for the staging rollout today.",
+			altered:  "The estimate is 1 1000 units for the staging rollout today.",
+			fromTok:  "1..1,000", toTok: "1 1000", wantAccept: false},
+		{id: "MG-numeric_dot_1..1000_rev", category: "malformed_grouping", inOriginal: false, mayGroundOut: true,
+			approved: "The estimate is 1 1000 units for the staging rollout today.",
+			altered:  "The estimate is 1..1,000 units for the staging rollout today.",
+			fromTok:  "1 1000", toTok: "1..1,000", wantAccept: false},
+		{id: "MG-numeric_dot_1...5_fwd", category: "malformed_grouping", inOriginal: false, mayGroundOut: true,
+			approved: "The estimate is 1...5 units for the staging rollout today.",
+			altered:  "The estimate is 1 5 units for the staging rollout today.",
+			fromTok:  "1...5", toTok: "1 5", wantAccept: false},
+		{id: "MG-numeric_dot_1...5_rev", category: "malformed_grouping", inOriginal: false, mayGroundOut: true,
+			approved: "The estimate is 1 5 units for the staging rollout today.",
+			altered:  "The estimate is 1...5 units for the staging rollout today.",
+			fromTok:  "1 5", toTok: "1...5", wantAccept: false},
 
 		// --- 10 preserved positive controls ---
 		{id: "CTL-pos-verbatim", category: "control_pos",
@@ -317,11 +366,12 @@ func TestSpokenConfirm_ExactVerifierHardening(t *testing.T) {
 			credit := h.sent()
 			countersAfterConfirm := h.sess.SpokenCounters()
 
-			// AD-39_dot_ID_to_Id ("I.D.") is blocked upstream by grounding before readback synthesis.
-			if tc.id == "AD-39_dot_ID_to_Id" && applied == 0 {
-				if readbackFrames != 0 || countersAfterReadback.WindowsOpened != 0 || credit != 0 || pending {
-					t.Fatalf("%s: unexpected frames/window/dispatch when upstream blocked: frames=%d win=%d credit=%d pending=%v",
-						tc.id, readbackFrames, countersAfterReadback.WindowsOpened, credit, pending)
+			// Cases like "I.D." or numeric dot runs ("1..5", "..5", "1..1,000",
+			// "1...5") may be blocked upstream by grounding before readback synthesis.
+			if tc.mayGroundOut && !tc.wantAccept && applied == 0 {
+				if readbackFrames != 0 || countersAfterReadback.WindowsOpened != 0 || credit != 0 || countersAfterConfirm.ConfirmedSends != 0 || pending || readbackPlayed || readbackCaption {
+					t.Fatalf("%s: unexpected frames/window/dispatch when upstream blocked: frames=%d win=%d credit=%d confirmed=%d pending=%v played=%v caption=%v",
+						tc.id, readbackFrames, countersAfterReadback.WindowsOpened, credit, countersAfterConfirm.ConfirmedSends, pending, readbackPlayed, readbackCaption)
 				}
 				return
 			}

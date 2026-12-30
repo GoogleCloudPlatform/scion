@@ -77,6 +77,13 @@ func TestVerifyExactTranscript_HardeningHomographsAndGrouping(t *testing.T) {
 		{"MG double comma 1,,234 vs 1 234", "The sequence is 1,,234 today.", "The sequence is 1 234 today."},
 		{"MG double comma bare 1,,2 vs 1 2", "1,,2", "1 2"},
 		{"MG double comma bare 1,,234 vs 1 234", "1,,234", "1 234"},
+		{"MG double comma prefix 1,000,,234 vs 1000,,234", "The estimate is 1,000,,234 units today.", "The estimate is 1000,,234 units today."},
+		{"MG double comma suffix 1,,234,567 vs 1,,234567", "The estimate is 1,,234,567 units today.", "The estimate is 1,,234567 units today."},
+		{"MG decimal double comma 1.2,,000 vs 1.2 000", "Value 1.2,,000 today.", "Value 1.2 000 today."},
+		{"MG numeric double dot 1..5 vs 1 5", "The estimate is 1..5 units today.", "The estimate is 1 5 units today."},
+		{"MG bare double dot ..5 vs 5", "The estimate is ..5 units today.", "The estimate is 5 units today."},
+		{"MG numeric double dot 1..1,000 vs 1 1000", "The estimate is 1..1,000 units today.", "The estimate is 1 1000 units today."},
+		{"MG numeric triple dot 1...5 vs 1 5", "The estimate is 1...5 units today.", "The estimate is 1 5 units today."},
 	}
 
 	for _, tc := range bidirectionalRejects {
@@ -108,6 +115,12 @@ func TestVerifyExactTranscript_HardeningPreservedControls(t *testing.T) {
 		{"identical malformed -.1,000", "The offset is -.1,000 today.", "The offset is -.1,000 today."},
 		{"identical malformed 1,,2", "The sequence is 1,,2 today.", "The sequence is 1,,2 today."},
 		{"identical malformed 1,,234", "The sequence is 1,,234 today.", "The sequence is 1,,234 today."},
+		{"identical malformed 1,000,,234", "The estimate is 1,000,,234 units today.", "The estimate is 1,000,,234 units today."},
+		{"identical malformed 1,,234,567", "The estimate is 1,,234,567 units today.", "The estimate is 1,,234,567 units today."},
+		{"identical numeric dot run 1..5", "The estimate is 1..5 units today.", "The estimate is 1..5 units today."},
+		{"identical bare dot run ..5", "The estimate is ..5 units today.", "The estimate is ..5 units today."},
+		{"identical numeric dot run 1..1,000", "The estimate is 1..1,000 units today.", "The estimate is 1..1,000 units today."},
+		{"identical numeric triple dot 1...5", "The estimate is 1...5 units today.", "The estimate is 1...5 units today."},
 
 		// Legitimate lists, leading decimals, and ellipsis controls preserved.
 		{"legitimate list 1, 2, 3", "Check 1, 2, 3 today.", "Check 1 2 3 today."},
@@ -208,6 +221,17 @@ func TestVerifyExactTranscript_LongNumericSpans(t *testing.T) {
 			}
 			if got := VerifyExactTranscript(malformedTail, malformedPartialStrip); got != VerifyMismatch {
 				t.Fatalf("long malformed-tail vs partial strip (groups=%d) = %q, want VerifyMismatch", groups, got)
+			}
+
+			// A doubled comma inside an otherwise valid thousands run invalidates
+			// the entire span so neither prefix nor suffix commas are stripped.
+			malformedDouble := validGrouped + ",,234"
+			malformedDoublePrefixStripped := validPlain + ",,234"
+			if got := VerifyExactTranscript(malformedDouble, malformedDouble); got != VerifyOK {
+				t.Fatalf("long doubled-comma self match (groups=%d) = %q, want VerifyOK", groups, got)
+			}
+			if got := VerifyExactTranscript(malformedDouble, malformedDoublePrefixStripped); got != VerifyMismatch {
+				t.Fatalf("long doubled-comma vs prefix stripped (groups=%d) = %q, want VerifyMismatch", groups, got)
 			}
 		})
 	}
