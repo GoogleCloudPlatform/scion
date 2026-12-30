@@ -170,6 +170,7 @@ func (s *Server) checkTokenBudgetAdmissionOpts(ctx context.Context, agent *store
 		time.Time{},
 		store.TokenActionPauseNew,
 		store.TokenActionSuspendAndPause,
+		store.TokenActionStopAndPause,
 	)
 	if err != nil {
 		return err

@@ -798,3 +798,320 @@ func TestUsageBudgetsCLI_WeightedJSONPassthrough(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.JSONEq(t, string(raw), out.String())
 }
+
+func TestUsageBudgetsCLI_StopAndPauseDisplayAndCollectingCanBlock(t *testing.T) {
+	t.Setenv("SCION_CLI_MODE", "human")
+	weekStart := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	weekEnd := time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)
+	asOf := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	obsStart := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
+	activeOverride := asOf.Add(2 * time.Hour)
+
+	svc := &stubUsageService{
+		budgetsResp: &hubclient.UsageBudgetsResponse{
+			Scope: hubclient.UsageScopeRef{Kind: "user", ID: "sam"},
+			AsOf:  asOf,
+			Budgets: []hubclient.UsageBudgetEntry{
+				{
+					ID:                 "b-sam",
+					LimitName:          "llm_units_per_user_week",
+					Unit:               "quota_millis",
+					ScopeKind:          "user",
+					ScopeID:            "sam",
+					WindowStartUTC:     weekStart,
+					WindowEndUTC:       weekEnd,
+					Cap:                int64Ptr(100_000),
+					CapExact:           strPtr("100000"),
+					Consumed:           50_000,
+					ConsumedExact:      strPtr("50000"),
+					TokenAction:        "pause_new",
+					CanBlock:           boolPtr(true),
+					CollectionComplete: boolPtr(true),
+					State:              "warn",
+					AsOf:               asOf,
+				},
+				// Collecting pool with stop_and_pause and can_block=true must still
+				// constrain the tightest blocking quota and show both columns distinctly.
+				{
+					ID:                   "b-stop-collecting",
+					LimitName:            "llm_units_per_group_week",
+					Unit:                 "quota_millis",
+					ScopeKind:            "group",
+					ScopeID:              "grp-ops",
+					GroupName:            "Ops",
+					WindowStartUTC:       weekStart,
+					WindowEndUTC:         weekEnd,
+					Cap:                  int64Ptr(40_000),
+					CapExact:             strPtr("40000"),
+					Consumed:             35_000,
+					ConsumedExact:        strPtr("35000"),
+					TokenAction:          "stop_and_pause",
+					CanBlock:             boolPtr(true),
+					CollectionComplete:   boolPtr(false),
+					ObservationStartedAt: &obsStart,
+					State:                "warn",
+					AsOf:                 asOf,
+				},
+				// Overridden stop_and_pause row with 1 unit left must NOT constrain tightest blocker.
+				{
+					ID:                 "b-stop-overridden",
+					LimitName:          "llm_units_per_project_week",
+					Unit:               "quota_millis",
+					ScopeKind:          "project",
+					ScopeID:            "proj-overridden",
+					WindowStartUTC:     weekStart,
+					WindowEndUTC:       weekEnd,
+					Cap:                int64Ptr(40_000),
+					CapExact:           strPtr("40000"),
+					Consumed:           39_000,
+					ConsumedExact:      strPtr("39000"),
+					TokenAction:        "stop_and_pause",
+					CanBlock:           boolPtr(false),
+					CollectionComplete: boolPtr(true),
+					OverrideUntil:      &activeOverride,
+					State:              "warn",
+					AsOf:               asOf,
+				},
+			},
+		},
+	}
+	withUsageTestTarget(t, svc, "")
+
+	cmd := newUsageCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"budgets", "--user", "me"})
+	require.NoError(t, cmd.Execute())
+
+	got := out.String()
+	assert.Contains(t, got, "5 left in Ops (tightest blocking quota)")
+	assert.NotContains(t, got, "1 left in proj-overridden")
+	assert.Contains(t, got, "can block (stop_and_pause)")
+	assert.Contains(t, got, "overridden (stop_and_pause)")
+	assert.Contains(t, got, "Collecting usage (since 2026-12-29T06:00:00Z)")
+	assert.Contains(t, got, "stop_and_pause performs a graceful stop (loses in-memory state after grace)")
+	assert.Contains(t, got, "suspend_and_pause performs a resumable suspend")
+}
+
+func TestBudgetRefusalFormatting_StopAndPauseWithHiddenBlockers(t *testing.T) {
+	origZone := clitime.Zone()
+	t.Cleanup(func() { clitime.SetZone(origZone) })
+	clitime.SetZone(time.UTC)
+
+	base := &apiclient.APIError{
+		StatusCode: http.StatusTooManyRequests,
+		Code:       api.LaunchCodeBudgetExhausted,
+		Message:    "the operational quota has been exhausted",
+		Details: map[string]any{
+			"hasHiddenBlockers":  true,
+			"hiddenBlockerCount": float64(1),
+			"blockers": []any{
+				map[string]any{
+					"limit":          "llm_units_per_project_week",
+					"action":         "stop_and_pause",
+					"unit":           "quota_millis",
+					"scopeKind":      "project",
+					"scopeId":        "atlas",
+					"consumed":       float64(40_000),
+					"consumed_exact": "40000",
+					"max":            float64(40_000),
+					"cap_exact":      "40000",
+					"windowEnd":      "2027-01-04T00:00:00Z",
+				},
+			},
+		},
+	}
+
+	got := wrapHubError(base).Error()
+	assert.Contains(t, got, "llm_units_per_project_week (project:atlas): 40 / 40 units (action: stop_and_pause (graceful stop; loses in-memory state), resets 2027-01-04 00:00 UTC)")
+	assert.Contains(t, got, "Plus 1 additional applicable quota or budget restriction not visible to this credential.")
+}
+
+func TestUsageBudgetsCLI_AgentInterventionsTableAndJSON(t *testing.T) {
+	origZone := clitime.Zone()
+	t.Cleanup(func() { clitime.SetZone(origZone) })
+	clitime.SetZone(time.UTC)
+
+	const agentUID = "44444444-4444-4444-4444-444444444444"
+	weekStart := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	asOf := time.Date(2026, 12, 29, 18, 0, 15, 0, time.UTC)
+	dueAt := time.Date(2026, 12, 29, 18, 0, 45, 0, time.UTC)
+
+	interventions := []hubclient.QuotaInterventionView{
+		{
+			ID:         "iv-pending",
+			RunID:      "run-5",
+			Generation: 2,
+			Action:     "stop_and_pause",
+			Status:     "pending",
+			DueAt:      dueAt,
+			UpdatedAt:  asOf,
+			Rules: []hubclient.QuotaInterventionRuleView{
+				{
+					LimitDefID:     "def-1",
+					LimitName:      "llm_units_per_project_week",
+					ScopeKind:      "project",
+					ScopeID:        "atlas",
+					WindowStartUTC: weekStart,
+					Action:         "stop_and_pause",
+				},
+			},
+			HasHiddenRules:  true,
+			HiddenRuleCount: 1,
+		},
+		{
+			ID:              "iv-skipped",
+			RunID:           "run-4",
+			Generation:      2,
+			Action:          "suspend_and_pause",
+			Status:          "skipped",
+			DueAt:           asOf.Add(-10 * time.Minute),
+			Reason:          "never_suspend",
+			UpdatedAt:       asOf.Add(-9 * time.Minute),
+			HasHiddenRules:  true,
+			HiddenRuleCount: 2,
+		},
+		{
+			ID:         "iv-cancelled",
+			RunID:      "run-3",
+			Generation: 1,
+			Action:     "suspend_and_pause",
+			Status:     "cancelled",
+			Reason:     "no_longer_applicable",
+			UpdatedAt:  asOf.Add(-20 * time.Minute),
+			Rules: []hubclient.QuotaInterventionRuleView{
+				{
+					LimitDefID:     "def-2",
+					LimitName:      "llm_units_per_agent_day",
+					ScopeKind:      "agent",
+					ScopeID:        agentUID,
+					WindowStartUTC: weekStart,
+					Action:         "suspend_and_pause",
+				},
+			},
+		},
+		{
+			ID:         "iv-succeeded",
+			RunID:      "run-2",
+			Generation: 1,
+			Action:     "suspend_and_pause",
+			Status:     "succeeded",
+			Reason:     "already_suspended",
+			UpdatedAt:  asOf.Add(-30 * time.Minute),
+		},
+		{
+			ID:         "iv-failed",
+			RunID:      "run-1",
+			Generation: 1,
+			Action:     "stop_and_pause",
+			Status:     "failed",
+			Reason:     "broker_unreachable",
+			UpdatedAt:  asOf.Add(-40 * time.Minute),
+		},
+	}
+
+	t.Run("scion usage budgets --agent renders all intervention statuses and hidden redaction even with no budgets", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "human")
+		svc := &stubUsageService{
+			budgetsResp: &hubclient.UsageBudgetsResponse{
+				Scope:         hubclient.UsageScopeRef{Kind: "agent", ID: agentUID},
+				AsOf:          asOf,
+				Budgets:       nil,
+				Interventions: interventions,
+			},
+		}
+		withUsageTestTarget(t, svc, "")
+
+		cmd := newUsageCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"budgets", "--agent", agentUID})
+		require.NoError(t, cmd.Execute())
+
+		got := out.String()
+		assert.Contains(t, got, "No active token budgets.")
+		assert.Contains(t, got, "Interventions:")
+		assert.Contains(t, got, "run-5")
+		assert.Contains(t, got, "stop_and_pause (graceful stop)")
+		assert.Contains(t, got, "pending")
+		assert.Contains(t, got, "2026-12-29 18:00 UTC")
+		assert.Contains(t, got, "llm_units_per_project_week (project:atlas), +1 hidden rule")
+		assert.Contains(t, got, "suspend_and_pause (resumable suspend)")
+		assert.Contains(t, got, "skipped")
+		assert.Contains(t, got, "never_suspend")
+		assert.Contains(t, got, "+2 hidden rules")
+		assert.Contains(t, got, "cancelled")
+		assert.Contains(t, got, "no_longer_applicable")
+		assert.Contains(t, got, "succeeded")
+		assert.Contains(t, got, "already_suspended")
+		assert.Contains(t, got, "failed")
+		assert.Contains(t, got, "broker_unreachable")
+		assert.Contains(t, got, "never escalates to a stop")
+	})
+
+	t.Run("scion usage --agent renders interventions section when agent has interventions", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "human")
+		svc := &stubUsageService{
+			agentResp: &hubclient.AgentUsageResponse{
+				AgentID:           agentUID,
+				ProjectID:         "atlas",
+				Window:            hubclient.UsageWindow{Since: weekStart, Until: asOf},
+				Calls:             3,
+				Tokens:            hubclient.UsageTokens{Input: int64Ptr(500), Output: int64Ptr(100), SummableTokens: int64Ptr(600)},
+				MeasurementStatus: "measured",
+			},
+			agentBudgetsResp: &hubclient.UsageBudgetsResponse{
+				Scope:         hubclient.UsageScopeRef{Kind: "agent", ID: agentUID},
+				AsOf:          asOf,
+				Interventions: interventions[:2],
+			},
+		}
+		withUsageTestTarget(t, svc, "")
+
+		cmd := newUsageCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"--agent", agentUID})
+		require.NoError(t, cmd.Execute())
+
+		got := out.String()
+		assert.Contains(t, got, "Scope:   agent ("+agentUID+")")
+		assert.Contains(t, got, "Interventions:")
+		assert.Contains(t, got, "llm_units_per_project_week (project:atlas), +1 hidden rule")
+		assert.Contains(t, got, "never_suspend")
+	})
+
+	t.Run("scion usage budgets --agent --json preserves interventions and redaction fields", func(t *testing.T) {
+		t.Setenv("SCION_CLI_MODE", "agent")
+		svc := &stubUsageService{
+			budgetsResp: &hubclient.UsageBudgetsResponse{
+				Scope:         hubclient.UsageScopeRef{Kind: "agent", ID: agentUID},
+				AsOf:          asOf,
+				Budgets:       []hubclient.UsageBudgetEntry{},
+				Interventions: interventions[:2],
+			},
+		}
+		withUsageTestTarget(t, svc, "atlas")
+
+		origJSON := outputJSONFlag
+		outputJSONFlag = false
+		t.Cleanup(func() { outputJSONFlag = origJSON })
+
+		cmd := newUsageCmd()
+		cmd.PersistentFlags().BoolVar(&outputJSONFlag, "json", false, "")
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"budgets", "--agent", agentUID, "--json"})
+		require.NoError(t, cmd.Execute())
+
+		var decoded hubclient.UsageBudgetsResponse
+		require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+		require.Len(t, decoded.Interventions, 2)
+		assert.Equal(t, "stop_and_pause", decoded.Interventions[0].Action)
+		assert.Equal(t, "pending", decoded.Interventions[0].Status)
+		assert.True(t, decoded.Interventions[0].HasHiddenRules)
+		assert.Equal(t, 1, decoded.Interventions[0].HiddenRuleCount)
+		assert.Equal(t, "never_suspend", decoded.Interventions[1].Reason)
+		assert.Equal(t, 2, decoded.Interventions[1].HiddenRuleCount)
+	})
+}

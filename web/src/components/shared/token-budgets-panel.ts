@@ -37,6 +37,7 @@ import {
   formatBudgetAmount,
   formatBudgetCoverageDetail,
   formatBudgetExact,
+  formatInterventionReason,
   formatLimitDisplayName,
   formatNotifiedThresholds,
   formatQuotaMillisToUnits,
@@ -44,16 +45,19 @@ import {
   formatTokenExact,
   formatUtcTimestamp,
   getCollectionStatus,
+  interventionStatusDisplay,
   isBudgetCanBlock,
   isBudgetUnmeasuredDenyActive,
   isOverrideActive,
   isQuotaBudget,
   isUsdBudget,
   tokenActionBadgeVariant,
+  tokenActionConsequence,
   tokenActionLabel,
   type GroupBudgetItem,
   type GroupBudgetMemberView,
   type QuotaContributionRevision,
+  type QuotaInterventionView,
   type UsageBudgetEntry,
 } from '../../shared/usage-budgets.js';
 import {
@@ -80,6 +84,12 @@ export class ScionTokenBudgetsPanel extends LitElement {
 
   @property({ type: Array })
   budgets: BudgetListItem[] = [];
+
+  @property({ type: Array })
+  interventions: QuotaInterventionView[] = [];
+
+  @property({ type: String })
+  asOf = '';
 
   @property({ type: Boolean })
   loading = false;
@@ -610,18 +620,181 @@ export class ScionTokenBudgetsPanel extends LitElement {
       font-variant-numeric: tabular-nums;
     }
 
+    .action-consequence-note {
+      margin-top: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      line-height: 1.4;
+    }
+
+    .interventions-section {
+      margin-bottom: 1rem;
+      padding: 0.875rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+    }
+
+    .interventions-header {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.625rem;
+    }
+
+    .interventions-header h4 {
+      margin: 0;
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .interventions-header sl-icon {
+      color: var(--sl-color-warning-600);
+      font-size: 1rem;
+      flex-shrink: 0;
+    }
+
+    .interventions-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+    }
+
+    .intervention-card {
+      padding: 0.75rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .intervention-card.status-pending {
+      border-color: var(--sl-color-warning-300);
+    }
+
+    .intervention-card.status-failed {
+      border-color: var(--sl-color-danger-300);
+    }
+
+    .intervention-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .intervention-badges {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.375rem;
+    }
+
+    .intervention-run-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.375rem;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .intervention-consequence {
+      margin-top: 0.375rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      line-height: 1.4;
+    }
+
+    .intervention-meta {
+      margin-top: 0.5rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.375rem 0.875rem;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .intervention-reason {
+      margin-top: 0.5rem;
+      padding: 0.375rem 0.625rem;
+      border-radius: var(--scion-radius);
+      background: var(--scion-bg-subtle);
+      border: 1px solid var(--scion-border);
+      font-size: 0.8125rem;
+      color: var(--scion-text);
+    }
+
+    .intervention-rules {
+      margin-top: 0.5rem;
+      padding-top: 0.5rem;
+      border-top: 1px solid var(--scion-border);
+    }
+
+    .intervention-rules-label {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--scion-text-muted);
+      margin-bottom: 0.25rem;
+    }
+
+    .intervention-rules-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .intervention-rule-item {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.25rem 0.75rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text);
+    }
+
+    .intervention-rule-name {
+      font-weight: 500;
+    }
+
+    .intervention-rule-meta {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .intervention-rule-hidden {
+      justify-content: flex-start;
+      color: var(--scion-text-muted);
+      font-style: italic;
+    }
+
     @media (max-width: 480px) {
       .panel {
         padding: 0.875rem;
       }
 
-      .budget-card {
+      .budget-card,
+      .interventions-section,
+      .intervention-card {
         padding: 0.75rem;
       }
 
       .budget-top,
       .usage-row,
-      .pacing-row {
+      .pacing-row,
+      .intervention-top,
+      .intervention-rule-item {
         flex-direction: column;
         align-items: flex-start;
       }
@@ -1315,7 +1488,11 @@ export class ScionTokenBudgetsPanel extends LitElement {
           </div>
 
           <div class="budget-actions">
-            <sl-badge variant=${actionVariant} data-testid="budget-action-badge">
+            <sl-badge
+              variant=${actionVariant}
+              title=${tokenActionConsequence(budget.token_action)}
+              data-testid="budget-action-badge"
+            >
               ${actionText}
             </sl-badge>
             ${quota && !isUnlimited
@@ -1428,6 +1605,14 @@ export class ScionTokenBudgetsPanel extends LitElement {
             : nothing}
         </div>
 
+        ${quota &&
+        (budget.token_action === 'stop_and_pause' || budget.token_action === 'suspend_and_pause')
+          ? html`
+              <div class="action-consequence-note" data-testid="budget-action-consequence">
+                ${tokenActionConsequence(budget.token_action)}
+              </div>
+            `
+          : nothing}
         ${collectionStatus
           ? html`
               <div class="collection-banner" data-testid="budget-collection-notice">
@@ -1606,6 +1791,194 @@ export class ScionTokenBudgetsPanel extends LitElement {
     `;
   }
 
+  private formatGraceCountdown(dueAtIso: string): string | null {
+    const dueMs = Date.parse(dueAtIso);
+    if (Number.isNaN(dueMs)) return null;
+    const asOfMs = this.asOf ? Date.parse(this.asOf) : Number.NaN;
+    const refMs = Number.isNaN(asOfMs) ? Date.now() : asOfMs;
+    const diffSec = Math.ceil((dueMs - refMs) / 1000);
+    if (diffSec > 0) {
+      return `in ${diffSec}s`;
+    }
+    return 'due now';
+  }
+
+  private renderInterventionCard(iv: QuotaInterventionView): TemplateResult {
+    const statusInfo = interventionStatusDisplay(iv.status);
+    const actionVariant = tokenActionBadgeVariant(iv.action);
+    const actionText = tokenActionLabel(iv.action);
+    const actionHint =
+      iv.action === 'stop_and_pause'
+        ? 'Graceful stop after ~30s grace (loses in-memory state; workspace preserved).'
+        : iv.action === 'suspend_and_pause'
+          ? 'Resumable suspension after ~30s grace (preserves container state).'
+          : tokenActionConsequence(iv.action);
+    const isPending = iv.status === 'pending';
+    const countdown = isPending && iv.due_at ? this.formatGraceCountdown(iv.due_at) : null;
+    const reasonText = formatInterventionReason(iv.reason);
+    const visibleRules = iv.rules ?? [];
+    const hiddenCount = iv.hidden_rule_count ?? 0;
+    const hasHidden = Boolean(iv.has_hidden_rules) || hiddenCount > 0;
+    const statusClass =
+      iv.status === 'pending' || iv.status === 'failed' || iv.status === 'succeeded'
+        ? iv.status
+        : 'neutral';
+
+    return html`
+      <li
+        class="intervention-card status-${statusClass}"
+        data-testid="quota-intervention-card"
+        data-intervention-id=${iv.id}
+        data-intervention-status=${iv.status}
+        data-intervention-action=${iv.action}
+      >
+        <div class="intervention-top">
+          <div class="intervention-badges">
+            <sl-badge
+              variant=${actionVariant}
+              title=${actionHint}
+              data-testid="intervention-action-badge"
+            >
+              ${actionText}
+            </sl-badge>
+            <sl-badge
+              variant=${statusInfo.variant}
+              data-testid="intervention-status-badge"
+              data-status=${iv.status}
+            >
+              ${statusInfo.label}
+            </sl-badge>
+          </div>
+          <div class="intervention-run-meta">
+            <span>Run ${iv.run_id} · gen ${iv.generation}</span>
+            ${iv.attempt_count > 0
+              ? html`<span
+                  >· ${iv.attempt_count} ${iv.attempt_count === 1 ? 'attempt' : 'attempts'}</span
+                >`
+              : nothing}
+          </div>
+        </div>
+
+        <div class="intervention-consequence" data-testid="intervention-action-consequence">
+          ${actionHint}
+        </div>
+
+        <div class="intervention-meta">
+          ${isPending && iv.due_at
+            ? html`
+                <span
+                  class="meta-item"
+                  data-testid="intervention-due-at"
+                  title=${formatUtcTimestamp(iv.due_at)}
+                >
+                  <sl-icon name="clock" aria-hidden="true"></sl-icon>
+                  Grace due ${countdown ? html`<strong>${countdown}</strong> · ` : nothing}
+                  ${formatInstantWithZone(iv.due_at)}
+                  <span class="meta-utc">(${formatUtcTimestamp(iv.due_at)})</span>
+                </span>
+              `
+            : nothing}
+          ${iv.noticed_action
+            ? html`
+                <span
+                  class="meta-item"
+                  data-testid="intervention-notice"
+                  title=${iv.notice_sent_at ? formatUtcTimestamp(iv.notice_sent_at) : ''}
+                >
+                  <sl-icon name="bell" aria-hidden="true"></sl-icon>
+                  Notice:
+                  ${tokenActionLabel(iv.noticed_action)}${iv.notice_sent_at
+                    ? html` at ${formatInstantWithZone(iv.notice_sent_at)}`
+                    : nothing}
+                </span>
+              `
+            : nothing}
+          ${iv.updated_at
+            ? html`
+                <span
+                  class="meta-item"
+                  data-testid="intervention-updated-at"
+                  title=${formatUtcTimestamp(iv.updated_at)}
+                >
+                  <sl-icon name="clock-history" aria-hidden="true"></sl-icon>
+                  Updated ${formatInstantWithZone(iv.updated_at)}
+                </span>
+              `
+            : nothing}
+        </div>
+
+        ${reasonText
+          ? html`
+              <div class="intervention-reason" data-testid="intervention-reason">
+                <strong>Reason:</strong> ${reasonText}
+              </div>
+            `
+          : nothing}
+        ${visibleRules.length > 0 || hasHidden
+          ? html`
+              <div class="intervention-rules" data-testid="intervention-rules">
+                <div class="intervention-rules-label">Triggering rules</div>
+                <ul class="intervention-rules-list" aria-label="Triggering quota rules">
+                  ${visibleRules.map(
+                    (r) => html`
+                      <li class="intervention-rule-item" data-testid="intervention-rule-item">
+                        <span class="intervention-rule-name">
+                          ${formatLimitDisplayName(r.limit_name)}
+                        </span>
+                        <span class="intervention-rule-meta">
+                          ${r.scope_kind}${r.project_scope_id
+                            ? ` · project ${r.project_scope_id}`
+                            : ''}
+                          · ${tokenActionLabel(r.action)}
+                        </span>
+                      </li>
+                    `
+                  )}
+                  ${hasHidden
+                    ? html`
+                        <li
+                          class="intervention-rule-item intervention-rule-hidden"
+                          data-testid="intervention-hidden-rules"
+                        >
+                          <sl-icon name="eye-slash" aria-hidden="true"></sl-icon>
+                          <span>
+                            ${hiddenCount > 0
+                              ? `+ ${hiddenCount} additional hidden ${hiddenCount === 1 ? 'restriction' : 'restrictions'}`
+                              : '+ additional hidden restriction'}
+                          </span>
+                        </li>
+                      `
+                    : nothing}
+                </ul>
+              </div>
+            `
+          : nothing}
+      </li>
+    `;
+  }
+
+  private renderInterventionsSection(): TemplateResult | typeof nothing {
+    if (!this.operationalQuotasOn || this.interventions.length === 0) {
+      return nothing;
+    }
+    return html`
+      <section
+        class="interventions-section"
+        role="region"
+        aria-label="Quota Interventions"
+        data-testid="quota-interventions-section"
+      >
+        <div class="interventions-header">
+          <sl-icon name="shield-exclamation" aria-hidden="true"></sl-icon>
+          <h4>Quota Interventions (${this.interventions.length})</h4>
+        </div>
+        <ul class="interventions-list" role="list">
+          ${this.interventions.map((iv) => this.renderInterventionCard(iv))}
+        </ul>
+      </section>
+    `;
+  }
+
   private getVisibleBudgets(): BudgetListItem[] {
     return this.budgets.filter((b) => {
       if (!this.pricingEnabled && isUsdBudget(b)) return false;
@@ -1678,14 +2051,22 @@ export class ScionTokenBudgetsPanel extends LitElement {
                   ${this.error}
                 </sl-alert>
               `
-            : visibleBudgets.length === 0
+            : visibleBudgets.length === 0 &&
+                (!this.operationalQuotasOn || this.interventions.length === 0)
               ? html`<div class="empty-state" data-testid="token-budgets-empty">
                   ${this.emptyMessage}
                 </div>`
               : html`
-                  <div class="budget-list">
-                    ${visibleBudgets.map((b) => this.renderBudgetCard(b))}
-                  </div>
+                  ${this.renderInterventionsSection()}
+                  ${visibleBudgets.length === 0
+                    ? html`<div class="empty-state" data-testid="token-budgets-empty">
+                        ${this.emptyMessage}
+                      </div>`
+                    : html`
+                        <div class="budget-list">
+                          ${visibleBudgets.map((b) => this.renderBudgetCard(b))}
+                        </div>
+                      `}
                 `}
       </div>
       ${this.renderOverrideDialog()}

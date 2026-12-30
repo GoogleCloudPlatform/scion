@@ -48,6 +48,7 @@ import {
   RESOURCE_TYPE_LLM_COST,
   RESOURCE_TYPE_LLM_UNITS,
   tokenActionBadgeVariant,
+  tokenActionConsequence,
   tokenActionLabel,
   type QuotaWeightRates,
   type QuotaWeightSchedule,
@@ -1157,7 +1158,12 @@ export class ScionPageAdminQuotas extends LitElement {
   }
 
   private normalizeTokenAction(action: string | null | undefined): TokenAction {
-    if (action === 'suspend_and_pause' || action === 'notify_only' || action === 'pause_new') {
+    if (
+      action === 'suspend_and_pause' ||
+      action === 'notify_only' ||
+      action === 'pause_new' ||
+      (action === 'stop_and_pause' && this.operationalQuotasFlagEnabled)
+    ) {
       return action;
     }
     return DEFAULT_TOKEN_ACTION;
@@ -2635,30 +2641,85 @@ export class ScionPageAdminQuotas extends LitElement {
         </div>
 
         ${isBudgetLimit && this.tokenBudgetsFlagEnabled
-          ? html`
-              <div class="form-row">
-                <sl-select
-                  label="Token Breach Action"
-                  value=${this.normalizeTokenAction(this.entitlementForm.tokenAction)}
-                  help-text=${isCostLimit
-                    ? 'Action taken when estimated USD spend reaches 100% of cap.'
-                    : isUnitsLimit
-                      ? 'Action taken when weighted quota usage reaches 100% of cap.'
-                      : 'Action taken when token usage reaches 100% of cap.'}
-                  data-testid="entitlement-token-action-select"
-                  @sl-change=${(e: Event) => {
-                    this.entitlementForm = {
-                      ...this.entitlementForm,
-                      tokenAction: this.normalizeTokenAction((e.target as HTMLSelectElement).value),
-                    };
-                  }}
-                >
-                  <sl-option value="pause_new">Pause new launches (default)</sl-option>
-                  <sl-option value="suspend_and_pause">Suspend running &amp; pause new</sl-option>
-                  <sl-option value="notify_only">Notify only (shadow)</sl-option>
-                </sl-select>
-              </div>
-            `
+          ? (() => {
+              const selectedAction = this.normalizeTokenAction(this.entitlementForm.tokenAction);
+              return html`
+                <div class="form-row">
+                  <sl-select
+                    label="Token Breach Action"
+                    value=${selectedAction}
+                    help-text=${isCostLimit
+                      ? 'Action taken when estimated USD spend reaches 100% of cap.'
+                      : isUnitsLimit
+                        ? 'Action taken when weighted quota usage reaches 100% of cap.'
+                        : 'Action taken when token usage reaches 100% of cap.'}
+                    data-testid="entitlement-token-action-select"
+                    @sl-change=${(e: Event) => {
+                      this.entitlementForm = {
+                        ...this.entitlementForm,
+                        tokenAction: this.normalizeTokenAction(
+                          (e.target as HTMLSelectElement).value
+                        ),
+                      };
+                    }}
+                  >
+                    <sl-option value="pause_new">Pause new launches (default)</sl-option>
+                    <sl-option value="suspend_and_pause"
+                      >Suspend running &amp; pause new (resumable)</sl-option
+                    >
+                    ${this.operationalQuotasFlagEnabled
+                      ? html`<sl-option value="stop_and_pause"
+                          >Stop running &amp; pause new (loses in-memory state)</sl-option
+                        >`
+                      : nothing}
+                    <sl-option value="notify_only">Notify only (shadow)</sl-option>
+                  </sl-select>
+                </div>
+                ${selectedAction === 'stop_and_pause'
+                  ? html`
+                      <sl-alert
+                        variant="danger"
+                        open
+                        class="dialog-error"
+                        data-testid="entitlement-action-warning"
+                        data-action="stop_and_pause"
+                      >
+                        <sl-icon slot="icon" name="exclamation-octagon"></sl-icon>
+                        <strong>Graceful stop loses in-memory state.</strong> Running agents receive
+                        a stop notice and a ~30s grace period before graceful stop (workspace files
+                        are preserved). Unlike <strong>Suspend &amp; pause</strong>, in-memory state
+                        cannot be resumed; unlike <strong>Pause new launches</strong>, active runs
+                        are interrupted.
+                      </sl-alert>
+                    `
+                  : selectedAction === 'suspend_and_pause'
+                    ? html`
+                        <sl-alert
+                          variant="warning"
+                          open
+                          class="dialog-error"
+                          data-testid="entitlement-action-warning"
+                          data-action="suspend_and_pause"
+                        >
+                          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                          <strong>Resumable suspension.</strong> Running agents receive a notice and
+                          a ~30s grace period before suspension, preserving container state for
+                          later resume (unlike <strong>Stop &amp; pause</strong>, which loses
+                          in-memory state). Agents marked <code>never_suspend</code> are skipped and
+                          never escalated to stop.
+                        </sl-alert>
+                      `
+                    : html`
+                        <div
+                          class="entitlement-preview"
+                          data-testid="entitlement-action-consequence"
+                          data-action=${selectedAction}
+                        >
+                          ${tokenActionConsequence(selectedAction)}
+                        </div>
+                      `}
+              `;
+            })()
           : nothing}
         ${previewText
           ? html`

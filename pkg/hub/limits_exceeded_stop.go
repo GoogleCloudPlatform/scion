@@ -111,6 +111,29 @@ func (s *Server) stopRunOnLimitsExceeded(ctx context.Context, before *store.Agen
 	}()
 }
 
+// StopRunOutcome classifies the result of a run-fenced system stop attempt.
+type StopRunOutcome string
+
+const (
+	// StopRunOutcomeDispatched means the stop was dispatched and the run's end
+	// was recorded (or already recorded by another writer for this run).
+	StopRunOutcomeDispatched StopRunOutcome = "dispatched"
+	// StopRunOutcomeSkipped means the stop did not run because the agent was
+	// not found, changed run, had no broker, or was blocked by systemStopBlocked.
+	StopRunOutcomeSkipped StopRunOutcome = "skipped"
+	// StopRunOutcomeRetryable means a transient store, dispatcher, or broker
+	// error prevented confirming the stop; the caller may retry after re-reading
+	// the agent's current run state.
+	StopRunOutcomeRetryable StopRunOutcome = "retryable"
+)
+
+// StopRunResult is the typed outcome returned by stopCurrentRunTyped.
+type StopRunResult struct {
+	Outcome StopRunOutcome
+	Reason  string
+	Err     error
+}
+
 // stopCurrentRun is a system stop of run runID of agent agentID: it
 // dispatches the stop and, unless the row already records the run's end,
 // writes phase stopped while the row holds runID and the phase it was read
@@ -119,24 +142,44 @@ func (s *Server) stopRunOnLimitsExceeded(ctx context.Context, before *store.Agen
 // the stop was dispatched; it does nothing when the run changed, there is
 // no broker, or systemStopBlocked refuses. action names the stop in logs.
 func (s *Server) stopCurrentRun(ctx context.Context, agentID, runID, action string) bool {
+	res := stopCurrentRunTyped(s, ctx, agentID, runID, action)
+	return res.Outcome == StopRunOutcomeDispatched
+}
+
+// stopCurrentRunTyped executes the run-fenced system stop path while preserving
+// exact limits_exceeded behavior, systemStopBlocked, and ephemeral workspace
+// protections (never force-kills or deletes a workspace), returning a typed
+// StopRunResult distinguishing dispatched, skipped, and retryable outcomes.
+func stopCurrentRunTyped(s *Server, ctx context.Context, agentID, runID, action string) StopRunResult {
 	ctx, cancel := detachStopFromClient(ctx, stopWriteBudget())
 	defer cancel()
 
 	agent, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			s.agentLifecycleLog.Error("Agent "+action+": could not read agent", "agent_id", agentID, "error", err)
+		if errors.Is(err, store.ErrNotFound) {
+			return StopRunResult{Outcome: StopRunOutcomeSkipped, Reason: "agent_not_found"}
 		}
-		return false
+		s.agentLifecycleLog.Error("Agent "+action+": could not read agent", "agent_id", agentID, "error", err)
+		return StopRunResult{Outcome: StopRunOutcomeRetryable, Reason: "store_read_failed", Err: err}
 	}
-	if agent.RunID != runID || agent.RuntimeBrokerID == "" || systemStopBlocked(agent) {
-		s.agentLifecycleLog.Info("Agent "+action+": skipped; the run changed, or it was stopped, suspended, halted, deleted or reincarnated",
+	if agent.RunID != runID {
+		s.agentLifecycleLog.Info("Agent "+action+": skipped; the run changed",
 			"agent_id", agentID, "run_id", runID, "current_run_id", agent.RunID, "phase", agent.Phase)
-		return false
+		return StopRunResult{Outcome: StopRunOutcomeSkipped, Reason: "run_changed"}
+	}
+	if agent.RuntimeBrokerID == "" {
+		s.agentLifecycleLog.Info("Agent "+action+": skipped; no runtime broker",
+			"agent_id", agentID, "run_id", runID, "phase", agent.Phase)
+		return StopRunResult{Outcome: StopRunOutcomeSkipped, Reason: "no_runtime_broker"}
+	}
+	if systemStopBlocked(agent) {
+		s.agentLifecycleLog.Info("Agent "+action+": skipped; stopped, suspended, halted, deleted or reincarnated",
+			"agent_id", agentID, "run_id", runID, "current_run_id", agent.RunID, "phase", agent.Phase)
+		return StopRunResult{Outcome: StopRunOutcomeSkipped, Reason: "system_stop_blocked"}
 	}
 	dispatcher := s.GetDispatcher()
 	if dispatcher == nil {
-		return false
+		return StopRunResult{Outcome: StopRunOutcomeRetryable, Reason: "dispatcher_unavailable"}
 	}
 
 	// The container is stopped before phase=stopped is written; see
@@ -148,15 +191,21 @@ func (s *Server) stopCurrentRun(ctx context.Context, agentID, runID, action stri
 	}); err != nil {
 		s.logStopRunMismatch(agent, action, err)
 		s.agentLifecycleLog.Error("Agent "+action+": dispatch failed", "agent_id", agentID, "error", err)
-		return false
+		return StopRunResult{Outcome: StopRunOutcomeRetryable, Reason: "dispatch_failed", Err: err}
 	}
 
 	// The agent's own stopped report, a crash or a platform halt may have
 	// recorded the end of the run: that record is kept.
 	cur, err := s.store.GetAgent(ctx, agentID)
-	if err != nil || cur.RunID != runID ||
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return StopRunResult{Outcome: StopRunOutcomeDispatched, Reason: "agent_deleted_after_stop"}
+		}
+		return StopRunResult{Outcome: StopRunOutcomeRetryable, Reason: "status_reload_failed", Err: err}
+	}
+	if cur.RunID != runID ||
 		(!state.Phase(cur.Phase).IsActivePhase() && cur.Phase != string(state.PhaseStopping)) {
-		return true
+		return StopRunResult{Outcome: StopRunOutcomeDispatched, Reason: "already_stopped"}
 	}
 	var stopResult store.AgentStatusResult
 	err = s.store.UpdateAgentStatus(ctx, agentID, store.AgentStatusUpdate{
@@ -177,8 +226,9 @@ func (s *Server) stopCurrentRun(ctx context.Context, agentID, runID, action stri
 		// recorded or owns the run's end, or a newer run, first.
 		if !errors.Is(err, store.ErrVersionConflict) && !errors.Is(err, store.ErrClaimPredicate) {
 			s.agentLifecycleLog.Error("Agent "+action+": status write failed", "agent_id", agentID, "error", err)
+			return StopRunResult{Outcome: StopRunOutcomeRetryable, Reason: "status_write_failed", Err: err}
 		}
-		return true
+		return StopRunResult{Outcome: StopRunOutcomeDispatched, Reason: "status_recorded_concurrently"}
 	}
 	s.expireHeldMessagesForAgent(ctx, agentID, holdFailReasonAgentStopped)
 	// A stopped agent has no running container: release its broker and
@@ -190,5 +240,5 @@ func (s *Server) stopCurrentRun(ctx context.Context, agentID, runID, action stri
 	if updated, err := s.store.GetAgent(ctx, agentID); err == nil && updated.DeletedAt.IsZero() {
 		s.events.PublishAgentStatus(withPriorAgentActivity(ctx, stopResult.PriorActivity), updated)
 	}
-	return true
+	return StopRunResult{Outcome: StopRunOutcomeDispatched, Reason: "stopped"}
 }

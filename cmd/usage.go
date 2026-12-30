@@ -189,7 +189,7 @@ func runUsage(cmd *cobra.Command, f usageFlags) error {
 			return writeUsageRawJSON(cmd.OutOrStdout(), resp.Raw, resp)
 		}
 		writeAgentUsageTable(cmd.OutOrStdout(), resp)
-		if budgetsResp, bErr := client.Usage().GetAgentBudgets(ctx, agentID, nil); bErr == nil && budgetsResp != nil && len(budgetsResp.Budgets) > 0 {
+		if budgetsResp, bErr := client.Usage().GetAgentBudgets(ctx, agentID, nil); bErr == nil && budgetsResp != nil && (len(budgetsResp.Budgets) > 0 || len(budgetsResp.Interventions) > 0) {
 			writeAgentQuotasSection(cmd.OutOrStdout(), budgetsResp)
 		} else if bErr != nil && !isBudgetAPIStatus(bErr, http.StatusNotFound) {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Note: could not fetch agent quotas: %v\n", bErr)

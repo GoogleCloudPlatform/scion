@@ -265,6 +265,10 @@ func (r *ReadOnlyStore) ClaimCommandRunsForPoll(_ context.Context, _ time.Time, 
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) ClaimDueQuotaInterventions(_ context.Context, _ time.Time, _ string, _ time.Duration, _ int) ([]*store.QuotaIntervention, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ClaimHeldMessages(_ context.Context, _ string, _ int, _ ...string) ([]store.Message, error) {
 	return nil, ErrReadOnly
 }
@@ -1717,6 +1721,10 @@ func (r *ReadOnlyStore) FinalizeAgentDeletion(_ context.Context, _ string, _ sto
 	return 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) FinalizeQuotaIntervention(_ context.Context, _ string, _ string, _ int64, _ string, _ string, _ string, _ time.Time) (*store.QuotaIntervention, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) FindEmbeddedBroker(p0 context.Context) (*store.RuntimeBroker, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -2820,6 +2828,13 @@ func (r *ReadOnlyStore) GetProjectsByGitRemote(p0 context.Context, p1 string) ([
 	return r.inner.GetProjectsByGitRemote(p0, p1)
 }
 
+func (r *ReadOnlyStore) GetQuotaIntervention(p0 context.Context, p1 string) (*store.QuotaIntervention, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetQuotaIntervention(p0, p1)
+}
+
 func (r *ReadOnlyStore) GetQuotaPoolObservation(p0 context.Context, p1 string, p2 string, p3 string) (*store.QuotaPoolObservation, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -3527,6 +3542,10 @@ func (r *ReadOnlyStore) ListActiveAgentHoldsByProject(p0 context.Context, p1 str
 		return nil, ErrReadOnly
 	}
 	return r.inner.ListActiveAgentHoldsByProject(p0, p1, p2)
+}
+
+func (r *ReadOnlyStore) ListActiveExhaustedBudgetStates(_ context.Context, _ time.Time, _ *time.Time, _ string, _ int) ([]*store.UsageBudgetState, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ListActiveMCPAuthAttempts(_ context.Context, _ string, _ string) ([]*store.MCPAuthAttempt, error) {
@@ -4376,6 +4395,13 @@ func (r *ReadOnlyStore) ListProjects(p0 context.Context, p1 store.ProjectFilter,
 	return r.inner.ListProjects(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) ListQuotaInterventionsByAgent(p0 context.Context, p1 string, p2 int) ([]*store.QuotaIntervention, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.ListQuotaInterventionsByAgent(p0, p1, p2)
+}
+
 func (r *ReadOnlyStore) ListQuotaPoolObservations(p0 context.Context, p1 []string) ([]*store.QuotaPoolObservation, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -4872,6 +4898,10 @@ func (r *ReadOnlyStore) MarkProjectGitHubExtraReposRemoved(_ context.Context, _ 
 	return 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) MarkQuotaInterventionNoticed(_ context.Context, _ string, _ int64, _ string, _ time.Time, _ time.Time) (*store.QuotaIntervention, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) MarkScheduledExecRunRunning(_ context.Context, _ string) (bool, error) {
 	return false, ErrReadOnly
 }
@@ -5220,6 +5250,10 @@ func (r *ReadOnlyStore) RecordScheduleRun(_ context.Context, _ string, _ time.Ti
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) RecordSkippedQuotaIntervention(_ context.Context, _ store.QuotaInterventionUpsertRequest, _ string) (*store.QuotaIntervention, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) RecordTriggerFire(_ context.Context, _ string, _ time.Time, _ string, _ string) error {
 	return ErrReadOnly
 }
@@ -5406,6 +5440,10 @@ func (r *ReadOnlyStore) ReplaceSecretCiphertext(_ context.Context, _ string, _ i
 
 func (r *ReadOnlyStore) ReplaceTestIdentityLoginCode(_ context.Context, _ *store.TestIdentityLoginCode) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) RescheduleQuotaIntervention(_ context.Context, _ string, _ string, _ int64, _ time.Time, _ string, _ time.Time) (*store.QuotaIntervention, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ResetFailedMessageForRetry(_ context.Context, _ string) (bool, error) {
@@ -5785,6 +5823,10 @@ func (r *ReadOnlyStore) SweepMCPOAuthExpired(_ context.Context, _ store.MCPOAuth
 }
 
 func (r *ReadOnlyStore) SweepMeterHealthBatch(_ context.Context, _ time.Time, _ int) (int64, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) SweepQuotaInterventions(_ context.Context, _ time.Time, _ int) (int64, error) {
 	return 0, ErrReadOnly
 }
 
@@ -6350,6 +6392,10 @@ func (r *ReadOnlyStore) UpsertJoinToken(_ context.Context, _ *store.BrokerJoinTo
 
 func (r *ReadOnlyStore) UpsertProjectSyncState(_ context.Context, _ *store.ProjectSyncState) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpsertQuotaIntervention(_ context.Context, _ store.QuotaInterventionUpsertRequest) (*store.QuotaInterventionUpsertResult, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) UpsertSecret(_ context.Context, _ *store.Secret) (bool, error) {

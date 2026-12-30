@@ -128,6 +128,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaagentorigin"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaintervention"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotapoolobservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
@@ -323,6 +324,7 @@ const (
 	TypeProjectVisitorRule            = "ProjectVisitorRule"
 	TypeProjectWorkspaceMigration     = "ProjectWorkspaceMigration"
 	TypeQuotaAgentOrigin              = "QuotaAgentOrigin"
+	TypeQuotaIntervention             = "QuotaIntervention"
 	TypeQuotaPoolObservation          = "QuotaPoolObservation"
 	TypeQuotaUsageDaily               = "QuotaUsageDaily"
 	TypeQuotaWeightHead               = "QuotaWeightHead"
@@ -131955,6 +131957,1434 @@ func (m *QuotaAgentOriginMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *QuotaAgentOriginMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown QuotaAgentOrigin edge %s", name)
+}
+
+// QuotaInterventionMutation represents an operation that mutates the QuotaIntervention nodes in the graph.
+type QuotaInterventionMutation struct {
+	config
+	op               Op
+	typ              string
+	id               *uuid.UUID
+	agent_id         *string
+	run_id           *string
+	generation       *int
+	addgeneration    *int
+	revision         *int64
+	addrevision      *int64
+	action           *string
+	status           *string
+	due_at           *time.Time
+	lease_owner      *string
+	lease_until      *time.Time
+	attempt_count    *int
+	addattempt_count *int
+	rule_refs        *[]store.QuotaInterventionRuleRef
+	appendrule_refs  []store.QuotaInterventionRuleRef
+	noticed_action   *string
+	notice_sent_at   *time.Time
+	reason           *string
+	last_error       *string
+	terminal_at      *time.Time
+	created_at       *time.Time
+	updated_at       *time.Time
+	clearedFields    map[string]struct{}
+	done             bool
+	oldValue         func(context.Context) (*QuotaIntervention, error)
+	predicates       []predicate.QuotaIntervention
+}
+
+var _ ent.Mutation = (*QuotaInterventionMutation)(nil)
+
+// quotainterventionOption allows management of the mutation configuration using functional options.
+type quotainterventionOption func(*QuotaInterventionMutation)
+
+// newQuotaInterventionMutation creates new mutation for the QuotaIntervention entity.
+func newQuotaInterventionMutation(c config, op Op, opts ...quotainterventionOption) *QuotaInterventionMutation {
+	m := &QuotaInterventionMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeQuotaIntervention,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withQuotaInterventionID sets the ID field of the mutation.
+func withQuotaInterventionID(id uuid.UUID) quotainterventionOption {
+	return func(m *QuotaInterventionMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *QuotaIntervention
+		)
+		m.oldValue = func(ctx context.Context) (*QuotaIntervention, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().QuotaIntervention.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withQuotaIntervention sets the old QuotaIntervention of the mutation.
+func withQuotaIntervention(node *QuotaIntervention) quotainterventionOption {
+	return func(m *QuotaInterventionMutation) {
+		m.oldValue = func(context.Context) (*QuotaIntervention, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m QuotaInterventionMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m QuotaInterventionMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of QuotaIntervention entities.
+func (m *QuotaInterventionMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *QuotaInterventionMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *QuotaInterventionMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().QuotaIntervention.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetAgentID sets the "agent_id" field.
+func (m *QuotaInterventionMutation) SetAgentID(s string) {
+	m.agent_id = &s
+}
+
+// AgentID returns the value of the "agent_id" field in the mutation.
+func (m *QuotaInterventionMutation) AgentID() (r string, exists bool) {
+	v := m.agent_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAgentID returns the old "agent_id" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldAgentID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAgentID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAgentID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAgentID: %w", err)
+	}
+	return oldValue.AgentID, nil
+}
+
+// ResetAgentID resets all changes to the "agent_id" field.
+func (m *QuotaInterventionMutation) ResetAgentID() {
+	m.agent_id = nil
+}
+
+// SetRunID sets the "run_id" field.
+func (m *QuotaInterventionMutation) SetRunID(s string) {
+	m.run_id = &s
+}
+
+// RunID returns the value of the "run_id" field in the mutation.
+func (m *QuotaInterventionMutation) RunID() (r string, exists bool) {
+	v := m.run_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRunID returns the old "run_id" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldRunID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRunID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRunID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRunID: %w", err)
+	}
+	return oldValue.RunID, nil
+}
+
+// ResetRunID resets all changes to the "run_id" field.
+func (m *QuotaInterventionMutation) ResetRunID() {
+	m.run_id = nil
+}
+
+// SetGeneration sets the "generation" field.
+func (m *QuotaInterventionMutation) SetGeneration(i int) {
+	m.generation = &i
+	m.addgeneration = nil
+}
+
+// Generation returns the value of the "generation" field in the mutation.
+func (m *QuotaInterventionMutation) Generation() (r int, exists bool) {
+	v := m.generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGeneration returns the old "generation" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldGeneration(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGeneration: %w", err)
+	}
+	return oldValue.Generation, nil
+}
+
+// AddGeneration adds i to the "generation" field.
+func (m *QuotaInterventionMutation) AddGeneration(i int) {
+	if m.addgeneration != nil {
+		*m.addgeneration += i
+	} else {
+		m.addgeneration = &i
+	}
+}
+
+// AddedGeneration returns the value that was added to the "generation" field in this mutation.
+func (m *QuotaInterventionMutation) AddedGeneration() (r int, exists bool) {
+	v := m.addgeneration
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetGeneration resets all changes to the "generation" field.
+func (m *QuotaInterventionMutation) ResetGeneration() {
+	m.generation = nil
+	m.addgeneration = nil
+}
+
+// SetRevision sets the "revision" field.
+func (m *QuotaInterventionMutation) SetRevision(i int64) {
+	m.revision = &i
+	m.addrevision = nil
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *QuotaInterventionMutation) Revision() (r int64, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// AddRevision adds i to the "revision" field.
+func (m *QuotaInterventionMutation) AddRevision(i int64) {
+	if m.addrevision != nil {
+		*m.addrevision += i
+	} else {
+		m.addrevision = &i
+	}
+}
+
+// AddedRevision returns the value that was added to the "revision" field in this mutation.
+func (m *QuotaInterventionMutation) AddedRevision() (r int64, exists bool) {
+	v := m.addrevision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *QuotaInterventionMutation) ResetRevision() {
+	m.revision = nil
+	m.addrevision = nil
+}
+
+// SetAction sets the "action" field.
+func (m *QuotaInterventionMutation) SetAction(s string) {
+	m.action = &s
+}
+
+// Action returns the value of the "action" field in the mutation.
+func (m *QuotaInterventionMutation) Action() (r string, exists bool) {
+	v := m.action
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAction returns the old "action" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldAction(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAction is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAction requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAction: %w", err)
+	}
+	return oldValue.Action, nil
+}
+
+// ResetAction resets all changes to the "action" field.
+func (m *QuotaInterventionMutation) ResetAction() {
+	m.action = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *QuotaInterventionMutation) SetStatus(s string) {
+	m.status = &s
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *QuotaInterventionMutation) Status() (r string, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *QuotaInterventionMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetDueAt sets the "due_at" field.
+func (m *QuotaInterventionMutation) SetDueAt(t time.Time) {
+	m.due_at = &t
+}
+
+// DueAt returns the value of the "due_at" field in the mutation.
+func (m *QuotaInterventionMutation) DueAt() (r time.Time, exists bool) {
+	v := m.due_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDueAt returns the old "due_at" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldDueAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDueAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDueAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDueAt: %w", err)
+	}
+	return oldValue.DueAt, nil
+}
+
+// ResetDueAt resets all changes to the "due_at" field.
+func (m *QuotaInterventionMutation) ResetDueAt() {
+	m.due_at = nil
+}
+
+// SetLeaseOwner sets the "lease_owner" field.
+func (m *QuotaInterventionMutation) SetLeaseOwner(s string) {
+	m.lease_owner = &s
+}
+
+// LeaseOwner returns the value of the "lease_owner" field in the mutation.
+func (m *QuotaInterventionMutation) LeaseOwner() (r string, exists bool) {
+	v := m.lease_owner
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeaseOwner returns the old "lease_owner" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldLeaseOwner(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeaseOwner is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeaseOwner requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeaseOwner: %w", err)
+	}
+	return oldValue.LeaseOwner, nil
+}
+
+// ResetLeaseOwner resets all changes to the "lease_owner" field.
+func (m *QuotaInterventionMutation) ResetLeaseOwner() {
+	m.lease_owner = nil
+}
+
+// SetLeaseUntil sets the "lease_until" field.
+func (m *QuotaInterventionMutation) SetLeaseUntil(t time.Time) {
+	m.lease_until = &t
+}
+
+// LeaseUntil returns the value of the "lease_until" field in the mutation.
+func (m *QuotaInterventionMutation) LeaseUntil() (r time.Time, exists bool) {
+	v := m.lease_until
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeaseUntil returns the old "lease_until" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldLeaseUntil(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeaseUntil is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeaseUntil requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeaseUntil: %w", err)
+	}
+	return oldValue.LeaseUntil, nil
+}
+
+// ClearLeaseUntil clears the value of the "lease_until" field.
+func (m *QuotaInterventionMutation) ClearLeaseUntil() {
+	m.lease_until = nil
+	m.clearedFields[quotaintervention.FieldLeaseUntil] = struct{}{}
+}
+
+// LeaseUntilCleared returns if the "lease_until" field was cleared in this mutation.
+func (m *QuotaInterventionMutation) LeaseUntilCleared() bool {
+	_, ok := m.clearedFields[quotaintervention.FieldLeaseUntil]
+	return ok
+}
+
+// ResetLeaseUntil resets all changes to the "lease_until" field.
+func (m *QuotaInterventionMutation) ResetLeaseUntil() {
+	m.lease_until = nil
+	delete(m.clearedFields, quotaintervention.FieldLeaseUntil)
+}
+
+// SetAttemptCount sets the "attempt_count" field.
+func (m *QuotaInterventionMutation) SetAttemptCount(i int) {
+	m.attempt_count = &i
+	m.addattempt_count = nil
+}
+
+// AttemptCount returns the value of the "attempt_count" field in the mutation.
+func (m *QuotaInterventionMutation) AttemptCount() (r int, exists bool) {
+	v := m.attempt_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAttemptCount returns the old "attempt_count" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldAttemptCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAttemptCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAttemptCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAttemptCount: %w", err)
+	}
+	return oldValue.AttemptCount, nil
+}
+
+// AddAttemptCount adds i to the "attempt_count" field.
+func (m *QuotaInterventionMutation) AddAttemptCount(i int) {
+	if m.addattempt_count != nil {
+		*m.addattempt_count += i
+	} else {
+		m.addattempt_count = &i
+	}
+}
+
+// AddedAttemptCount returns the value that was added to the "attempt_count" field in this mutation.
+func (m *QuotaInterventionMutation) AddedAttemptCount() (r int, exists bool) {
+	v := m.addattempt_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetAttemptCount resets all changes to the "attempt_count" field.
+func (m *QuotaInterventionMutation) ResetAttemptCount() {
+	m.attempt_count = nil
+	m.addattempt_count = nil
+}
+
+// SetRuleRefs sets the "rule_refs" field.
+func (m *QuotaInterventionMutation) SetRuleRefs(sirr []store.QuotaInterventionRuleRef) {
+	m.rule_refs = &sirr
+	m.appendrule_refs = nil
+}
+
+// RuleRefs returns the value of the "rule_refs" field in the mutation.
+func (m *QuotaInterventionMutation) RuleRefs() (r []store.QuotaInterventionRuleRef, exists bool) {
+	v := m.rule_refs
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRuleRefs returns the old "rule_refs" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldRuleRefs(ctx context.Context) (v []store.QuotaInterventionRuleRef, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRuleRefs is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRuleRefs requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRuleRefs: %w", err)
+	}
+	return oldValue.RuleRefs, nil
+}
+
+// AppendRuleRefs adds sirr to the "rule_refs" field.
+func (m *QuotaInterventionMutation) AppendRuleRefs(sirr []store.QuotaInterventionRuleRef) {
+	m.appendrule_refs = append(m.appendrule_refs, sirr...)
+}
+
+// AppendedRuleRefs returns the list of values that were appended to the "rule_refs" field in this mutation.
+func (m *QuotaInterventionMutation) AppendedRuleRefs() ([]store.QuotaInterventionRuleRef, bool) {
+	if len(m.appendrule_refs) == 0 {
+		return nil, false
+	}
+	return m.appendrule_refs, true
+}
+
+// ResetRuleRefs resets all changes to the "rule_refs" field.
+func (m *QuotaInterventionMutation) ResetRuleRefs() {
+	m.rule_refs = nil
+	m.appendrule_refs = nil
+}
+
+// SetNoticedAction sets the "noticed_action" field.
+func (m *QuotaInterventionMutation) SetNoticedAction(s string) {
+	m.noticed_action = &s
+}
+
+// NoticedAction returns the value of the "noticed_action" field in the mutation.
+func (m *QuotaInterventionMutation) NoticedAction() (r string, exists bool) {
+	v := m.noticed_action
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNoticedAction returns the old "noticed_action" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldNoticedAction(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNoticedAction is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNoticedAction requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNoticedAction: %w", err)
+	}
+	return oldValue.NoticedAction, nil
+}
+
+// ResetNoticedAction resets all changes to the "noticed_action" field.
+func (m *QuotaInterventionMutation) ResetNoticedAction() {
+	m.noticed_action = nil
+}
+
+// SetNoticeSentAt sets the "notice_sent_at" field.
+func (m *QuotaInterventionMutation) SetNoticeSentAt(t time.Time) {
+	m.notice_sent_at = &t
+}
+
+// NoticeSentAt returns the value of the "notice_sent_at" field in the mutation.
+func (m *QuotaInterventionMutation) NoticeSentAt() (r time.Time, exists bool) {
+	v := m.notice_sent_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNoticeSentAt returns the old "notice_sent_at" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldNoticeSentAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNoticeSentAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNoticeSentAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNoticeSentAt: %w", err)
+	}
+	return oldValue.NoticeSentAt, nil
+}
+
+// ClearNoticeSentAt clears the value of the "notice_sent_at" field.
+func (m *QuotaInterventionMutation) ClearNoticeSentAt() {
+	m.notice_sent_at = nil
+	m.clearedFields[quotaintervention.FieldNoticeSentAt] = struct{}{}
+}
+
+// NoticeSentAtCleared returns if the "notice_sent_at" field was cleared in this mutation.
+func (m *QuotaInterventionMutation) NoticeSentAtCleared() bool {
+	_, ok := m.clearedFields[quotaintervention.FieldNoticeSentAt]
+	return ok
+}
+
+// ResetNoticeSentAt resets all changes to the "notice_sent_at" field.
+func (m *QuotaInterventionMutation) ResetNoticeSentAt() {
+	m.notice_sent_at = nil
+	delete(m.clearedFields, quotaintervention.FieldNoticeSentAt)
+}
+
+// SetReason sets the "reason" field.
+func (m *QuotaInterventionMutation) SetReason(s string) {
+	m.reason = &s
+}
+
+// Reason returns the value of the "reason" field in the mutation.
+func (m *QuotaInterventionMutation) Reason() (r string, exists bool) {
+	v := m.reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReason returns the old "reason" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldReason(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReason: %w", err)
+	}
+	return oldValue.Reason, nil
+}
+
+// ResetReason resets all changes to the "reason" field.
+func (m *QuotaInterventionMutation) ResetReason() {
+	m.reason = nil
+}
+
+// SetLastError sets the "last_error" field.
+func (m *QuotaInterventionMutation) SetLastError(s string) {
+	m.last_error = &s
+}
+
+// LastError returns the value of the "last_error" field in the mutation.
+func (m *QuotaInterventionMutation) LastError() (r string, exists bool) {
+	v := m.last_error
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastError returns the old "last_error" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldLastError(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastError is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastError requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastError: %w", err)
+	}
+	return oldValue.LastError, nil
+}
+
+// ResetLastError resets all changes to the "last_error" field.
+func (m *QuotaInterventionMutation) ResetLastError() {
+	m.last_error = nil
+}
+
+// SetTerminalAt sets the "terminal_at" field.
+func (m *QuotaInterventionMutation) SetTerminalAt(t time.Time) {
+	m.terminal_at = &t
+}
+
+// TerminalAt returns the value of the "terminal_at" field in the mutation.
+func (m *QuotaInterventionMutation) TerminalAt() (r time.Time, exists bool) {
+	v := m.terminal_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTerminalAt returns the old "terminal_at" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldTerminalAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTerminalAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTerminalAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTerminalAt: %w", err)
+	}
+	return oldValue.TerminalAt, nil
+}
+
+// ClearTerminalAt clears the value of the "terminal_at" field.
+func (m *QuotaInterventionMutation) ClearTerminalAt() {
+	m.terminal_at = nil
+	m.clearedFields[quotaintervention.FieldTerminalAt] = struct{}{}
+}
+
+// TerminalAtCleared returns if the "terminal_at" field was cleared in this mutation.
+func (m *QuotaInterventionMutation) TerminalAtCleared() bool {
+	_, ok := m.clearedFields[quotaintervention.FieldTerminalAt]
+	return ok
+}
+
+// ResetTerminalAt resets all changes to the "terminal_at" field.
+func (m *QuotaInterventionMutation) ResetTerminalAt() {
+	m.terminal_at = nil
+	delete(m.clearedFields, quotaintervention.FieldTerminalAt)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *QuotaInterventionMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *QuotaInterventionMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *QuotaInterventionMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *QuotaInterventionMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *QuotaInterventionMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the QuotaIntervention entity.
+// If the QuotaIntervention object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *QuotaInterventionMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *QuotaInterventionMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the QuotaInterventionMutation builder.
+func (m *QuotaInterventionMutation) Where(ps ...predicate.QuotaIntervention) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the QuotaInterventionMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *QuotaInterventionMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.QuotaIntervention, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *QuotaInterventionMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *QuotaInterventionMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (QuotaIntervention).
+func (m *QuotaInterventionMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *QuotaInterventionMutation) Fields() []string {
+	fields := make([]string, 0, 18)
+	if m.agent_id != nil {
+		fields = append(fields, quotaintervention.FieldAgentID)
+	}
+	if m.run_id != nil {
+		fields = append(fields, quotaintervention.FieldRunID)
+	}
+	if m.generation != nil {
+		fields = append(fields, quotaintervention.FieldGeneration)
+	}
+	if m.revision != nil {
+		fields = append(fields, quotaintervention.FieldRevision)
+	}
+	if m.action != nil {
+		fields = append(fields, quotaintervention.FieldAction)
+	}
+	if m.status != nil {
+		fields = append(fields, quotaintervention.FieldStatus)
+	}
+	if m.due_at != nil {
+		fields = append(fields, quotaintervention.FieldDueAt)
+	}
+	if m.lease_owner != nil {
+		fields = append(fields, quotaintervention.FieldLeaseOwner)
+	}
+	if m.lease_until != nil {
+		fields = append(fields, quotaintervention.FieldLeaseUntil)
+	}
+	if m.attempt_count != nil {
+		fields = append(fields, quotaintervention.FieldAttemptCount)
+	}
+	if m.rule_refs != nil {
+		fields = append(fields, quotaintervention.FieldRuleRefs)
+	}
+	if m.noticed_action != nil {
+		fields = append(fields, quotaintervention.FieldNoticedAction)
+	}
+	if m.notice_sent_at != nil {
+		fields = append(fields, quotaintervention.FieldNoticeSentAt)
+	}
+	if m.reason != nil {
+		fields = append(fields, quotaintervention.FieldReason)
+	}
+	if m.last_error != nil {
+		fields = append(fields, quotaintervention.FieldLastError)
+	}
+	if m.terminal_at != nil {
+		fields = append(fields, quotaintervention.FieldTerminalAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, quotaintervention.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, quotaintervention.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *QuotaInterventionMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case quotaintervention.FieldAgentID:
+		return m.AgentID()
+	case quotaintervention.FieldRunID:
+		return m.RunID()
+	case quotaintervention.FieldGeneration:
+		return m.Generation()
+	case quotaintervention.FieldRevision:
+		return m.Revision()
+	case quotaintervention.FieldAction:
+		return m.Action()
+	case quotaintervention.FieldStatus:
+		return m.Status()
+	case quotaintervention.FieldDueAt:
+		return m.DueAt()
+	case quotaintervention.FieldLeaseOwner:
+		return m.LeaseOwner()
+	case quotaintervention.FieldLeaseUntil:
+		return m.LeaseUntil()
+	case quotaintervention.FieldAttemptCount:
+		return m.AttemptCount()
+	case quotaintervention.FieldRuleRefs:
+		return m.RuleRefs()
+	case quotaintervention.FieldNoticedAction:
+		return m.NoticedAction()
+	case quotaintervention.FieldNoticeSentAt:
+		return m.NoticeSentAt()
+	case quotaintervention.FieldReason:
+		return m.Reason()
+	case quotaintervention.FieldLastError:
+		return m.LastError()
+	case quotaintervention.FieldTerminalAt:
+		return m.TerminalAt()
+	case quotaintervention.FieldCreatedAt:
+		return m.CreatedAt()
+	case quotaintervention.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *QuotaInterventionMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case quotaintervention.FieldAgentID:
+		return m.OldAgentID(ctx)
+	case quotaintervention.FieldRunID:
+		return m.OldRunID(ctx)
+	case quotaintervention.FieldGeneration:
+		return m.OldGeneration(ctx)
+	case quotaintervention.FieldRevision:
+		return m.OldRevision(ctx)
+	case quotaintervention.FieldAction:
+		return m.OldAction(ctx)
+	case quotaintervention.FieldStatus:
+		return m.OldStatus(ctx)
+	case quotaintervention.FieldDueAt:
+		return m.OldDueAt(ctx)
+	case quotaintervention.FieldLeaseOwner:
+		return m.OldLeaseOwner(ctx)
+	case quotaintervention.FieldLeaseUntil:
+		return m.OldLeaseUntil(ctx)
+	case quotaintervention.FieldAttemptCount:
+		return m.OldAttemptCount(ctx)
+	case quotaintervention.FieldRuleRefs:
+		return m.OldRuleRefs(ctx)
+	case quotaintervention.FieldNoticedAction:
+		return m.OldNoticedAction(ctx)
+	case quotaintervention.FieldNoticeSentAt:
+		return m.OldNoticeSentAt(ctx)
+	case quotaintervention.FieldReason:
+		return m.OldReason(ctx)
+	case quotaintervention.FieldLastError:
+		return m.OldLastError(ctx)
+	case quotaintervention.FieldTerminalAt:
+		return m.OldTerminalAt(ctx)
+	case quotaintervention.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case quotaintervention.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown QuotaIntervention field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaInterventionMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case quotaintervention.FieldAgentID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAgentID(v)
+		return nil
+	case quotaintervention.FieldRunID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRunID(v)
+		return nil
+	case quotaintervention.FieldGeneration:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGeneration(v)
+		return nil
+	case quotaintervention.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
+	case quotaintervention.FieldAction:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAction(v)
+		return nil
+	case quotaintervention.FieldStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case quotaintervention.FieldDueAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDueAt(v)
+		return nil
+	case quotaintervention.FieldLeaseOwner:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeaseOwner(v)
+		return nil
+	case quotaintervention.FieldLeaseUntil:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeaseUntil(v)
+		return nil
+	case quotaintervention.FieldAttemptCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAttemptCount(v)
+		return nil
+	case quotaintervention.FieldRuleRefs:
+		v, ok := value.([]store.QuotaInterventionRuleRef)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRuleRefs(v)
+		return nil
+	case quotaintervention.FieldNoticedAction:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNoticedAction(v)
+		return nil
+	case quotaintervention.FieldNoticeSentAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNoticeSentAt(v)
+		return nil
+	case quotaintervention.FieldReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReason(v)
+		return nil
+	case quotaintervention.FieldLastError:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastError(v)
+		return nil
+	case quotaintervention.FieldTerminalAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTerminalAt(v)
+		return nil
+	case quotaintervention.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case quotaintervention.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaIntervention field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *QuotaInterventionMutation) AddedFields() []string {
+	var fields []string
+	if m.addgeneration != nil {
+		fields = append(fields, quotaintervention.FieldGeneration)
+	}
+	if m.addrevision != nil {
+		fields = append(fields, quotaintervention.FieldRevision)
+	}
+	if m.addattempt_count != nil {
+		fields = append(fields, quotaintervention.FieldAttemptCount)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *QuotaInterventionMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case quotaintervention.FieldGeneration:
+		return m.AddedGeneration()
+	case quotaintervention.FieldRevision:
+		return m.AddedRevision()
+	case quotaintervention.FieldAttemptCount:
+		return m.AddedAttemptCount()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *QuotaInterventionMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case quotaintervention.FieldGeneration:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddGeneration(v)
+		return nil
+	case quotaintervention.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRevision(v)
+		return nil
+	case quotaintervention.FieldAttemptCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddAttemptCount(v)
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaIntervention numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *QuotaInterventionMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(quotaintervention.FieldLeaseUntil) {
+		fields = append(fields, quotaintervention.FieldLeaseUntil)
+	}
+	if m.FieldCleared(quotaintervention.FieldNoticeSentAt) {
+		fields = append(fields, quotaintervention.FieldNoticeSentAt)
+	}
+	if m.FieldCleared(quotaintervention.FieldTerminalAt) {
+		fields = append(fields, quotaintervention.FieldTerminalAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *QuotaInterventionMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *QuotaInterventionMutation) ClearField(name string) error {
+	switch name {
+	case quotaintervention.FieldLeaseUntil:
+		m.ClearLeaseUntil()
+		return nil
+	case quotaintervention.FieldNoticeSentAt:
+		m.ClearNoticeSentAt()
+		return nil
+	case quotaintervention.FieldTerminalAt:
+		m.ClearTerminalAt()
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaIntervention nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *QuotaInterventionMutation) ResetField(name string) error {
+	switch name {
+	case quotaintervention.FieldAgentID:
+		m.ResetAgentID()
+		return nil
+	case quotaintervention.FieldRunID:
+		m.ResetRunID()
+		return nil
+	case quotaintervention.FieldGeneration:
+		m.ResetGeneration()
+		return nil
+	case quotaintervention.FieldRevision:
+		m.ResetRevision()
+		return nil
+	case quotaintervention.FieldAction:
+		m.ResetAction()
+		return nil
+	case quotaintervention.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case quotaintervention.FieldDueAt:
+		m.ResetDueAt()
+		return nil
+	case quotaintervention.FieldLeaseOwner:
+		m.ResetLeaseOwner()
+		return nil
+	case quotaintervention.FieldLeaseUntil:
+		m.ResetLeaseUntil()
+		return nil
+	case quotaintervention.FieldAttemptCount:
+		m.ResetAttemptCount()
+		return nil
+	case quotaintervention.FieldRuleRefs:
+		m.ResetRuleRefs()
+		return nil
+	case quotaintervention.FieldNoticedAction:
+		m.ResetNoticedAction()
+		return nil
+	case quotaintervention.FieldNoticeSentAt:
+		m.ResetNoticeSentAt()
+		return nil
+	case quotaintervention.FieldReason:
+		m.ResetReason()
+		return nil
+	case quotaintervention.FieldLastError:
+		m.ResetLastError()
+		return nil
+	case quotaintervention.FieldTerminalAt:
+		m.ResetTerminalAt()
+		return nil
+	case quotaintervention.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case quotaintervention.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown QuotaIntervention field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *QuotaInterventionMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *QuotaInterventionMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *QuotaInterventionMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *QuotaInterventionMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *QuotaInterventionMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *QuotaInterventionMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *QuotaInterventionMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown QuotaIntervention unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *QuotaInterventionMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown QuotaIntervention edge %s", name)
 }
 
 // QuotaPoolObservationMutation represents an operation that mutates the QuotaPoolObservation nodes in the graph.

@@ -1377,6 +1377,18 @@ func (f QuotaAgentOriginFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.V
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.QuotaAgentOriginMutation", m)
 }
 
+// The QuotaInterventionFunc type is an adapter to allow the use of ordinary
+// function as QuotaIntervention mutator.
+type QuotaInterventionFunc func(context.Context, *ent.QuotaInterventionMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f QuotaInterventionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.QuotaInterventionMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.QuotaInterventionMutation", m)
+}
+
 // The QuotaPoolObservationFunc type is an adapter to allow the use of ordinary
 // function as QuotaPoolObservation mutator.
 type QuotaPoolObservationFunc func(context.Context, *ent.QuotaPoolObservationMutation) (ent.Value, error)

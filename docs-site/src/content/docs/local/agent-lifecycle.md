@@ -640,6 +640,8 @@ experiment is enabled (alpha, on by default; independent of
 | **Manual single suspend** | Refused with `409 agent_never_suspend` unless `force: true` (`--force`) is sent by an allowlisted human user or dev principal with `agent.lifecycle`. Applies equally when converting an `idle`- or `stalled`-suspended agent to `user`. |
 | **Membership-loss hold** | **Still applies** — security revocation is never weakened or overridable. |
 | **`stop`, `stop --all`, `delete`, `limits_exceeded` stops, `reincarnate`** | **Unaffected** — `stop` remains the explicit escape hatch. |
+| **Quota `suspend_and_pause` intervention** | Skipped (`status: "skipped"`, `reason: "never_suspend"`) — **never** escalated to a stop. |
+| **Quota `stop_and_pause` intervention** | **Still applies** — explicit quota stop is audited separately from `lifecycle.never_suspend` and performs a graceful run stop after the notice grace period. |
 
 A forced suspend is audited (`agent.suspend.forced`), notifies the agent's
 creator when performed by another user, records `suspendReason: "user"` (so it
@@ -706,6 +708,28 @@ create or `PATCH` requests that set `suspendPolicy` with `400 experiment_disable
   user and dev principals on the local Hub with `agent.lifecycle` may
   force-suspend a flagged agent; federated and agent principals receive
   `403 force_suspend_forbidden`.
+
+## Quota Enforcement Actions and Running-Agent Interventions
+
+When [`tokenomics.usage_ledger`](/scion/reference/experiments/), `tokenomics.token_budgets`,
+and `tokenomics.operational_quotas` are enabled on the Hub, each quota or budget
+entitlement selects one of four enforcement actions (`tokenAction`):
+
+| Action | Admission (new launches / resumes / restarts / wakes) | Running agents | In-memory state |
+| :--- | :--- | :--- | :--- |
+| `notify_only` | Allowed | Untouched; emits 50% / 80% / 100% notices only | Preserved |
+| `pause_new` *(default)* | Refused with `429 budget_exhausted` | Allowed to finish current run | Preserved |
+| `suspend_and_pause` | Refused with `429 budget_exhausted` | Graceful notice + **≥30s grace**, then resumable suspend (`suspendReason: "budget_exhausted"`) | Preserved (harness session resumable on supported runtimes) |
+| `stop_and_pause` | Refused with `429 budget_exhausted` | Graceful notice + **≥30s grace**, then graceful run stop | **Lost** after grace (next resume starts a fresh harness session) |
+
+Key safety guarantees for running-agent interventions:
+
+- **No escalation from suspend to stop:** If a `suspend_and_pause` intervention is skipped (for example, the agent has `suspendPolicy: "never"` under `lifecycle.never_suspend`, or its harness/runtime does not support resumable suspension) or fails after exhausting retries, the Hub **never** converts or escalates it into a `stop_and_pause` stop.
+- **Explicit stronger-action upgrade:** Across independent exhausted rules intersecting the same running agent, the strongest currently authorized action wins (`stop_and_pause` > `suspend_and_pause` > `pause_new` > `notify_only`). If an active pending `suspend_and_pause` intervention is upgraded to `stop_and_pause`, the Hub sends a fresh stop notice warning of in-memory state loss and resets a full ≥30-second grace period.
+- **Race-safe pre-dispatch recheck:** Interventions are durably keyed by `(agent_id, run_id, generation)` so multiple Hub replicas never dispatch duplicate actions or act on a newer run. Immediately before dispatch, the worker rechecks the experiment gate, active overrides, cap raises, window rollover, live team membership, and run identity; invalidated interventions transition to `cancelled` (for example, `reason: "no_longer_applicable"`).
+- **Manual controls remain unblocked:** Even when a blocking quota is exhausted, manual `scion stop`, `scion suspend`, `scion delete`, and delivering messages to already-running agents remain unblocked.
+
+Inspect active quotas and recent running-agent interventions (`pending`, `succeeded`, `skipped`, `cancelled`, `failed` with reasons and caller-scoped rule redaction) via `scion usage budgets --agent <agent>` (or `scion usage --agent <agent>`), and clear a block temporarily with `scion usage budgets override <budget-id> --until <duration>`. For deployment rollout and disablement guidance, see [Operational Quotas Rollout and Observability](/scion/hosted/single-node/observability/#operational-quotas-rollout-and-observability-tokenomicsoperational_quotas).
 
 ---
 

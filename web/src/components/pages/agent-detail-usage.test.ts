@@ -21,6 +21,8 @@ import {
   AGENT_SECRETS_FLAG,
   resetServerFlagStateForTests,
   setFeatureFlag,
+  TOKENOMICS_OPERATIONAL_QUOTAS_FLAG,
+  TOKENOMICS_TOKEN_BUDGETS_FLAG,
   TOKENOMICS_USAGE_LEDGER_FLAG,
 } from '../../utils/feature-flags.js';
 
@@ -212,5 +214,138 @@ describe('agent detail Usage tab experiment gate', () => {
         .shadowRoot!.querySelector('[data-testid="usage-summable-total"]')
         ?.textContent?.trim()
     ).toBe('200');
+  });
+
+  it('fetches agent usage budgets and renders pending stop_and_pause intervention with hidden-rule redaction', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: string | URL | Request): Promise<Response> => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url === '/api/v1/agents/agent-usage-1/usage/budgets') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                scope: { kind: 'agent', id: 'agent-usage-1' },
+                as_of: '2026-12-29T18:00:15Z',
+                budgets: [
+                  {
+                    id: 'b-agent-week',
+                    limit_definition_id: 'def-agent-week',
+                    limit_name: 'llm_units_per_agent_week',
+                    unit: 'quota_millis',
+                    scope_kind: 'agent',
+                    scope_id: 'agent-usage-1',
+                    window_start_utc: '2026-12-28T00:00:00Z',
+                    window_end_utc: '2027-01-04T00:00:00Z',
+                    cap: 50_000,
+                    cap_exact: '50000',
+                    token_action: 'stop_and_pause',
+                    consumed: 50_000,
+                    consumed_exact: '50000',
+                    can_block: true,
+                    state: 'exhausted',
+                    thresholds_notified: 7,
+                    override_until: null,
+                    state_version: 2,
+                    as_of: '2026-12-29T18:00:15Z',
+                  },
+                ],
+                interventions: [
+                  {
+                    id: 'iv-1',
+                    run_id: 'run-1',
+                    generation: 1,
+                    action: 'stop_and_pause',
+                    status: 'pending',
+                    due_at: '2026-12-29T18:00:45Z',
+                    noticed_action: 'stop_and_pause',
+                    notice_sent_at: '2026-12-29T18:00:15Z',
+                    attempt_count: 0,
+                    reason: '',
+                    updated_at: '2026-12-29T18:00:15Z',
+                    rules: [
+                      {
+                        limit_def_id: 'def-agent-week',
+                        limit_name: 'llm_units_per_agent_week',
+                        scope_kind: 'agent',
+                        scope_id: 'agent-usage-1',
+                        window_start_utc: '2026-12-28T00:00:00Z',
+                        action: 'stop_and_pause',
+                      },
+                    ],
+                    has_hidden_rules: true,
+                    hidden_rule_count: 1,
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agent_id: 'agent-usage-1',
+              project_id: 'proj-1',
+              window: { since: '2026-10-26T00:00:00Z', until: '2026-11-25T18:00:00Z' },
+              calls: 0,
+              error_calls: 0,
+              events: 0,
+              null_token_events: 0,
+              tokens: {
+                input: null,
+                output: null,
+                cache_read: null,
+                cache_write: null,
+                cache_write_1h: null,
+                reasoning: null,
+                summable_tokens: null,
+              },
+              by_model: [],
+              measurement_status: 'unmeasured',
+              as_of: '2026-12-29T18:00:15Z',
+              last_receipt_at: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      })
+    );
+
+    const el = await mountWithLoadedAgent();
+    const tabGroup = el.shadowRoot!.querySelector('sl-tab-group');
+    tabGroup?.dispatchEvent(
+      new CustomEvent('sl-tab-show', { detail: { name: 'usage' }, bubbles: true, composed: true })
+    );
+
+    await vi.waitFor(() => {
+      const budgetsPanel = el.shadowRoot!.querySelector(
+        '[data-testid="agent-quotas-section"] scion-token-budgets-panel'
+      ) as (HTMLElement & { updateComplete: Promise<boolean> }) | null;
+      expect(
+        budgetsPanel?.shadowRoot?.querySelector('[data-testid="quota-interventions-section"]')
+      ).not.toBeNull();
+    });
+
+    const budgetsPanel = el.shadowRoot!.querySelector(
+      '[data-testid="agent-quotas-section"] scion-token-budgets-panel'
+    ) as HTMLElement;
+    expect(
+      budgetsPanel.shadowRoot
+        ?.querySelector('[data-testid="intervention-action-badge"]')
+        ?.textContent?.trim()
+    ).toBe('Stop & pause');
+    expect(
+      budgetsPanel.shadowRoot?.querySelector('[data-testid="intervention-due-at"]')?.textContent
+    ).toContain('in 30s');
+    expect(
+      budgetsPanel.shadowRoot?.querySelector('[data-testid="intervention-hidden-rules"]')
+        ?.textContent
+    ).toContain('+ 1 additional hidden restriction');
   });
 });

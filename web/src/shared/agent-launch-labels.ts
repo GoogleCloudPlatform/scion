@@ -282,6 +282,8 @@ function formatRefusalAction(action: string): string {
       return 'Pause new launches';
     case 'suspend_and_pause':
       return 'Suspend & pause';
+    case 'stop_and_pause':
+      return 'Stop & pause';
     case 'notify_only':
       return 'Notify only';
     default:

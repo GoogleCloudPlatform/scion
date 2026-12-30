@@ -236,7 +236,9 @@ var wantEntRunIDSetterCallers = []string{
 	"pkg/store/entadapter/agent_store.go AgentStore.swapAgentRunID",
 	"pkg/store/entadapter/broker_reported_run_store.go AgentStore.RecordBrokerReportedRuns",
 	"pkg/store/entadapter/credential_store.go createAgentCredential",
-	"pkg/store/entadapter/readiness_streak_store.go BrokerDispatchStore.RecordNotReady", // writes agent_readiness_streaks.run_id, not agents.run_id
+	"pkg/store/entadapter/quota_intervention_store.go UsageLedgerStore.RecordSkippedQuotaIntervention", // writes quota_interventions.run_id, not agents.run_id
+	"pkg/store/entadapter/quota_intervention_store.go UsageLedgerStore.UpsertQuotaIntervention",        // writes quota_interventions.run_id, not agents.run_id
+	"pkg/store/entadapter/readiness_streak_store.go BrokerDispatchStore.RecordNotReady",                // writes agent_readiness_streaks.run_id, not agents.run_id
 	"pkg/store/entadapter/runtime_orphan_store.go AgentStore.RecordRuntimeOrphans",
 	"pkg/store/entadapter/usage_ledger_store.go UsageLedgerStore.upsertMeterHealthTx", // writes meter_health.run_id, not agents.run_id
 }

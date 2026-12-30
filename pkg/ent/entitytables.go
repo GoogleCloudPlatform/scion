@@ -117,6 +117,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectvisitorrule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectworkspacemigration"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaagentorigin"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaintervention"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotapoolobservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotausagedaily"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/quotaweighthead"
@@ -880,6 +881,12 @@ var EntityTables = []EntityTable{
 		Table:   quotaagentorigin.Table,
 		PK:      quotaagentorigin.FieldID,
 		Columns: quotaagentorigin.Columns,
+	},
+	{
+		Client:  "QuotaIntervention",
+		Table:   quotaintervention.Table,
+		PK:      quotaintervention.FieldID,
+		Columns: quotaintervention.Columns,
 	},
 	{
 		Client:  "QuotaPoolObservation",

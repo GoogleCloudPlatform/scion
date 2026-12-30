@@ -233,7 +233,7 @@ func formatParsedBudgetBlockerLine(bl parsedBudgetBlocker) string {
 
 	var meta []string
 	if bl.action != "" {
-		meta = append(meta, "action: "+bl.action)
+		meta = append(meta, "action: "+formatRefusalAction(bl.action))
 	}
 	if bl.windowEnd != "" {
 		meta = append(meta, "resets "+formatRefusalTimestamp(bl.windowEnd))
@@ -245,6 +245,13 @@ func formatParsedBudgetBlockerLine(bl parsedBudgetBlocker) string {
 		return fmt.Sprintf("%s: %s", head, amount)
 	}
 	return fmt.Sprintf("%s: %s (%s)", head, amount, strings.Join(meta, ", "))
+}
+
+func formatRefusalAction(action string) string {
+	if strings.TrimSpace(action) == "stop_and_pause" {
+		return "stop_and_pause (graceful stop; loses in-memory state)"
+	}
+	return action
 }
 
 func formatRefusalTimestamp(raw string) string {

@@ -672,17 +672,22 @@ func writeUsageBudgetsTable(out io.Writer, resp *hubclient.UsageBudgetsResponse)
 }
 
 func writeAgentQuotasSection(out io.Writer, resp *hubclient.UsageBudgetsResponse) {
-	if resp == nil || len(resp.Budgets) == 0 {
+	if resp == nil || (len(resp.Budgets) == 0 && len(resp.Interventions) == 0) {
 		return
 	}
-	_, _ = fmt.Fprintln(out)
-	_, _ = fmt.Fprintln(out, "Agent Quotas:")
-	rows := make([]budgetDisplayRow, 0, len(resp.Budgets))
-	for _, b := range resp.Budgets {
-		rows = append(rows, displayRowFromEntry(b, resp.AsOf))
+	if len(resp.Budgets) > 0 {
+		_, _ = fmt.Fprintln(out)
+		_, _ = fmt.Fprintln(out, "Agent Quotas:")
+		rows := make([]budgetDisplayRow, 0, len(resp.Budgets))
+		for _, b := range resp.Budgets {
+			rows = append(rows, displayRowFromEntry(b, resp.AsOf))
+		}
+		writeBudgetPacingSummary(out, resp.Scope.Kind, rows, nil)
+		writeBudgetRowsTable(out, rows, false)
 	}
-	writeBudgetPacingSummary(out, resp.Scope.Kind, rows, nil)
-	writeBudgetRowsTable(out, rows, false)
+	if len(resp.Interventions) > 0 {
+		writeQuotaInterventionsSection(out, resp.Interventions)
+	}
 }
 
 func writeUsageBudgetsTableWithLabels(out io.Writer, resp *hubclient.UsageBudgetsResponse, projectLabels map[string]string) {
@@ -711,13 +716,15 @@ func writeUsageBudgetsTableWithLabels(out io.Writer, resp *hubclient.UsageBudget
 
 	if len(rows) == 0 {
 		_, _ = fmt.Fprintln(out, "No active token budgets.")
-		return
+	} else {
+		writeBudgetRowsTable(out, rows, false)
+		if hasGroupPool {
+			_, _ = fmt.Fprintln(out)
+			_, _ = fmt.Fprintln(out, "Note: shared team pools are non-additive across overlapping groups; do not sum remaining balances or compare USD budgets to quota units.")
+		}
 	}
-
-	writeBudgetRowsTable(out, rows, false)
-	if hasGroupPool {
-		_, _ = fmt.Fprintln(out)
-		_, _ = fmt.Fprintln(out, "Note: shared team pools are non-additive across overlapping groups; do not sum remaining balances or compare USD budgets to quota units.")
+	if len(resp.Interventions) > 0 {
+		writeQuotaInterventionsSection(out, resp.Interventions)
 	}
 }
 
@@ -802,6 +809,7 @@ func writeBudgetRowsTable(out io.Writer, rows []budgetDisplayRow, isGroupView bo
 	hasPartialCost := false
 	hasPartialQuota := false
 	hasSaturated := false
+	hasStopAndPause := false
 	for _, r := range rows {
 		if r.collectionComplete != nil || r.observationStartedAt != nil || r.hadGap {
 			showObservation = true
@@ -823,6 +831,9 @@ func writeBudgetRowsTable(out io.Writer, rows []budgetDisplayRow, isGroupView bo
 		}
 		if r.saturated {
 			hasSaturated = true
+		}
+		if r.tokenAction == "stop_and_pause" {
+			hasStopAndPause = true
 		}
 	}
 
@@ -903,7 +914,7 @@ func writeBudgetRowsTable(out io.Writer, rows []budgetDisplayRow, isGroupView bo
 		writeBudgetContributions(out, r)
 	}
 
-	writeBudgetFootnotes(out, hasCostBudget, hasPartialCost, hasPartialQuota, hasSaturated)
+	writeBudgetFootnotes(out, hasCostBudget, hasPartialCost, hasPartialQuota, hasSaturated, hasStopAndPause)
 }
 
 func writeBudgetPacingSummary(out io.Writer, scopeKind string, rows []budgetDisplayRow, projectLabels map[string]string) {
@@ -1113,8 +1124,8 @@ func writeBudgetContributions(out io.Writer, r budgetDisplayRow) {
 	}
 }
 
-func writeBudgetFootnotes(out io.Writer, hasCostBudget, hasPartialCost, hasPartialQuota, hasSaturated bool) {
-	if !hasCostBudget && !hasPartialCost && !hasPartialQuota && !hasSaturated {
+func writeBudgetFootnotes(out io.Writer, hasCostBudget, hasPartialCost, hasPartialQuota, hasSaturated, hasStopAndPause bool) {
+	if !hasCostBudget && !hasPartialCost && !hasPartialQuota && !hasSaturated && !hasStopAndPause {
 		return
 	}
 	_, _ = fmt.Fprintln(out)
@@ -1130,6 +1141,103 @@ func writeBudgetFootnotes(out io.Writer, hasCostBudget, hasPartialCost, hasParti
 	if hasCostBudget {
 		_, _ = fmt.Fprintln(out, "Note: USD cost budgets use estimated costs.")
 	}
+	if hasStopAndPause {
+		_, _ = fmt.Fprintln(out, "Note: stop_and_pause performs a graceful stop (loses in-memory state after grace); suspend_and_pause performs a resumable suspend; pause_new pauses new launches only.")
+	}
+}
+
+func writeQuotaInterventionsSection(out io.Writer, interventions []hubclient.QuotaInterventionView) {
+	if len(interventions) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(out)
+	_, _ = fmt.Fprintln(out, "Interventions:")
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "RUN\tGEN\tACTION\tSTATUS\tDUE AT\tREASON\tRULES")
+	hasStopAndPause := false
+	for _, iv := range interventions {
+		if iv.Action == "stop_and_pause" {
+			hasStopAndPause = true
+		}
+		genCell := usageUnknownCell
+		if iv.Generation > 0 {
+			genCell = strconv.Itoa(iv.Generation)
+		}
+		dueCell := usageUnknownCell
+		if iv.Status == "pending" && !iv.DueAt.IsZero() {
+			dueCell = formatInterventionTimestamp(iv.DueAt)
+		}
+		reasonCell := formatBudgetText(iv.Reason)
+		rulesCell := formatInterventionRules(iv.Rules, iv.HasHiddenRules, iv.HiddenRuleCount)
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			formatBudgetText(iv.RunID),
+			genCell,
+			formatInterventionAction(iv.Action),
+			formatBudgetText(iv.Status),
+			dueCell,
+			reasonCell,
+			rulesCell,
+		)
+	}
+	_ = tw.Flush()
+	if hasStopAndPause {
+		_, _ = fmt.Fprintln(out)
+		_, _ = fmt.Fprintln(out, "Note: stop_and_pause performs a graceful stop (loses in-memory state after the notice grace period); suspend_and_pause performs a resumable suspend and never escalates to a stop.")
+	}
+}
+
+func formatInterventionAction(action string) string {
+	switch strings.TrimSpace(action) {
+	case "stop_and_pause":
+		return "stop_and_pause (graceful stop)"
+	case "suspend_and_pause":
+		return "suspend_and_pause (resumable suspend)"
+	case "pause_new":
+		return "pause_new (pause new launches)"
+	case "notify_only":
+		return "notify_only"
+	default:
+		return formatBudgetText(action)
+	}
+}
+
+func formatInterventionTimestamp(ts time.Time) string {
+	local := clitime.Format(ts, clitime.Minute)
+	if clitime.Zone() != time.UTC && !strings.HasSuffix(local, " UTC") {
+		return fmt.Sprintf("%s [%s]", local, ts.UTC().Format(time.RFC3339))
+	}
+	return local
+}
+
+func formatInterventionRules(rules []hubclient.QuotaInterventionRuleView, hasHidden bool, hiddenCount int) string {
+	parts := make([]string, 0, len(rules)+1)
+	for _, r := range rules {
+		name := strings.TrimSpace(r.LimitName)
+		if name == "" || name == "hidden" {
+			continue
+		}
+		scope := formatBudgetScope(r.ScopeKind, r.ScopeID, r.ProjectScopeID)
+		if scope != "" && scope != usageUnknownCell {
+			parts = append(parts, fmt.Sprintf("%s (%s)", name, scope))
+		} else {
+			parts = append(parts, name)
+		}
+	}
+	if hasHidden || hiddenCount > 0 {
+		n := hiddenCount
+		if n <= 0 {
+			n = 1
+		}
+		noun := "rule"
+		if n != 1 {
+			noun = "rules"
+		}
+		parts = append(parts, fmt.Sprintf("+%d hidden %s", n, noun))
+	}
+	if len(parts) == 0 {
+		return usageUnknownCell
+	}
+	return strings.Join(parts, ", ")
 }
 
 func writeUsageBudgetOverrideResult(out io.Writer, entry *hubclient.UsageBudgetEntry, cleared bool) {

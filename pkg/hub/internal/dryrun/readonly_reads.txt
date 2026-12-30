@@ -182,6 +182,7 @@ GetProjectSystemOneInstances
 GetProjectVisitorRule
 GetProjectWorkspaceMigration
 GetProjectsByGitRemote
+GetQuotaIntervention
 GetQuotaPoolObservation
 GetReadinessStreak
 GetRecoveryObservations
@@ -395,6 +396,7 @@ ListProjectSummaries
 ListProjectSyncStates
 ListProjectVisitorRules
 ListProjects
+ListQuotaInterventionsByAgent
 ListQuotaPoolObservations
 ListReadinessStreaks
 ListResolvedCommandRequests

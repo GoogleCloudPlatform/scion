@@ -150,6 +150,11 @@ type BudgetBreachHandler struct {
 
 	sem chan struct{}
 	wg  sync.WaitGroup
+
+	interventions      *usagequota.InterventionCoordinator
+	interventionMu     sync.Mutex
+	interventionCancel context.CancelFunc
+	interventionDone   chan struct{}
 }
 
 // NewBudgetBreachHandler constructs a BudgetBreachHandler wired to srv.
@@ -163,7 +168,7 @@ func NewBudgetBreachHandler(srv *Server, q durablequeue.Queue, logger *slog.Logg
 		st = srv.store
 		qs = srv.quotaService
 	}
-	return &BudgetBreachHandler{
+	h := &BudgetBreachHandler{
 		server:                   srv,
 		store:                    st,
 		quota:                    qs,
@@ -190,6 +195,16 @@ func NewBudgetBreachHandler(srv *Server, q durablequeue.Queue, logger *slog.Logg
 		},
 		sem: make(chan struct{}, budgetBreachAsyncConcurrency),
 	}
+	h.interventions = usagequota.NewInterventionCoordinator(&budgetInterventionDeps{h: h})
+	return h
+}
+
+// Interventions returns the durable running-work intervention coordinator.
+func (h *BudgetBreachHandler) Interventions() *usagequota.InterventionCoordinator {
+	if h == nil {
+		return nil
+	}
+	return h.interventions
 }
 
 func (h *BudgetBreachHandler) enabled() bool {
@@ -350,21 +365,58 @@ func (h *BudgetBreachHandler) handleCrossing(baseCtx context.Context, crossing B
 		return
 	}
 
-	// 1. On exhaustion with suspend_and_pause, perform DB-only scope discovery
-	// and enqueue ALL durable usage.budget_suspend items BEFORE any broker I/O.
+	// 1. On exhaustion with a running-work action, perform DB-only scope
+	// discovery and durably persist interventions BEFORE any broker I/O.
 	// Each step gets its own independent timeout derived from baseCtx so a slow
 	// or failing step can never consume the budget of the notification claim or
-	// durable enqueues (R1).
+	// durable writes (R1).
 	var (
 		toNotice                  []store.Agent
+		interventionNoticeTargets []usagequota.NoticeTarget
+		ivCrossing                usagequota.InterventionCrossing
 		skippedNeverSuspendSlugs  []string
 		skippedCannotSuspendSlugs []string
 	)
-	if crossing.NewState == store.UsageBudgetStateExhausted &&
-		crossing.TokenAction == store.TokenActionSuspendAndPause {
-		sweepCtx, cancel := context.WithTimeout(baseCtx, budgetSweepEnqueueTimeout)
-		toNotice, skippedNeverSuspendSlugs, skippedCannotSuspendSlugs = h.enqueueSuspendSweep(sweepCtx, crossing)
-		cancel()
+	if crossing.NewState == store.UsageBudgetStateExhausted {
+		if h.server != nil && h.server.operationalQuotasEnabled() && usagequota.IsRunningWorkAction(crossing.TokenAction) && h.interventions != nil {
+			sweepCtx, cancel := context.WithTimeout(baseCtx, budgetSweepEnqueueTimeout)
+			ivCrossing = usagequota.InterventionCrossing{
+				CrossingID:     crossingIDFor(crossing),
+				LimitDefID:     crossing.LimitDefID,
+				LimitName:      crossing.LimitName,
+				Unit:           crossing.Unit,
+				ScopeKind:      crossing.ScopeKind,
+				ScopeID:        crossing.ScopeID,
+				ProjectScopeID: crossing.ProjectScopeID,
+				WindowStartUTC: crossing.WindowStartUTC.UTC(),
+				WindowEndUTC:   crossing.WindowEndUTC.UTC(),
+				Consumed:       crossing.Consumed,
+				Cap:            crossing.Cap,
+				Action:         crossing.TokenAction,
+			}
+			cands, err := h.findRunningAgentsInScope(sweepCtx, crossing)
+			if err != nil {
+				h.logger.Warn("quota intervention sweep failed to enumerate agents in scope",
+					"limit", crossing.LimitName, "scope_kind", crossing.ScopeKind, "scope_id", crossing.ScopeID, "error", err)
+			} else if len(cands) > 0 {
+				ivCands := make([]usagequota.InterventionCandidate, len(cands))
+				for i := range cands {
+					ivCands[i] = usagequota.InterventionCandidate{
+						Agent:      cands[i].agent,
+						Generation: cands[i].generation,
+					}
+				}
+				sched := h.interventions.ScheduleFromCrossing(sweepCtx, ivCrossing, ivCands)
+				interventionNoticeTargets = sched.ToNotice
+				skippedNeverSuspendSlugs = sched.SkippedNeverSuspend
+				skippedCannotSuspendSlugs = sched.SkippedCannotSuspend
+			}
+			cancel()
+		} else if crossing.TokenAction == store.TokenActionSuspendAndPause {
+			sweepCtx, cancel := context.WithTimeout(baseCtx, budgetSweepEnqueueTimeout)
+			toNotice, skippedNeverSuspendSlugs, skippedCannotSuspendSlugs = h.enqueueSuspendSweep(sweepCtx, crossing)
+			cancel()
+		}
 	}
 
 	// 2. Deduplicated threshold notifications via CAS on thresholds_notified
@@ -386,6 +438,9 @@ func (h *BudgetBreachHandler) handleCrossing(baseCtx context.Context, crossing B
 	// 4. Send best-effort running-agent notices AFTER all durable enqueues and
 	// user notifications have completed, with bounded concurrency and per-agent
 	// short timeouts so hanging brokers can never drop enqueues or notifications.
+	if len(interventionNoticeTargets) > 0 && h.interventions != nil {
+		h.interventions.DispatchNotices(baseCtx, ivCrossing, interventionNoticeTargets)
+	}
 	if len(toNotice) > 0 {
 		h.sendSuspendNotices(baseCtx, crossing, toNotice)
 	}
@@ -1057,6 +1112,27 @@ func (h *BudgetBreachHandler) findRunningAgentsInScope(
 	ctx context.Context,
 	crossing BudgetThresholdCrossing,
 ) ([]budgetSuspendCandidate, error) {
+	if crossing.ScopeKind == store.UsageScopeKindAgent {
+		if crossing.ScopeID == "" {
+			return nil, nil
+		}
+		a, err := h.store.GetAgent(ctx, crossing.ScopeID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("get agent %s: %w", crossing.ScopeID, err)
+		}
+		if a == nil || !a.DeletedAt.IsZero() || a.Phase != string(state.PhaseRunning) || isShellAgent(a) || a.RunID == "" {
+			return nil, nil
+		}
+		var generation int
+		if attr, attrErr := h.store.GetRunAttribution(ctx, a.RunID); attrErr == nil && attr != nil {
+			generation = attr.Generation
+		}
+		return []budgetSuspendCandidate{{agent: *a, generation: generation}}, nil
+	}
+
 	filter := store.AgentFilter{
 		Phase: string(state.PhaseRunning),
 	}
@@ -1501,12 +1577,33 @@ func (s *Server) NewBudgetSuspendDrainer() (*durablequeue.Drainer, error) {
 }
 
 // startBudgetSuspendDrainer lazily constructs and starts the background
-// durablequeue.Drainer for usage.budget_suspend unconditionally whenever a
-// durable queue is configured. DrainerConfig.Enabled (h.enabled) gates each
-// drain pass live so enabling tokenomics.token_budgets at runtime works
+// durablequeue.Drainer for usage.budget_suspend AND the durable
+// quota_interventions worker unconditionally. Both check their experiment gates
+// live on each tick so enabling or disabling experiments at runtime works
 // without restarting the Hub (R3).
 func (s *Server) startBudgetSuspendDrainer(ctx context.Context) {
-	if s == nil || s.durableQueue == nil {
+	if s == nil {
+		return
+	}
+	// Ensure evaluator + default breach hook are initialized.
+	_ = s.TokenBudgetEvaluator()
+
+	if h := s.BudgetBreachHandler(); h != nil && h.interventions != nil {
+		h.interventionMu.Lock()
+		if h.interventionCancel == nil {
+			ivCtx, ivCancel := context.WithCancel(context.WithoutCancel(ctx))
+			ivDone := make(chan struct{})
+			h.interventionCancel = ivCancel
+			h.interventionDone = ivDone
+			go func() {
+				defer close(ivDone)
+				h.interventions.Run(ivCtx)
+			}()
+		}
+		h.interventionMu.Unlock()
+	}
+
+	if s.durableQueue == nil {
 		return
 	}
 	s.mu.Lock()
@@ -1515,9 +1612,6 @@ func (s *Server) startBudgetSuspendDrainer(ctx context.Context) {
 		return
 	}
 	s.mu.Unlock()
-
-	// Ensure evaluator + default breach hook are initialized.
-	_ = s.TokenBudgetEvaluator()
 
 	drainer, err := s.NewBudgetSuspendDrainer()
 	if err != nil {
@@ -1547,11 +1641,32 @@ func (s *Server) startBudgetSuspendDrainer(ctx context.Context) {
 }
 
 // stopBudgetSuspendDrainer stops the background usage.budget_suspend drainer
-// if it was started and waits for it to exit within ctx.
+// and quota_interventions worker if started and waits for them to exit within ctx.
 func (s *Server) stopBudgetSuspendDrainer(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	s.mu.RLock()
+	h := s.budgetBreachHandler
+	s.mu.RUnlock()
+	if h != nil {
+		h.interventionMu.Lock()
+		ivCancel := h.interventionCancel
+		ivDone := h.interventionDone
+		h.interventionCancel = nil
+		h.interventionDone = nil
+		h.interventionMu.Unlock()
+		if ivCancel != nil {
+			ivCancel()
+		}
+		if ivDone != nil {
+			select {
+			case <-ivDone:
+			case <-ctx.Done():
+			}
+		}
+	}
+
 	s.mu.Lock()
 	cancel := s.budgetSuspendCancel
 	done := s.budgetSuspendDone
@@ -1568,4 +1683,419 @@ func (s *Server) stopBudgetSuspendDrainer(ctx context.Context) {
 		case <-ctx.Done():
 		}
 	}
+}
+
+// budgetInterventionDeps adapts BudgetBreachHandler / Server to usagequota.InterventionDeps.
+type budgetInterventionDeps struct {
+	h *BudgetBreachHandler
+}
+
+func (d *budgetInterventionDeps) Store() store.Store { return d.h.store }
+
+func (d *budgetInterventionDeps) OperationalQuotasEnabled() bool {
+	return d.h != nil && d.h.server != nil && d.h.server.operationalQuotasEnabled()
+}
+
+func (d *budgetInterventionDeps) HubID() string {
+	if d.h != nil && d.h.server != nil {
+		return d.h.server.HubID()
+	}
+	return ""
+}
+
+func (d *budgetInterventionDeps) Now() time.Time { return d.h.now() }
+
+func (d *budgetInterventionDeps) Logger() *slog.Logger { return d.h.logger }
+
+func (d *budgetInterventionDeps) SystemStopBlocked(agent *store.Agent) bool {
+	return systemStopBlocked(agent)
+}
+
+func (d *budgetInterventionDeps) CanSuspend(ctx context.Context, agent *store.Agent) (bool, string) {
+	if d.h.shouldSkipNeverSuspend(agent) {
+		d.h.neverSuspendSkipped.Add(1)
+		return false, "never_suspend"
+	}
+	if ok, _, skipReason := d.h.server.harnessSupportsResume(ctx, agent); !ok {
+		d.h.cannotSuspendSkipped.Add(1)
+		if skipReason == "" {
+			skipReason = "cannot_suspend"
+		}
+		return false, "cannot_suspend: " + skipReason
+	}
+	return true, ""
+}
+
+func (d *budgetInterventionDeps) SendAgentNotice(ctx context.Context, agent *store.Agent, msg string) error {
+	dispatcher := d.h.server.GetDispatcher()
+	if dispatcher == nil || agent == nil || agent.RuntimeBrokerID == "" {
+		return nil
+	}
+	timeout := d.h.noticeTimeout
+	if timeout <= 0 {
+		timeout = budgetNoticeDispatchTimeout
+	}
+	noticeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return dispatchWithBrokerRetry(noticeCtx, d.h.server.deliveryMarker(), d.h.server.recordLog(), dispatcher, agent, msg, false, nil)
+}
+
+func (d *budgetInterventionDeps) ExecuteSuspend(ctx context.Context, agent *store.Agent) (usagequota.InterventionExecOutcome, string, error) {
+	if err := d.h.server.budgetSuspendAgent(ctx, agent, d.h.neverSuspendEnforced()); err != nil {
+		return usagequota.InterventionExecRetryable, "suspend_failed", err
+	}
+	// Confirm the agent actually reached suspended (never_suspend or deletion/reincarnation
+	// returns nil from budgetSuspendAgent without suspending).
+	updated, err := d.h.store.GetAgent(ctx, agent.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return usagequota.InterventionExecSkipped, "agent_deleted", nil
+		}
+		return usagequota.InterventionExecRetryable, "suspend_confirm_failed", err
+	}
+	if updated.Phase == string(state.PhaseSuspended) {
+		return usagequota.InterventionExecDispatched, "suspended", nil
+	}
+	if d.h.shouldSkipNeverSuspend(updated) {
+		return usagequota.InterventionExecSkipped, "never_suspend", nil
+	}
+	return usagequota.InterventionExecSkipped, "suspend_not_applied:" + updated.Phase, nil
+}
+
+func (d *budgetInterventionDeps) ExecuteStop(ctx context.Context, agentID, runID string) (usagequota.InterventionExecOutcome, string, error) {
+	res := stopCurrentRunTyped(d.h.server, ctx, agentID, runID, "quota stop_and_pause")
+	switch res.Outcome {
+	case StopRunOutcomeDispatched:
+		return usagequota.InterventionExecDispatched, res.Reason, nil
+	case StopRunOutcomeSkipped:
+		return usagequota.InterventionExecSkipped, res.Reason, nil
+	default:
+		return usagequota.InterventionExecRetryable, res.Reason, res.Err
+	}
+}
+
+// EvaluateStrongestAction recomputes ALL applicable independent rules for
+// (agent, billingUserID) at now using LIVE team membership from the store
+// (GetEffectiveGroupsForUsers, bypassing any stale pooled/weighted group
+// caches), fresh consumption, current caps, window rollover, and active/expired
+// overrides.
+func (d *budgetInterventionDeps) EvaluateStrongestAction(
+	ctx context.Context,
+	agent *store.Agent,
+	billingUserID string,
+	now time.Time,
+) (string, []store.QuotaInterventionRuleRef, error) {
+	if d.h == nil || d.h.store == nil || d.h.quota == nil || agent == nil {
+		return "", nil, nil
+	}
+	if isShellAgent(agent) {
+		return "", nil, nil
+	}
+
+	// LIVE team membership query — bypasses both PooledGroupResolver and
+	// WeightedGroupResolver caches so a user removed from a team during grace
+	// is never intervened on even if a stale cache entry predates removal.
+	var liveGroupIDs []string
+	if billingUserID != "" {
+		effByUser, err := d.h.store.GetEffectiveGroupsForUsers(ctx, []string{billingUserID})
+		if err != nil {
+			return "", nil, fmt.Errorf("live effective groups lookup: %w", err)
+		}
+		liveGroupIDs = effByUser[billingUserID]
+	}
+
+	includeCost := d.h.server != nil && d.h.server.experimentEnabled(experiments.TokenomicsPricing)
+	includeOpQuotas := d.OperationalQuotasEnabled()
+	specs := applicableTokenBudgetSpecs(agent.ID, agent.ProjectID, billingUserID, liveGroupIDs, liveGroupIDs, now, includeCost, includeOpQuotas)
+
+	strictCache := newStrictTokenLimitEvalCache(d.h.quota)
+	strongest := ""
+	var refs []store.QuotaInterventionRuleRef
+
+	for _, spec := range specs {
+		if !spec.windowEndUTC.After(now) {
+			continue
+		}
+		def, err := strictCache.lookupLimitDef(ctx, spec.limitName)
+		if err != nil {
+			return "", nil, err
+		}
+		if def == nil {
+			continue
+		}
+
+		var capVal int64
+		var action string
+		switch spec.scopeKind {
+		case store.UsageScopeKindGroup:
+			capVal, action, err = strictCache.resolveGroupByID(ctx, def.ID, spec.scopeID, spec.bindingScope, spec.bindingScopeID)
+		case store.UsageScopeKindAgent:
+			capVal, action, err = strictCache.resolveAgentDefaultByID(ctx, def.ID, spec.bindingScopeID)
+		default:
+			capVal, action, err = strictCache.resolveByID(ctx, def.ID, spec.bindingSubject, spec.bindingScope, spec.bindingScopeID)
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if capVal <= 0 || !usagequota.IsRunningWorkAction(action) {
+			continue
+		}
+
+		// Check active override on usage_budget_state.
+		stRow, stErr := d.h.store.GetUsageBudgetState(ctx, store.UsageBudgetStateKey{
+			LimitDefinitionID: def.ID,
+			ScopeKind:         spec.scopeKind,
+			ScopeID:           spec.scopeID,
+			ProjectScopeID:    spec.projectScopeID,
+			WindowStartUTC:    spec.windowStartUTC,
+		})
+		if stErr != nil && !errors.Is(stErr, store.ErrNotFound) {
+			return "", nil, stErr
+		}
+		if stRow != nil && stRow.OverrideUntil != nil && stRow.OverrideUntil.After(now) {
+			continue
+		}
+
+		// Recompute fresh consumption from authoritative counters.
+		var consumed int64
+		if spec.counterColumn == store.UsageBudgetCounterQuotaMillis {
+			qSum, qErr := d.h.store.SumQuotaUsageWindow(
+				ctx, spec.scopeKind, spec.scopeID, quotaUsageProjectScopeID(spec), spec.windowStartUTC, spec.windowEndUTC,
+			)
+			if qErr != nil {
+				return "", nil, qErr
+			}
+			if qSum != nil {
+				consumed = qSum.TotalWeightedMillis
+			}
+		} else if spec.scopeKind == store.UsageScopeKindGroup {
+			sum, sErr := d.h.store.SumUsageGroupRollupWindow(ctx, spec.scopeID, spec.projectScopeID, spec.windowStartUTC, spec.windowEndUTC)
+			if sErr != nil {
+				return "", nil, sErr
+			}
+			consumed = budgetConsumedFromSum(spec.counterColumn, sum)
+		} else {
+			sum, sErr := d.h.store.SumUsageScopeCounterWindow(ctx, spec.scopeKind, spec.counterScopeID, spec.windowStartUTC, spec.windowEndUTC)
+			if sErr != nil {
+				return "", nil, sErr
+			}
+			consumed = budgetConsumedFromSum(spec.counterColumn, sum)
+		}
+
+		if consumed < capVal {
+			continue
+		}
+		if usagequota.ActionStrengthRank(action) > usagequota.ActionStrengthRank(strongest) {
+			strongest = action
+		}
+		refs = append(refs, store.QuotaInterventionRuleRef{
+			LimitDefID:     def.ID,
+			LimitName:      spec.limitName,
+			ScopeKind:      spec.scopeKind,
+			ScopeID:        spec.scopeID,
+			ProjectScopeID: spec.projectScopeID,
+			WindowStartUTC: spec.windowStartUTC.UTC(),
+			Action:         action,
+		})
+	}
+	return strongest, refs, nil
+}
+
+// ResolveExhaustedScopeCrossing resolves the current effective cap, action,
+// and authoritative consumption for an active exhausted usage_budget_state row.
+func (d *budgetInterventionDeps) ResolveExhaustedScopeCrossing(
+	ctx context.Context,
+	row *store.UsageBudgetState,
+	now time.Time,
+) (*usagequota.InterventionCrossing, error) {
+	if d.h == nil || d.h.store == nil || d.h.quota == nil || row == nil {
+		return nil, nil
+	}
+	if !row.WindowEndUTC.After(now) {
+		return nil, nil
+	}
+	if row.OverrideUntil != nil && row.OverrideUntil.After(now) {
+		return nil, nil
+	}
+
+	def, err := d.h.store.GetLimitDefinition(ctx, row.LimitDefinitionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	spec, ok := store.UsageBudgetLimitSpecByName(def.Name)
+	if !ok {
+		return nil, nil
+	}
+	if spec.Unit == store.LimitUnitUSDMicros && (d.h.server == nil || !d.h.server.experimentEnabled(experiments.TokenomicsPricing)) {
+		return nil, nil
+	}
+
+	strictCache := newStrictTokenLimitEvalCache(d.h.quota)
+	var (
+		capVal int64
+		action string
+	)
+	switch row.ScopeKind {
+	case store.UsageScopeKindAgent:
+		capVal, action, err = strictCache.resolveAgentDefaultByID(ctx, def.ID, row.ProjectScopeID)
+	case store.UsageScopeKindProject:
+		capVal, action, err = strictCache.resolveByID(ctx, def.ID, "", store.QuotaScopeProject, row.ScopeID)
+	case store.UsageScopeKindUser:
+		capVal, action, err = strictCache.resolveByID(ctx, def.ID, row.ScopeID, store.QuotaScopeSystem, "")
+	case store.UsageScopeKindUserProject:
+		capVal, action, err = strictCache.resolveByID(ctx, def.ID, row.ScopeID, store.QuotaScopeProject, row.ProjectScopeID)
+	case store.UsageScopeKindGroup:
+		bindingScope := store.QuotaScopeSystem
+		bindingScopeID := ""
+		if row.ProjectScopeID != "" {
+			bindingScope = store.QuotaScopeProject
+			bindingScopeID = row.ProjectScopeID
+		}
+		capVal, action, err = strictCache.resolveGroupByID(ctx, def.ID, row.ScopeID, bindingScope, bindingScopeID)
+	default:
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if capVal <= 0 || !usagequota.IsRunningWorkAction(action) {
+		return nil, nil
+	}
+
+	var consumed int64
+	if spec.CounterColumn == store.UsageBudgetCounterQuotaMillis {
+		projScope := row.ProjectScopeID
+		if row.ScopeKind == store.UsageScopeKindAgent {
+			projScope = ""
+		}
+		qSum, qErr := d.h.store.SumQuotaUsageWindow(
+			ctx, row.ScopeKind, row.ScopeID, projScope, row.WindowStartUTC, row.WindowEndUTC,
+		)
+		if qErr != nil {
+			return nil, qErr
+		}
+		if qSum != nil {
+			consumed = qSum.TotalWeightedMillis
+		}
+	} else if row.ScopeKind == store.UsageScopeKindGroup {
+		sum, sErr := d.h.store.SumUsageGroupRollupWindow(ctx, row.ScopeID, row.ProjectScopeID, row.WindowStartUTC, row.WindowEndUTC)
+		if sErr != nil {
+			return nil, sErr
+		}
+		consumed = budgetConsumedFromSum(spec.CounterColumn, sum)
+	} else {
+		counterScopeID := row.ScopeID
+		if row.ScopeKind == store.UsageScopeKindUserProject {
+			counterScopeID = row.ScopeID + ":" + row.ProjectScopeID
+		}
+		sum, sErr := d.h.store.SumUsageScopeCounterWindow(ctx, row.ScopeKind, counterScopeID, row.WindowStartUTC, row.WindowEndUTC)
+		if sErr != nil {
+			return nil, sErr
+		}
+		consumed = budgetConsumedFromSum(spec.CounterColumn, sum)
+	}
+	if consumed < capVal {
+		return nil, nil
+	}
+
+	return &usagequota.InterventionCrossing{
+		CrossingID:     fmt.Sprintf("reconcile:%s:%d", row.ID, row.StateVersion),
+		LimitDefID:     def.ID,
+		LimitName:      def.Name,
+		Unit:           spec.Unit,
+		ScopeKind:      row.ScopeKind,
+		ScopeID:        row.ScopeID,
+		ProjectScopeID: row.ProjectScopeID,
+		WindowStartUTC: row.WindowStartUTC.UTC(),
+		WindowEndUTC:   row.WindowEndUTC.UTC(),
+		Consumed:       consumed,
+		Cap:            capVal,
+		Action:         action,
+	}, nil
+}
+
+// ListRunningAgentsForReconcile performs a single pass over all running
+// non-shell agents, resolving each agent's run attribution once and — when
+// needGroups is true — batch-resolving effective group memberships for all
+// distinct billing users once via GetEffectiveGroupsForUsers.
+func (d *budgetInterventionDeps) ListRunningAgentsForReconcile(
+	ctx context.Context,
+	needGroups bool,
+) ([]usagequota.RunningAgentSnapshot, error) {
+	if d.h == nil || d.h.store == nil {
+		return nil, nil
+	}
+	var (
+		out      []usagequota.RunningAgentSnapshot
+		userSeen map[string]struct{}
+		userIDs  []string
+		cursor   string
+	)
+	if needGroups {
+		userSeen = make(map[string]struct{})
+	}
+	filter := store.AgentFilter{
+		Phase: string(state.PhaseRunning),
+	}
+	for {
+		res, err := d.h.store.ListAgents(ctx, filter, store.ListOptions{
+			Limit:          budgetAgentListPageSize,
+			Cursor:         cursor,
+			SkipTotalCount: true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list running agents for reconcile: %w", err)
+		}
+		for i := range res.Items {
+			a := res.Items[i]
+			if !a.DeletedAt.IsZero() || a.Phase != string(state.PhaseRunning) || isShellAgent(&a) || a.RunID == "" {
+				continue
+			}
+			var (
+				billingUserID string
+				generation    int
+			)
+			if attr, attrErr := d.h.store.GetRunAttribution(ctx, a.RunID); attrErr != nil {
+				if !errors.Is(attrErr, store.ErrNotFound) {
+					d.h.logger.Warn("quota intervention reconciler: failed to load run attribution",
+						"agent_id", a.ID, "run_id", a.RunID, "error", attrErr)
+				}
+			} else if attr != nil {
+				if attr.BillingUserID != nil {
+					billingUserID = *attr.BillingUserID
+				}
+				generation = attr.Generation
+			}
+			if needGroups && billingUserID != "" {
+				if _, ok := userSeen[billingUserID]; !ok {
+					userSeen[billingUserID] = struct{}{}
+					userIDs = append(userIDs, billingUserID)
+				}
+			}
+			out = append(out, usagequota.RunningAgentSnapshot{
+				Agent:         a,
+				Generation:    generation,
+				BillingUserID: billingUserID,
+			})
+		}
+		if res.NextCursor == "" || len(res.Items) == 0 {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	if needGroups && len(userIDs) > 0 {
+		effByUser, err := d.h.store.GetEffectiveGroupsForUsers(ctx, userIDs)
+		if err != nil {
+			return nil, fmt.Errorf("batch effective groups for reconcile: %w", err)
+		}
+		for i := range out {
+			if out[i].BillingUserID != "" {
+				out[i].GroupIDs = effByUser[out[i].BillingUserID]
+			}
+		}
+	}
+	return out, nil
 }

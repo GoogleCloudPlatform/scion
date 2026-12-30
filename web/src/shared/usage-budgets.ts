@@ -26,11 +26,20 @@ import { formatUsdMicros } from '../utils/usage-format.js';
 
 export type BudgetState = 'ok' | 'warn' | 'exhausted';
 
-export type TokenAction = 'pause_new' | 'suspend_and_pause' | 'notify_only';
+export type TokenAction = 'pause_new' | 'suspend_and_pause' | 'stop_and_pause' | 'notify_only';
 
 export type UnmeasuredHarnessPolicy = 'allow' | 'deny';
 
 export const DEFAULT_TOKEN_ACTION: TokenAction = 'pause_new';
+
+export function isBlockingTokenAction(action: string | null | undefined): boolean {
+  const normalized = action || DEFAULT_TOKEN_ACTION;
+  return (
+    normalized === 'pause_new' ||
+    normalized === 'suspend_and_pause' ||
+    normalized === 'stop_and_pause'
+  );
+}
 
 export const BUDGET_UNIT_TOKENS = 'tokens';
 export const BUDGET_UNIT_USD_MICROS = 'usd_micros';
@@ -197,10 +206,40 @@ export interface UsageBudgetEntry {
   as_of: string;
 }
 
+export type QuotaInterventionStatus = 'pending' | 'succeeded' | 'skipped' | 'cancelled' | 'failed';
+
+export interface QuotaInterventionRuleView {
+  limit_def_id: string;
+  limit_name: string;
+  scope_kind: string;
+  scope_id: string;
+  project_scope_id?: string;
+  window_start_utc: string;
+  action: string;
+}
+
+export interface QuotaInterventionView {
+  id: string;
+  run_id: string;
+  generation: number;
+  action: string;
+  status: string;
+  due_at: string;
+  noticed_action?: string;
+  notice_sent_at?: string | null;
+  attempt_count: number;
+  reason?: string;
+  updated_at: string;
+  rules?: QuotaInterventionRuleView[];
+  has_hidden_rules?: boolean;
+  hidden_rule_count?: number;
+}
+
 export interface UsageBudgetsResponse {
   scope: UsageScopeRef;
   as_of: string;
   budgets: UsageBudgetEntry[];
+  interventions?: QuotaInterventionView[];
 }
 
 export interface GroupBudgetMemberView {
@@ -258,6 +297,8 @@ export function tokenActionLabel(action: string | null | undefined): string {
       return 'Pause new launches';
     case 'suspend_and_pause':
       return 'Suspend & pause';
+    case 'stop_and_pause':
+      return 'Stop & pause';
     case 'notify_only':
       return 'Notify only';
     default:
@@ -269,6 +310,7 @@ export function tokenActionBadgeVariant(
   action: string | null | undefined
 ): 'primary' | 'danger' | 'neutral' {
   switch (action || DEFAULT_TOKEN_ACTION) {
+    case 'stop_and_pause':
     case 'suspend_and_pause':
       return 'danger';
     case 'notify_only':
@@ -276,6 +318,75 @@ export function tokenActionBadgeVariant(
     case 'pause_new':
     default:
       return 'primary';
+  }
+}
+
+export function tokenActionConsequence(action: string | null | undefined): string {
+  switch (action || DEFAULT_TOKEN_ACTION) {
+    case 'stop_and_pause':
+      return 'Gracefully stops running agents after a ~30s grace period (loses in-memory state; workspace is preserved) and blocks new launches.';
+    case 'suspend_and_pause':
+      return 'Suspends running agents after a ~30s grace period (resumable; preserves container state) and blocks new launches.';
+    case 'notify_only':
+      return 'Sends threshold alerts only; never blocks launches or interrupts running agents.';
+    case 'pause_new':
+    default:
+      return 'Blocks new launches only; running agents continue undisturbed.';
+  }
+}
+
+export function interventionStatusDisplay(status: string): {
+  variant: BudgetBadgeVariant | 'primary';
+  label: string;
+} {
+  switch (status) {
+    case 'pending':
+      return { variant: 'warning', label: 'Pending' };
+    case 'succeeded':
+      return { variant: 'success', label: 'Succeeded' };
+    case 'skipped':
+      return { variant: 'neutral', label: 'Skipped' };
+    case 'cancelled':
+      return { variant: 'neutral', label: 'Cancelled' };
+    case 'failed':
+      return { variant: 'danger', label: 'Failed' };
+    default:
+      return { variant: 'neutral', label: status || 'Unknown' };
+  }
+}
+
+export function formatInterventionReason(reason: string | null | undefined): string {
+  const trimmed = (reason || '').trim();
+  if (!trimmed) return '';
+  switch (trimmed) {
+    case 'never_suspend':
+      return 'Exempt from suspension (never_suspend)';
+    case 'system_stop_blocked':
+      return 'System stop blocked (system_stop_blocked)';
+    case 'no_runtime_broker':
+      return 'No runtime broker available (no_runtime_broker)';
+    case 'no_longer_applicable':
+      return 'No longer applicable (override, cap increase, rollover, or membership change)';
+    case 'run_changed':
+      return 'Agent run changed before dispatch (run_changed)';
+    case 'generation_changed':
+      return 'Agent generation changed before dispatch (generation_changed)';
+    case 'agent_deleted':
+      return 'Agent deleted before dispatch (agent_deleted)';
+    case 'feature_disabled':
+      return 'Operational quotas disabled (feature_disabled)';
+    case 'already_suspended':
+      return 'Agent was already suspended (already_suspended)';
+    case 'already_stopped':
+      return 'Agent was already stopped (already_stopped)';
+    default:
+      if (trimmed.startsWith('cannot_suspend')) {
+        return `Cannot suspend (${trimmed})`;
+      }
+      if (trimmed.startsWith('agent_not_running:')) {
+        return `Agent no longer running (${trimmed})`;
+      }
+      return trimmed;
   }
 }
 
@@ -728,7 +839,7 @@ export function isBudgetCanBlock(
   }
   const capBi = parseExactInt64(budget.cap_exact, budget.cap ?? 0);
   if (capBi <= 0n) return false;
-  if ((budget.token_action || DEFAULT_TOKEN_ACTION) === 'notify_only') return false;
+  if (!isBlockingTokenAction(budget.token_action)) return false;
   if (isOverrideActive(budget)) return false;
   return true;
 }
@@ -957,7 +1068,7 @@ export function isBudgetUnmeasuredDenyActive(
   if (!isUsdBudget(budget)) return false;
   if (unmeasuredPolicy !== 'deny') return false;
   if (budget.cap === null || budget.cap <= 0) return false;
-  if ((budget.token_action || DEFAULT_TOKEN_ACTION) === 'notify_only') return false;
+  if (!isBlockingTokenAction(budget.token_action)) return false;
   if (isOverrideActive(budget)) return false;
   return (budget.unpriced_events ?? 0) > 0;
 }
@@ -1315,6 +1426,13 @@ export function formatEntitlementPreview(params: {
     : `${params.amountLabel} per ${period}`;
 
   if (isBudgetResourceType(params.resourceType)) {
+    const normalizedAction = params.tokenAction || DEFAULT_TOKEN_ACTION;
+    if (normalizedAction === 'stop_and_pause') {
+      return `${who} ${where}: ${amountPart}. On exhaustion: ${action} — gracefully stops running agents after ~30s grace (loses in-memory state) and blocks new launches.`;
+    }
+    if (normalizedAction === 'suspend_and_pause') {
+      return `${who} ${where}: ${amountPart}. On exhaustion: ${action} — suspends running agents after ~30s grace (resumable) and blocks new launches.`;
+    }
     return `${who} ${where}: ${amountPart}. On exhaustion: ${action}.`;
   }
   return `${who} ${where}: ${amountPart}.`;

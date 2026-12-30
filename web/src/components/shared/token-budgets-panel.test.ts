@@ -858,4 +858,255 @@ describe('scion-token-budgets-panel', () => {
         .trim()
     ).toContain('1 excluded anomaly');
   });
+
+  it('renders stop_and_pause badge, next-threshold consequence, action consequence note, and collecting+can_block distinction', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.budgets = [
+      makeBudget({
+        id: 'b-stop-1',
+        limit_name: 'llm_units_per_project_week',
+        unit: 'quota_millis',
+        scope_kind: 'project',
+        scope_id: 'proj-atlas',
+        window_start_utc: '2026-12-28T00:00:00Z',
+        window_end_utc: '2027-01-04T00:00:00Z',
+        as_of: '2026-12-29T18:00:00Z',
+        consumed: 35_000,
+        consumed_exact: '35000',
+        cap: 40_000,
+        cap_exact: '40000',
+        token_action: 'stop_and_pause',
+        can_block: true,
+        collection_complete: false,
+        observation_started_at: '2026-12-29T00:00:00Z',
+        state: 'warn',
+      }),
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const actionBadge = el.shadowRoot?.querySelector('[data-testid="budget-action-badge"]');
+    expect(actionBadge?.textContent?.trim()).toBe('Stop & pause');
+    expect(actionBadge?.getAttribute('variant')).toBe('danger');
+
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="quota-pacing-next"]')?.textContent
+    ).toContain('100% — Stop & pause');
+    const consequenceNodesWithCollection = el.shadowRoot?.querySelectorAll(
+      '[data-testid="budget-action-consequence"]'
+    );
+    expect(consequenceNodesWithCollection?.length).toBe(1);
+    expect(consequenceNodesWithCollection?.[0]?.textContent).toContain('loses in-memory state');
+    expect(
+      el.shadowRoot?.querySelector(
+        '[data-testid="budget-collection-notice"] [data-testid="budget-action-consequence"]'
+      )
+    ).toBeNull();
+
+    // Collecting pool with can_block=true remains distinct without claiming exhaustion
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-collecting-badge"]')).not.toBeNull();
+    const enforcementBadge = el.shadowRoot?.querySelector(
+      '[data-testid="budget-enforcement-badge"]'
+    );
+    expect(enforcementBadge?.getAttribute('data-can-block')).toBe('true');
+    expect(
+      el.shadowRoot?.querySelector('[data-testid="budget-state-badge"]')?.getAttribute('data-state')
+    ).toBe('warn');
+
+    // Without collectionStatus, consequence note still renders exactly once
+    el.budgets = [
+      makeBudget({
+        id: 'b-stop-no-collection',
+        limit_name: 'llm_units_per_project_week',
+        unit: 'quota_millis',
+        scope_kind: 'project',
+        scope_id: 'proj-atlas',
+        window_start_utc: '2026-12-28T00:00:00Z',
+        window_end_utc: '2027-01-04T00:00:00Z',
+        as_of: '2026-12-29T18:00:00Z',
+        consumed: 35_000,
+        consumed_exact: '35000',
+        cap: 40_000,
+        cap_exact: '40000',
+        token_action: 'stop_and_pause',
+        can_block: true,
+        state: 'warn',
+      }),
+    ];
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('[data-testid="budget-collection-notice"]')).toBeNull();
+    const consequenceNodesWithoutCollection = el.shadowRoot?.querySelectorAll(
+      '[data-testid="budget-action-consequence"]'
+    );
+    expect(consequenceNodesWithoutCollection?.length).toBe(1);
+    expect(consequenceNodesWithoutCollection?.[0]?.textContent).toContain('loses in-memory state');
+  });
+
+  it('renders agent interventions across all statuses with countdown, reasons, visible+redacted rules, and ARIA semantics', async () => {
+    setFeatureFlag(TOKENOMICS_USAGE_LEDGER_FLAG, true);
+    setFeatureFlag(TOKENOMICS_TOKEN_BUDGETS_FLAG, true);
+    setFeatureFlag(TOKENOMICS_OPERATIONAL_QUOTAS_FLAG, true);
+
+    el = document.createElement('scion-token-budgets-panel') as ScionTokenBudgetsPanel;
+    el.asOf = '2026-12-29T18:00:15Z';
+    el.budgets = [];
+    el.interventions = [
+      {
+        id: 'iv-pending',
+        run_id: 'run-1',
+        generation: 1,
+        action: 'stop_and_pause',
+        status: 'pending',
+        due_at: '2026-12-29T18:00:45Z',
+        noticed_action: 'stop_and_pause',
+        notice_sent_at: '2026-12-29T18:00:15Z',
+        attempt_count: 0,
+        reason: '',
+        updated_at: '2026-12-29T18:00:15Z',
+        rules: [
+          {
+            limit_def_id: 'def-1',
+            limit_name: 'llm_units_per_project_week',
+            scope_kind: 'project',
+            scope_id: 'proj-atlas',
+            window_start_utc: '2026-12-28T00:00:00Z',
+            action: 'suspend_and_pause',
+          },
+        ],
+        has_hidden_rules: true,
+        hidden_rule_count: 2,
+      },
+      {
+        id: 'iv-skipped',
+        run_id: 'run-2',
+        generation: 1,
+        action: 'suspend_and_pause',
+        status: 'skipped',
+        due_at: '2026-12-29T17:00:45Z',
+        attempt_count: 1,
+        reason: 'never_suspend',
+        updated_at: '2026-12-29T17:00:46Z',
+      },
+      {
+        id: 'iv-cancelled',
+        run_id: 'run-3',
+        generation: 2,
+        action: 'stop_and_pause',
+        status: 'cancelled',
+        due_at: '2026-12-29T16:00:45Z',
+        attempt_count: 0,
+        reason: 'no_longer_applicable',
+        updated_at: '2026-12-29T16:00:30Z',
+      },
+      {
+        id: 'iv-failed',
+        run_id: 'run-4',
+        generation: 1,
+        action: 'suspend_and_pause',
+        status: 'failed',
+        due_at: '2026-12-29T15:00:45Z',
+        attempt_count: 3,
+        reason: 'cannot_suspend: broker timeout',
+        updated_at: '2026-12-29T15:01:30Z',
+      },
+      {
+        id: 'iv-succeeded',
+        run_id: 'run-5',
+        generation: 1,
+        action: 'stop_and_pause',
+        status: 'succeeded',
+        due_at: '2026-12-29T14:00:45Z',
+        attempt_count: 1,
+        reason: 'already_stopped',
+        updated_at: '2026-12-29T14:00:46Z',
+      },
+    ];
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    const section = el.shadowRoot?.querySelector('[data-testid="quota-interventions-section"]');
+    expect(section).not.toBeNull();
+    expect(section?.getAttribute('role')).toBe('region');
+    expect(section?.getAttribute('aria-label')).toBe('Quota Interventions');
+
+    const cards = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-testid="quota-intervention-card"]') ?? []
+    );
+    expect(cards).toHaveLength(5);
+
+    // Pending stop_and_pause card: grace countdown + UTC + notice + visible rule + redacted hidden rules
+    const pending = cards[0];
+    expect(pending.getAttribute('data-intervention-status')).toBe('pending');
+    expect(pending.getAttribute('data-intervention-action')).toBe('stop_and_pause');
+    expect(
+      pending.querySelector('[data-testid="intervention-action-badge"]')?.textContent?.trim()
+    ).toBe('Stop & pause');
+    expect(
+      pending.querySelector('[data-testid="intervention-status-badge"]')?.textContent?.trim()
+    ).toBe('Pending');
+    expect(
+      pending.querySelector('[data-testid="intervention-action-consequence"]')?.textContent
+    ).toContain('loses in-memory state');
+    const dueText = pending.querySelector('[data-testid="intervention-due-at"]')?.textContent ?? '';
+    expect(dueText).toContain('in 30s');
+    expect(dueText).toContain('UTC');
+    expect(pending.querySelector('[data-testid="intervention-notice"]')?.textContent).toContain(
+      'Stop & pause'
+    );
+    const rulesList = pending.querySelector('.intervention-rules-list');
+    expect(rulesList?.getAttribute('aria-label')).toBe('Triggering quota rules');
+    expect(pending.querySelector('[data-testid="intervention-rule-item"]')?.textContent).toContain(
+      'Shared Project Weekly Quota'
+    );
+    const hiddenItem = pending.querySelector('[data-testid="intervention-hidden-rules"]');
+    expect(hiddenItem?.textContent).toContain('+ 2 additional hidden restrictions');
+
+    // Skipped card
+    expect(
+      cards[1].querySelector('[data-testid="intervention-status-badge"]')?.textContent?.trim()
+    ).toBe('Skipped');
+    expect(cards[1].querySelector('[data-testid="intervention-reason"]')?.textContent).toContain(
+      'never_suspend'
+    );
+
+    // Cancelled card
+    expect(
+      cards[2].querySelector('[data-testid="intervention-status-badge"]')?.textContent?.trim()
+    ).toBe('Cancelled');
+    expect(cards[2].querySelector('[data-testid="intervention-reason"]')?.textContent).toContain(
+      'No longer applicable'
+    );
+
+    // Failed card
+    expect(
+      cards[3].querySelector('[data-testid="intervention-status-badge"]')?.textContent?.trim()
+    ).toBe('Failed');
+    expect(cards[3].querySelector('[data-testid="intervention-reason"]')?.textContent).toContain(
+      'cannot_suspend: broker timeout'
+    );
+    expect(cards[3].textContent).toContain('3 attempts');
+
+    // Succeeded card
+    expect(
+      cards[4].querySelector('[data-testid="intervention-status-badge"]')?.textContent?.trim()
+    ).toBe('Succeeded');
+    expect(cards[4].querySelector('[data-testid="intervention-reason"]')?.textContent).toContain(
+      'already_stopped'
+    );
+
+    // Responsive mobile styles exist in stylesheet (stacking without overflow)
+    const stylesText = Array.isArray((el.constructor as unknown as { styles?: unknown }).styles)
+      ? (el.constructor as unknown as { styles: Array<{ cssText: string }> }).styles
+          .map((s) => s.cssText)
+          .join('\n')
+      : String((el.constructor as unknown as { styles?: { cssText?: string } }).styles?.cssText);
+    expect(stylesText).toContain('@media (max-width: 480px)');
+    expect(stylesText).toContain('.intervention-top');
+    expect(stylesText).toContain('overflow-wrap: anywhere');
+  });
 });

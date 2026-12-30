@@ -240,6 +240,8 @@ type Tx struct {
 	ProjectWorkspaceMigration *ProjectWorkspaceMigrationClient
 	// QuotaAgentOrigin is the client for interacting with the QuotaAgentOrigin builders.
 	QuotaAgentOrigin *QuotaAgentOriginClient
+	// QuotaIntervention is the client for interacting with the QuotaIntervention builders.
+	QuotaIntervention *QuotaInterventionClient
 	// QuotaPoolObservation is the client for interacting with the QuotaPoolObservation builders.
 	QuotaPoolObservation *QuotaPoolObservationClient
 	// QuotaUsageDaily is the client for interacting with the QuotaUsageDaily builders.
@@ -617,6 +619,7 @@ func (tx *Tx) init() {
 	tx.ProjectVisitorRule = NewProjectVisitorRuleClient(tx.config)
 	tx.ProjectWorkspaceMigration = NewProjectWorkspaceMigrationClient(tx.config)
 	tx.QuotaAgentOrigin = NewQuotaAgentOriginClient(tx.config)
+	tx.QuotaIntervention = NewQuotaInterventionClient(tx.config)
 	tx.QuotaPoolObservation = NewQuotaPoolObservationClient(tx.config)
 	tx.QuotaUsageDaily = NewQuotaUsageDailyClient(tx.config)
 	tx.QuotaWeightHead = NewQuotaWeightHeadClient(tx.config)

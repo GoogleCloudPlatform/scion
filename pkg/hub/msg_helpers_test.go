@@ -114,6 +114,12 @@ var effectCallSiteClassifications = []effectCallSiteEntry{
 	{file: "token_budget_breach.go", function: "sendSuspendNotices", symbol: "dispatchWithBrokerRetry",
 		class: "exempt", reason: "hub-authored token budget exhaustion grace-period notice before suspend_and_pause; no user-controlled text or target"},
 
+	// token_budget_breach.go: SendAgentNotice — hub-authored operational quota
+	// exhaustion grace-period notice before suspend_and_pause/stop_and_pause;
+	// no user-controlled text or target.
+	{file: "token_budget_breach.go", function: "SendAgentNotice", symbol: "dispatchWithBrokerRetry",
+		class: "exempt", reason: "hub-authored quota exhaustion grace-period notice before suspend_and_pause/stop_and_pause; no user-controlled text or target"},
+
 	// messagebroker.go: publishDeliveryDeferred — derivative notice (design
 	// agent-reincarnate §3.7, O2 p2a-r1 review). Same shape as
 	// publishDeliveryFailed above: tells the original sender their message

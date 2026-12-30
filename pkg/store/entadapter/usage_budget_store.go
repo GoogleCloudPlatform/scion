@@ -374,6 +374,54 @@ func (s *UsageLedgerStore) ListOpenUsageBudgetStatesForUser(ctx context.Context,
 	return out, nil
 }
 
+// ListActiveExhaustedBudgetStates implements store.UsageBudgetStore.ListActiveExhaustedBudgetStates.
+func (s *UsageLedgerStore) ListActiveExhaustedBudgetStates(ctx context.Context, now time.Time, afterUpdatedAt *time.Time, afterID string, limit int) ([]*store.UsageBudgetState, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	atUTC := now.UTC().Truncate(time.Microsecond)
+	q := s.client.UsageBudgetState.Query().
+		Where(
+			usagebudgetstate.StateEQ(store.UsageBudgetStateExhausted),
+			usagebudgetstate.WindowEndUtcGT(atUTC),
+			usagebudgetstate.Or(
+				usagebudgetstate.OverrideUntilIsNil(),
+				usagebudgetstate.OverrideUntilLTE(atUTC),
+			),
+		)
+	if afterUpdatedAt != nil {
+		afterAt := afterUpdatedAt.UTC()
+		if afterID != "" {
+			afterUID, err := parseGetID(afterID)
+			if err != nil {
+				return nil, err
+			}
+			q = q.Where(usagebudgetstate.Or(
+				usagebudgetstate.UpdatedAtGT(afterAt),
+				usagebudgetstate.And(
+					usagebudgetstate.UpdatedAtEQ(afterAt),
+					usagebudgetstate.IDGT(afterUID),
+				),
+			))
+		} else {
+			q = q.Where(usagebudgetstate.UpdatedAtGT(afterAt))
+		}
+	}
+	q = q.Order(ent.Asc(usagebudgetstate.FieldUpdatedAt), ent.Asc(usagebudgetstate.FieldID))
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	rows, err := q.All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.UsageBudgetState, len(rows))
+	for i, r := range rows {
+		out[i] = entUsageBudgetStateToStore(r)
+	}
+	return out, nil
+}
+
 // CreateUsageBudgetState implements store.UsageBudgetStore.CreateUsageBudgetState.
 func (s *UsageLedgerStore) CreateUsageBudgetState(ctx context.Context, st *store.UsageBudgetState) (*store.UsageBudgetState, error) {
 	if st == nil {

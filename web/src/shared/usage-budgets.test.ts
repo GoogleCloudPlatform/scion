@@ -29,6 +29,7 @@ import {
   formatBudgetCoverageDetail,
   formatBudgetExact,
   formatEntitlementPreview,
+  formatInterventionReason,
   formatLimitDisplayName,
   formatMicrosToUsdInput,
   formatNotifiedThresholds,
@@ -36,6 +37,8 @@ import {
   formatQuotaUnitsInput,
   getCollectionStatus,
   getOperationalQuotaRuleShape,
+  interventionStatusDisplay,
+  isBlockingTokenAction,
   isBudgetCanBlock,
   isBudgetResourceType,
   isBudgetUnmeasuredDenyActive,
@@ -49,6 +52,9 @@ import {
   parseQuotaWeightDecimal,
   parseUsdToMicros,
   RESOURCE_TYPE_LLM_UNITS,
+  tokenActionBadgeVariant,
+  tokenActionConsequence,
+  tokenActionLabel,
   USAGE_BUDGET_THRESHOLD_BIT_100,
   USAGE_BUDGET_THRESHOLD_BIT_50,
   USAGE_BUDGET_THRESHOLD_BIT_80,
@@ -631,5 +637,106 @@ describe('BudgetForegroundPoller', () => {
     expect(onRefresh).toHaveBeenCalledTimes(3);
 
     poller.stop();
+  });
+});
+
+describe('stop_and_pause and intervention helpers', () => {
+  it('classifies blocking actions and formats stop_and_pause distinct from suspend_and_pause', () => {
+    expect(isBlockingTokenAction('pause_new')).toBe(true);
+    expect(isBlockingTokenAction('suspend_and_pause')).toBe(true);
+    expect(isBlockingTokenAction('stop_and_pause')).toBe(true);
+    expect(isBlockingTokenAction(undefined)).toBe(true);
+    expect(isBlockingTokenAction('notify_only')).toBe(false);
+
+    expect(tokenActionLabel('stop_and_pause')).toBe('Stop & pause');
+    expect(tokenActionBadgeVariant('stop_and_pause')).toBe('danger');
+    expect(tokenActionConsequence('stop_and_pause')).toContain('loses in-memory state');
+    expect(tokenActionConsequence('suspend_and_pause')).toContain('resumable');
+    expect(tokenActionConsequence('pause_new')).toContain('Blocks new launches only');
+    expect(tokenActionConsequence('notify_only')).toContain('alerts only');
+
+    const stopPreview = formatEntitlementPreview({
+      limitName: 'llm_units_per_project_week',
+      resourceType: RESOURCE_TYPE_LLM_UNITS,
+      subjectType: 'system_default',
+      subjectId: '',
+      scopeType: 'project',
+      scopeId: 'proj-atlas',
+      amountLabel: '40 units',
+      isUnlimited: false,
+      tokenAction: 'stop_and_pause',
+    });
+    expect(stopPreview).toContain('Stop & pause');
+    expect(stopPreview).toContain('loses in-memory state');
+    expect(stopPreview).toContain('~30s grace');
+
+    const suspendPreview = formatEntitlementPreview({
+      limitName: 'llm_units_per_project_week',
+      resourceType: RESOURCE_TYPE_LLM_UNITS,
+      subjectType: 'system_default',
+      subjectId: '',
+      scopeType: 'project',
+      scopeId: 'proj-atlas',
+      amountLabel: '40 units',
+      isUnlimited: false,
+      tokenAction: 'suspend_and_pause',
+    });
+    expect(suspendPreview).toContain('Suspend & pause');
+    expect(suspendPreview).toContain('resumable');
+  });
+
+  it('keeps can_block=true distinct from collection_complete=false for stop_and_pause rows', () => {
+    const budget: UsageBudgetEntry = {
+      id: 'b-stop-collecting',
+      limit_definition_id: 'def-1',
+      limit_name: 'llm_units_per_group_week',
+      unit: BUDGET_UNIT_QUOTA_MILLIS,
+      scope_kind: 'group',
+      scope_id: 'grp-research',
+      window_start_utc: '2026-12-28T00:00:00Z',
+      window_end_utc: '2027-01-04T00:00:00Z',
+      cap: 40_000,
+      cap_exact: '40000',
+      token_action: 'stop_and_pause',
+      consumed: 35_000,
+      consumed_exact: '35000',
+      can_block: true,
+      collection_complete: false,
+      had_gap: false,
+      state: 'warn',
+      thresholds_notified: 1,
+      override_until: null,
+      state_version: 1,
+      as_of: '2026-12-29T18:00:00Z',
+    };
+    expect(isBudgetCanBlock(budget)).toBe(true);
+    expect(getCollectionStatus(budget)?.collecting).toBe(true);
+    expect(computeWeeklyQuotaPacing(budget)?.nextThresholdConsequence).toBe('100% — Stop & pause');
+  });
+
+  it('maps intervention statuses and reasons cleanly', () => {
+    expect(interventionStatusDisplay('pending')).toEqual({ variant: 'warning', label: 'Pending' });
+    expect(interventionStatusDisplay('succeeded')).toEqual({
+      variant: 'success',
+      label: 'Succeeded',
+    });
+    expect(interventionStatusDisplay('skipped')).toEqual({ variant: 'neutral', label: 'Skipped' });
+    expect(interventionStatusDisplay('cancelled')).toEqual({
+      variant: 'neutral',
+      label: 'Cancelled',
+    });
+    expect(interventionStatusDisplay('failed')).toEqual({ variant: 'danger', label: 'Failed' });
+
+    expect(formatInterventionReason('never_suspend')).toContain('never_suspend');
+    expect(formatInterventionReason('cannot_suspend: unsupported')).toContain(
+      'cannot_suspend: unsupported'
+    );
+    expect(formatInterventionReason('no_longer_applicable')).toContain('No longer applicable');
+    expect(formatInterventionReason('system_stop_blocked')).toContain('system_stop_blocked');
+    expect(formatInterventionReason('agent_not_running:stopped')).toContain(
+      'agent_not_running:stopped'
+    );
+    expect(formatInterventionReason('already_stopped')).toContain('already_stopped');
+    expect(formatInterventionReason('')).toBe('');
   });
 });
