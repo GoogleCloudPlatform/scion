@@ -3203,6 +3203,12 @@ default_gcp_identity_mode: passthrough
     host: \"127.0.0.1\"
 ${ADMIN_EMAIL:+    admin_emails:
       - \"${ADMIN_EMAIL}\"}
+  broker:
+    instances:
+      - key: local-docker
+        name: Local Docker
+        runtime_target:
+          type: docker
   maintenance:
     deployment_tier: \"binary\"
     release_channel: \"${RELEASE_CHANNEL}\"
@@ -3915,6 +3921,12 @@ default_gcp_identity_mode: passthrough
     hub_name: \"${HUB_NAME}\"
 ${ADMIN_EMAIL:+    admin_emails:
       - \"${ADMIN_EMAIL}\"}
+  broker:
+    instances:
+      - key: local-docker
+        name: Local Docker
+        runtime_target:
+          type: docker
   maintenance:
     deployment_tier: \"binary\"
     release_channel: \"${RELEASE_CHANNEL}\"
