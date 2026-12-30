@@ -95,8 +95,40 @@ def _read_token(ctx: scion_harness.ProvisionContext, env_key: str) -> str:
     return os.environ.get(env_key, "")
 
 
+def _should_preserve_existing_json_file(staged_path: str, target_path: str) -> bool:
+    """Return True if target_path is already the staged file (broker mode) or a
+    newer, non-empty, regular valid-JSON file that should not be overwritten."""
+    if os.path.islink(target_path) or not os.path.isfile(target_path):
+        return False
+    try:
+        if staged_path and os.path.exists(staged_path) and os.path.samefile(staged_path, target_path):
+            return True
+    except OSError:
+        pass
+    if not staged_path or not os.path.exists(staged_path):
+        return False
+    try:
+        target_stat = os.stat(target_path)
+        staged_stat = os.stat(staged_path)
+    except OSError:
+        return False
+    if target_stat.st_size <= 0 or target_stat.st_mtime <= staged_stat.st_mtime:
+        return False
+    try:
+        with open(target_path, "r", encoding="utf-8") as f:
+            existing = f.read()
+        if not existing.strip():
+            return False
+        json.loads(existing)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return True
+
+
 def _write_auth_file(ctx: scion_harness.ProvisionContext) -> None:
     """Write ~/.grok/auth.json from a staged GROK_AUTH file secret."""
+    raw_staged = ctx.file_secret_files.get("GROK_AUTH", "")
+    staged_path = scion_harness.expand_path(raw_staged) if raw_staged else ""
     content = ctx.read_file_secret("GROK_AUTH")
     if not content:
         raise scion_harness.ProvisionError(
@@ -114,6 +146,9 @@ def _write_auth_file(ctx: scion_harness.ProvisionContext) -> None:
     config_dir = _grok_config_dir(ctx)
     os.makedirs(config_dir, exist_ok=True)
     target = os.path.join(config_dir, "auth.json")
+    if _should_preserve_existing_json_file(staged_path, target):
+        ctx.info(f"{target} already up to date; keeping existing auth file")
+        return
     tmp = target + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(content)

@@ -1799,5 +1799,75 @@ class WriteHooksTest(unittest.TestCase):
             )
 
 
+class TestCopilotConfigFilePreserve(unittest.TestCase):
+    """Layer 1 non-overwriting config.json guards in copilot/provision.py."""
+
+    def _make_ctx(self, home: str, staged_path: str) -> scion_harness.ProvisionContext:
+        bundle = os.path.join(home, ".scion", "harness")
+        os.makedirs(os.path.join(bundle, "inputs"), exist_ok=True)
+        os.makedirs(os.path.join(bundle, "outputs"), exist_ok=True)
+        with open(
+            os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8"
+        ) as f:
+            json.dump({"file_secret_files": {"COPILOT_CONFIG": staged_path}}, f)
+        return scion_harness.ProvisionContext(
+            "copilot",
+            {
+                "bundle_dir": bundle,
+                "agent_home": home,
+                "inputs_dir": os.path.join(bundle, "inputs"),
+                "outputs_dir": os.path.join(bundle, "outputs"),
+            },
+        )
+
+    def test_broker_mode_samefile_skips_rewrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_home = os.environ.get("HOME")
+            os.environ["HOME"] = tmp
+            try:
+                cfg_dir = os.path.join(tmp, ".copilot")
+                os.makedirs(cfg_dir, exist_ok=True)
+                target = os.path.join(cfg_dir, "config.json")
+                payload = '{"oauth_token": "refreshed"}'
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                orig_ino = os.stat(target).st_ino
+                provision._write_copilot_config_file(self._make_ctx(tmp, target))
+                self.assertEqual(os.stat(target).st_ino, orig_ino)
+                with open(target, "r", encoding="utf-8") as f:
+                    self.assertEqual(f.read(), payload)
+            finally:
+                if old_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = old_home
+
+    def test_local_mode_preserves_newer_valid_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_home = os.environ.get("HOME")
+            os.environ["HOME"] = tmp
+            try:
+                staged = os.path.join(tmp, "staged-copilot.json")
+                with open(staged, "w", encoding="utf-8") as f:
+                    f.write('{"oauth_token": "old"}')
+                os.utime(staged, (1_700_000_000, 1_700_000_000))
+
+                cfg_dir = os.path.join(tmp, ".copilot")
+                os.makedirs(cfg_dir, exist_ok=True)
+                target = os.path.join(cfg_dir, "config.json")
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write('{"oauth_token": "newer"}')
+                os.utime(target, (1_700_003_600, 1_700_003_600))
+
+                provision._write_copilot_config_file(self._make_ctx(tmp, staged))
+                with open(target, "r", encoding="utf-8") as f:
+                    self.assertEqual(json.loads(f.read())["oauth_token"], "newer")
+            finally:
+                if old_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = old_home
+
+
 if __name__ == "__main__":
     unittest.main()

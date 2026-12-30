@@ -289,6 +289,36 @@ def _read_installed_plugins(path: str) -> list[Any] | None:
     return plugins if isinstance(plugins, list) else None
 
 
+def _should_preserve_existing_json_file(staged_path: str, target_path: str) -> bool:
+    """Return True if target_path is already the staged file (broker mode) or a
+    newer, non-empty, regular valid-JSON file that should not be overwritten."""
+    if os.path.islink(target_path) or not os.path.isfile(target_path):
+        return False
+    try:
+        if staged_path and os.path.exists(staged_path) and os.path.samefile(staged_path, target_path):
+            return True
+    except OSError:
+        pass
+    if not staged_path or not os.path.exists(staged_path):
+        return False
+    try:
+        target_stat = os.stat(target_path)
+        staged_stat = os.stat(staged_path)
+    except OSError:
+        return False
+    if target_stat.st_size <= 0 or target_stat.st_mtime <= staged_stat.st_mtime:
+        return False
+    try:
+        with open(target_path, "r", encoding="utf-8") as f:
+            existing = f.read()
+        if not existing.strip():
+            return False
+        json.loads(existing)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return True
+
+
 def _write_copilot_config_file(ctx: scion_harness.ProvisionContext) -> None:
     """Write ~/.copilot/config.json from a staged COPILOT_CONFIG file secret.
 
@@ -316,6 +346,9 @@ def _write_copilot_config_file(ctx: scion_harness.ProvisionContext) -> None:
     config_dir = scion_harness.expand_path("~/.copilot")
     os.makedirs(config_dir, exist_ok=True)
     target = os.path.join(config_dir, "config.json")
+    if _should_preserve_existing_json_file(staged, target):
+        ctx.info(f"{target} already up to date; keeping existing config file")
+        return
     installed_plugins = _read_installed_plugins(target) if checked else None
     if installed_plugins is not None:
         try:
