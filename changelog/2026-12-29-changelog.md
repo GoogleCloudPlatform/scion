@@ -1,6 +1,6 @@
 # Release Notes (2026-12-29)
 
-This day's changes completed weekly operational quotas with admin, profile and CLI views, added session-start stall detection for harnesses, and introduced HTML artifact build packs, both behind new experiments. Interactive apps gained per-action confirmation and an optimistic-update helper, agents are charged against the broker budget, and Live gained a grouped catch-up recap.
+This day's changes completed weekly operational quotas with admin, profile and CLI views, added session-start stall detection for harnesses, and introduced HTML artifact build packs; the last two are behind new experiments. Interactive apps gained per-action confirmation and an optimistic-update helper, agents are charged against the broker budget, and Live gained a grouped catch-up recap.
 
 ## 🚀 Features
 * **Operational quotas: policy, UI and CLI (experimental)** (#8162): Under `tokenomics.operational_quotas`, quotas now cover day, week and month periods for every weighted scope, plus weekly raw-token and estimated-USD limits. Admins get a guided Quotas page that distinguishes per-member limits from limits shared by effective members, and a quota weights editor. Profile, project, group and agent views show pacing. `scion usage budgets` adds `--agent`, `--context-project` and `--explain`. Refusals list every limit that blocked the request.
