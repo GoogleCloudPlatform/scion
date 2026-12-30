@@ -74,6 +74,7 @@
     "pages/profile-slack.test.ts",
     "pages/profile-teams.test.ts",
     "pages/profile-telegram.test.ts",
+    "pages/voice-recall-chain.test.ts",
     "shared/schedule-exec.test.ts",
     "shared/step-list-editor.test.ts",
     "shared/step-trace.test.ts",
