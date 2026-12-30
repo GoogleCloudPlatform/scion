@@ -33,12 +33,14 @@ import (
 // old endless loop fails the test instead of hanging it (and eating memory).
 func deletePrefixResult(t *testing.T, gs *GCSStorage, prefix string) error {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- gs.DeletePrefix(context.Background(), prefix) }()
+	go func() { done <- gs.DeletePrefix(ctx, prefix) }()
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(10 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("DeletePrefix did not return within 10s: listing error is being retried forever")
 		return nil
 	}
