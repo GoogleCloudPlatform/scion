@@ -1818,6 +1818,10 @@ authDone:
 	// CLAUDE_CODE_USE_BEDROCK=0 cannot block supervisor.mergeEnvOverlay from
 	// applying provision.py's CLAUDE_CODE_USE_BEDROCK=1.
 	stripProvisionerOwnedBedrockToggle(&opts, authMeta)
+	// Intersect Hub-set PreserveIfNewer with the harness's declarative
+	// refreshable metadata so static file secrets (e.g. gcloud-adc, user TLS
+	// keys) are always overwritten on resume.
+	opts.ResolvedSecrets = filterPreserveIfNewerByAuthMeta(opts.ResolvedSecrets, authMeta)
 
 	// Unconditionally clear corrupted opts.HarnessAuth. This runs even when
 	// NoAuth is true (the auth block is skipped) to prevent re-persisting
@@ -5802,6 +5806,61 @@ func hasSatisfiedExistingAuth(auth *api.AuthConfig, authMeta *config.HarnessAuth
 	gcpSAAssigned := gcpMode == "assign" || gcpMode == "passthrough"
 
 	return harness.SatisfiedAuthType(authMeta, presentEnv, presentFileNames, presentFileFields, fileTargets, gcpSAAssigned) != ""
+}
+
+// filterPreserveIfNewerByAuthMeta intersects PreserveIfNewer on file secrets
+// with the harness's declarative refreshable metadata. Only file secrets
+// matching a required_files entry with Refreshable == true keep
+// PreserveIfNewer; all other secrets have PreserveIfNewer cleared so resume
+// staging overwrites them unconditionally.
+func filterPreserveIfNewerByAuthMeta(secrets []api.ResolvedSecret, authMeta *config.HarnessAuthMetadata) []api.ResolvedSecret {
+	if len(secrets) == 0 {
+		return secrets
+	}
+	var cloned []api.ResolvedSecret
+	for i, s := range secrets {
+		if !s.PreserveIfNewer {
+			continue
+		}
+		if s.Type == "file" && isRefreshableFileSecret(authMeta, s.Name, s.Target) {
+			continue
+		}
+		if cloned == nil {
+			cloned = append([]api.ResolvedSecret(nil), secrets...)
+		}
+		cloned[i].PreserveIfNewer = false
+	}
+	if cloned != nil {
+		return cloned
+	}
+	return secrets
+}
+
+func isRefreshableFileSecret(authMeta *config.HarnessAuthMetadata, name, target string) bool {
+	if authMeta == nil {
+		return false
+	}
+	normTarget := strings.TrimRight(target, "/")
+	for _, authType := range authMeta.Types {
+		for _, rf := range authType.RequiredFiles {
+			if !rf.Refreshable {
+				continue
+			}
+			if rf.Name != "" && rf.Name == name {
+				return true
+			}
+			if rf.TargetSuffix != "" {
+				suffix := strings.TrimRight(rf.TargetSuffix, "/")
+				if !strings.HasPrefix(suffix, "/") {
+					suffix = "/" + suffix
+				}
+				if strings.HasSuffix(normTarget, suffix) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // filterResolvedSecretsForResolvedAuth drops auth-candidate secrets that are

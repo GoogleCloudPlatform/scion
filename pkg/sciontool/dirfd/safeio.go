@@ -143,6 +143,45 @@ func ReadAtNoFollowStat(dirFd int, name string, max int64) ([]byte, Stat, error)
 	return data, st, nil
 }
 
+// ReadAtNoFollowInfo is ReadAtNoFollowStat that returns the os.FileInfo of the
+// same open descriptor, giving portable ModTime, Size, and Mode across Unix
+// operating systems without referencing OS-specific Stat_t timestamp fields.
+func ReadAtNoFollowInfo(dirFd int, name string, max int64) ([]byte, os.FileInfo, error) {
+	var st syscall.Stat_t
+	f, err := OpenAt(dirFd, name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("dirfd: open %s: %w", name, err)
+	}
+	defer func() { _ = f.Close() }()
+	if readAtPostOpenTestHook != nil {
+		readAtPostOpenTestHook(name)
+	}
+
+	if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
+		return nil, nil, fmt.Errorf("dirfd: stat %s: %w", name, err)
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Nlink != 1 {
+		if st.Mode&syscall.S_IFMT == syscall.S_IFREG && st.Nlink == 0 {
+			return nil, nil, fmt.Errorf("dirfd: %s: %w: %w", name, ErrNotSingleLinkRegular, ErrUnlinked)
+		}
+		return nil, nil, fmt.Errorf("dirfd: %s: %w", name, ErrNotSingleLinkRegular)
+	}
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, fmt.Errorf("dirfd: fstat %s: %w", name, err)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("dirfd: read %s: %w", name, err)
+	}
+	if int64(len(data)) > max {
+		return nil, nil, fmt.Errorf("dirfd: %s: %w", name, ErrTooLarge)
+	}
+	return data, info, nil
+}
+
 // readAtPostOpenTestHook, when non-nil, fires in ReadAtNoFollowStat right
 // after the open and before the fstat. It receives the leaf name, so a test
 // can remove or replace the file in that window and check how the open

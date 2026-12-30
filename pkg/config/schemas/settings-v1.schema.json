@@ -1526,6 +1526,7 @@
         },
         "skipped_when_gcp_service_account_assigned": { "type": "boolean" },
         "required": { "type": "boolean" },
+        "refreshable": { "type": "boolean" },
         "field": { "type": "string" }
       },
       "additionalProperties": false

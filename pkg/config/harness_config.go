@@ -401,13 +401,13 @@ func ApplyHarnessAuthTypeDefaults(e *HarnessConfigEntry) {
 	if e == nil || e.Auth == nil {
 		return
 	}
+	api.ApplyHarnessAuthMetadataDefaults(e.Auth)
 	if _, hasBedrock := e.Auth.Types["bedrock"]; !hasBedrock {
 		return
 	}
 	if e.Capabilities != nil && e.Capabilities.Auth.Bedrock.Support == "" {
 		e.Capabilities.Auth.Bedrock = api.CapabilityField{Support: api.SupportYes}
 	}
-	api.ApplyHarnessAuthMetadataDefaults(e.Auth)
 }
 
 // ParseHarnessConfigYAML unmarshals raw config.yaml bytes into a

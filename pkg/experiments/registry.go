@@ -707,6 +707,15 @@ const NeverSuspend = "lifecycle.never_suspend"
 // stall_reason="session_start_timeout"). Default off.
 const SessionStartStallDetection = "lifecycle.session_start_stall_detection"
 
+// PreserveRefreshedAuthOnResume gates non-overwriting resume staging for
+// refreshable OAuth file credentials (ptone/scion#13098). When on, resuming a
+// non-shell agent marks file secrets with PreserveIfNewer so the broker and
+// sciontool preserve a newer, valid in-container credential file for harnesses
+// whose required_files entry is marked refreshable, while human rotation of
+// the Hub secret (newer UpdatedAt) still overwrites stale in-container files.
+// Default off.
+const PreserveRefreshedAuthOnResume = "hub.preserve_refreshed_auth_on_resume"
+
 // AgentVersionSkewVisibility gates projecting the caller-scoped
 // agent_version_skew section and agent_image_version_mismatch attention items
 // in GET /api/v1/admin/health/summary (and scion doctor; ptone/scion#6858).
@@ -1842,6 +1851,17 @@ var compiled = []Experiment{
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#13099",
 		Owner:       "lifecycle",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        PreserveRefreshedAuthOnResume,
+		Title:       "Preserve refreshed harness auth files on resume",
+		Description: "Preserves newer, valid in-container OAuth credential files across agent resume for harnesses with refreshable auth file secrets instead of unconditionally overwriting them with the Hub's stored copy. Rotating the secret on the Hub (newer UpdatedAt) still overwrites stale in-container files. While off, resume staging unconditionally overwrites target files as before.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#13098",
+		Owner:       "auth",
 		ReviewBy:    "2027-06-30",
 	},
 	{

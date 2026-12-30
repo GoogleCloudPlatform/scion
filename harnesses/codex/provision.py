@@ -108,8 +108,40 @@ def _write_codex_auth_json(api_key: str) -> None:
     os.replace(tmp, target)
 
 
+def _should_preserve_existing_json_file(staged_path: str, target_path: str) -> bool:
+    """Return True if target_path is already the staged file (broker mode) or a
+    newer, non-empty, regular valid-JSON file that should not be overwritten."""
+    if os.path.islink(target_path) or not os.path.isfile(target_path):
+        return False
+    try:
+        if staged_path and os.path.exists(staged_path) and os.path.samefile(staged_path, target_path):
+            return True
+    except OSError:
+        pass
+    if not staged_path or not os.path.exists(staged_path):
+        return False
+    try:
+        target_stat = os.stat(target_path)
+        staged_stat = os.stat(staged_path)
+    except OSError:
+        return False
+    if target_stat.st_size <= 0 or target_stat.st_mtime <= staged_stat.st_mtime:
+        return False
+    try:
+        with open(target_path, "r", encoding="utf-8") as f:
+            existing = f.read()
+        if not existing.strip():
+            return False
+        json.loads(existing)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return True
+
+
 def _write_codex_auth_file(ctx: scion_harness.ProvisionContext) -> None:
     """Write ~/.codex/auth.json from a staged CODEX_AUTH file secret."""
+    raw_staged = ctx.file_secret_files.get("CODEX_AUTH", "")
+    staged_path = scion_harness.expand_path(raw_staged) if raw_staged else ""
     auth_content = _read_file_secret(ctx, "CODEX_AUTH")
     if not auth_content:
         return
@@ -124,6 +156,9 @@ def _write_codex_auth_file(ctx: scion_harness.ProvisionContext) -> None:
     auth_dir = scion_harness.expand_path("~/.codex")
     os.makedirs(auth_dir, exist_ok=True)
     target = os.path.join(auth_dir, "auth.json")
+    if _should_preserve_existing_json_file(staged_path, target):
+        ctx.info(f"{target} already up to date; keeping existing auth file")
+        return
     tmp = target + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(auth_content)

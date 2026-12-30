@@ -822,12 +822,14 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsForStart(ctx context.Context,
 			continue
 		}
 		result = append(result, ResolvedSecret{
-			Name:   sv.Name,
-			Type:   sv.SecretType,
-			Target: sv.Target,
-			Value:  sv.Value,
-			Source: sv.Scope,
-			Ref:    sv.SecretRef,
+			Name:      sv.Name,
+			Type:      sv.SecretType,
+			Target:    sv.Target,
+			Value:     sv.Value,
+			Source:    sv.Scope,
+			Ref:       sv.SecretRef,
+			UpdatedAt: sv.Updated,
+			Version:   sv.Version,
 		})
 	}
 	var avail []string
