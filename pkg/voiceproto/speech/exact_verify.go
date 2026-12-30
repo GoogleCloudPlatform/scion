@@ -138,7 +138,7 @@ func exactTokensInternal(s string, harden bool) []string {
 			if harden {
 				curApos = append(curApos, r)
 			}
-		case r == '.' && !isWord(prev) && (!harden || !isProseEllipsisDot(rs, i)) && unicode.IsDigit(next):
+		case r == '.' && !isWord(prev) && unicode.IsDigit(next) && (!harden || !isProseEllipsisDot(rs, i)):
 			flush()
 			cur = append(cur, r) // leading decimal: ".5" stays whole; prose ellipsis "Wait...1,000" flushes
 			if harden {

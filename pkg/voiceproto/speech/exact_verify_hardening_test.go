@@ -254,6 +254,19 @@ func TestVerifyExactTranscript_LongNumericSpans(t *testing.T) {
 	if got := VerifyExactTranscript(longCommas, "1 2"); got != VerifyMismatch {
 		t.Fatalf("long comma run vs space-separated = %q, want VerifyMismatch", got)
 	}
+
+	// Long dot runs (prose ellipsis and numeric dot run) stay linear.
+	longProseDots := "a" + strings.Repeat(".", 4096) + "5"
+	if got := VerifyExactTranscript(longProseDots, "a 5"); got != VerifyOK {
+		t.Fatalf("long prose dot run vs space-separated = %q, want VerifyOK", got)
+	}
+	longNumDots := "1" + strings.Repeat(".", 4096) + "5"
+	if got := VerifyExactTranscript(longNumDots, longNumDots); got != VerifyOK {
+		t.Fatalf("long numeric dot run self match = %q, want VerifyOK", got)
+	}
+	if got := VerifyExactTranscript(longNumDots, "1 5"); got != VerifyMismatch {
+		t.Fatalf("long numeric dot run vs space-separated = %q, want VerifyMismatch", got)
+	}
 }
 
 // TestVerifyExactTranscript_IsolatedFromOrdinaryVerifyTranscript confirms that
