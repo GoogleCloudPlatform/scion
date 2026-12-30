@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestVerifyExactTranscript_HardeningHomographsAndGrouping(t *testing.T) {
@@ -255,18 +256,39 @@ func TestVerifyExactTranscript_LongNumericSpans(t *testing.T) {
 		t.Fatalf("long comma run vs space-separated = %q, want VerifyMismatch", got)
 	}
 
-	// Long dot runs (prose ellipsis and numeric dot run) stay linear.
-	longProseDots := "a" + strings.Repeat(".", 4096) + "5"
-	if got := VerifyExactTranscript(longProseDots, "a 5"); got != VerifyOK {
-		t.Fatalf("long prose dot run vs space-separated = %q, want VerifyOK", got)
-	}
-	longNumDots := "1" + strings.Repeat(".", 4096) + "5"
-	if got := VerifyExactTranscript(longNumDots, longNumDots); got != VerifyOK {
-		t.Fatalf("long numeric dot run self match = %q, want VerifyOK", got)
-	}
-	if got := VerifyExactTranscript(longNumDots, "1 5"); got != VerifyMismatch {
-		t.Fatalf("long numeric dot run vs space-separated = %q, want VerifyMismatch", got)
-	}
+	// Long dot runs (prose ellipsis and numeric dot run) with a coarse 5s
+	// ceiling per case to guard against severe slowdown (not a proof of linear
+	// scaling). Inputs are built before timing and measured synchronously.
+	const maxDotRunDuration = 5 * time.Second
+	t.Run("prose_200k_dots", func(t *testing.T) {
+		longProseDots := "a" + strings.Repeat(".", 200_000) + "5"
+		start := time.Now()
+		got := VerifyExactTranscript(longProseDots, "a 5")
+		elapsed := time.Since(start)
+		if got != VerifyOK {
+			t.Fatalf("long prose dot run vs space-separated = %q, want VerifyOK", got)
+		}
+		t.Logf("prose_200k_dots elapsed=%s", elapsed)
+		if elapsed > maxDotRunDuration {
+			t.Fatalf("long prose dot run took %s, exceeds coarse %s slowdown guard", elapsed, maxDotRunDuration)
+		}
+	})
+	t.Run("numeric_200k_dots", func(t *testing.T) {
+		longNumDots := "1" + strings.Repeat(".", 200_000) + "5"
+		start := time.Now()
+		got := VerifyExactTranscript(longNumDots, "1 5")
+		elapsed := time.Since(start)
+		if got != VerifyMismatch {
+			t.Fatalf("long numeric dot run vs space-separated = %q, want VerifyMismatch", got)
+		}
+		t.Logf("numeric_200k_dots elapsed=%s", elapsed)
+		if elapsed > maxDotRunDuration {
+			t.Fatalf("long numeric dot run took %s, exceeds coarse %s slowdown guard", elapsed, maxDotRunDuration)
+		}
+		if got := VerifyExactTranscript(longNumDots, longNumDots); got != VerifyOK {
+			t.Fatalf("long numeric dot run self match = %q, want VerifyOK", got)
+		}
+	})
 }
 
 // TestVerifyExactTranscript_IsolatedFromOrdinaryVerifyTranscript confirms that
