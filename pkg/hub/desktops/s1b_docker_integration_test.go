@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,7 +47,28 @@ import (
 var (
 	validFullContainerIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	validS1BRunIDPattern        = regexp.MustCompile(`^s1b-[A-Za-z0-9][A-Za-z0-9._-]{7,59}$`)
+	unsafeRunNameChars          = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 )
+
+// runContainerNamePrefix derives the exact detection prefix emitted by
+// dockermgmt.ContainerName(runID, ...): "scion-desktop-<sanitized_24_seg>-".
+// Used strictly to veto occupied namespaces or residual containers — never
+// to establish cleanup authority or delete by prefix.
+func runContainerNamePrefix(runID string) string {
+	cleaned := unsafeRunNameChars.ReplaceAllString(runID, "-")
+	cleaned = strings.Trim(cleaned, ".-_")
+	if cleaned == "" {
+		cleaned = "x"
+	}
+	if len(cleaned) > 24 {
+		cleaned = cleaned[:24]
+		cleaned = strings.TrimRight(cleaned, ".-_")
+		if cleaned == "" {
+			cleaned = "x"
+		}
+	}
+	return "scion-desktop-" + cleaned + "-"
+}
 
 // ownedIDLedger records ONLY full 64-hex container IDs returned by HTTP 201
 // creation receipts from this run (never observed conflict IDs).
@@ -230,13 +252,13 @@ func (d *rawDockerHelper) listRunOccupants(ctx context.Context, runID string) ([
 	if err != nil {
 		return nil, err
 	}
-	namePrefix := "/scion-desktop-" + runID + "-"
+	namePrefix := runContainerNamePrefix(runID)
 	var out []daemonContainerRow
 	for _, c := range all {
 		matched := c.Labels[dockermgmt.LabelRunID] == runID
 		if !matched {
 			for _, n := range c.Names {
-				if strings.HasPrefix(n, namePrefix) {
+				if strings.HasPrefix(strings.TrimPrefix(n, "/"), namePrefix) {
 					matched = true
 					break
 				}
@@ -1276,4 +1298,179 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 	rawReport, err := json.MarshalIndent(report, "", "  ")
 	require.NoError(t, err)
 	fmt.Printf("S1B_RESULT_JSON_BEGIN\n%s\nS1B_RESULT_JSON_END\n", string(rawReport))
+}
+
+// TestS1B_RunOccupantNamePrefixParityOffline verifies runContainerNamePrefix,
+// listRunOccupants, and verifiedCleanup against actual dockermgmt.ContainerName
+// outputs over a local Unix-socket mock Docker Engine (no Docker daemon needed).
+func TestS1B_RunOccupantNamePrefixParityOffline(t *testing.T) {
+	const testImage = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	newMockUnixEngine := func(t *testing.T, initial []daemonContainerRow) (string, *[]string, *sync.Mutex) {
+		t.Helper()
+		var mu sync.Mutex
+		rows := append([]daemonContainerRow(nil), initial...)
+		var deletes []string
+
+		sockPath := filepath.Join(t.TempDir(), "docker.sock")
+		ln, err := net.Listen("unix", sockPath)
+		require.NoError(t, err)
+
+		srv := &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/json"):
+					_ = json.NewEncoder(w).Encode(rows)
+				case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/containers/"):
+					id := strings.TrimPrefix(r.URL.Path, "/v1.45/containers/")
+					deletes = append(deletes, id)
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/json"):
+					id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1.45/containers/"), "/json")
+					for _, row := range rows {
+						if row.ID == id {
+							_ = json.NewEncoder(w).Encode(map[string]any{
+								"Id":     row.ID,
+								"Image":  row.Image,
+								"Config": map[string]any{"Labels": row.Labels},
+							})
+							return
+						}
+					}
+					w.WriteHeader(http.StatusNotFound)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}),
+		}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() {
+			_ = srv.Close()
+			_ = ln.Close()
+		})
+		return sockPath, &deletes, &mu
+	}
+
+	t.Run("prefix_parity_with_container_name", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			runID        string
+			containerRun string
+			withSlash    bool
+			wantMatch    bool
+		}{
+			{
+				name:         "real_cloud_build_uuid",
+				runID:        "s1b-12345678-1234-4000-8000-123456789abc",
+				containerRun: "s1b-12345678-1234-4000-8000-123456789abc",
+				withSlash:    true,
+				wantMatch:    true,
+			},
+			{
+				name:         "exact_position_24_hyphen",
+				runID:        "s1b-abcdefghijklmnopqrs-uvwx-yz",
+				containerRun: "s1b-abcdefghijklmnopqrs-uvwx-yz",
+				withSlash:    true,
+				wantMatch:    true,
+			},
+			{
+				name:         "short_id_le_24_chars",
+				runID:        "s1b-abcd1234",
+				containerRun: "s1b-abcd1234",
+				withSlash:    false,
+				wantMatch:    true,
+			},
+			{
+				name:         "repeated_trailing_hyphens_at_24_boundary",
+				runID:        "s1b-abcdefghijklmnopqr--uvwx",
+				containerRun: "s1b-abcdefghijklmnopqr--uvwx",
+				withSlash:    true,
+				wantMatch:    true,
+			},
+			{
+				name:         "unrelated_prefix_negative_control",
+				runID:        "s1b-12345678-1234-4000-8000-123456789abc",
+				containerRun: "s1b-other999999",
+				withSlash:    true,
+				wantMatch:    false,
+			},
+			{
+				name:         "same_24_char_prefix_distinct_full_run_id_collision",
+				runID:        "s1b-12345678-1234-4000-8000-bbbbbbbbbbbb",
+				containerRun: "s1b-12345678-1234-4000-8000-aaaaaaaaaaaa",
+				withSlash:    true,
+				wantMatch:    true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cname := dockermgmt.ContainerName(tc.containerRun, "alloc-1")
+				if tc.withSlash {
+					cname = "/" + cname
+				}
+				foreignID := strings.Repeat("a", 64)
+				sock, deletes, mu := newMockUnixEngine(t, []daemonContainerRow{{
+					ID:     foreignID,
+					Names:  []string{cname},
+					Image:  testImage,
+					Labels: map[string]string{}, // empty labels: prove match is strictly via name-prefix parity
+				}})
+
+				raw := newRawDockerHelper(sock, newOwnedIDLedger(""))
+				occupants, err := raw.listRunOccupants(context.Background(), tc.runID)
+				require.NoError(t, err)
+				if tc.wantMatch {
+					require.Len(t, occupants, 1, "expected name %q to match prefix %q", cname, runContainerNamePrefix(tc.runID))
+					assert.Equal(t, foreignID, occupants[0].ID)
+				} else {
+					assert.Empty(t, occupants, "expected unrelated name %q not to match prefix %q", cname, runContainerNamePrefix(tc.runID))
+				}
+
+				mu.Lock()
+				assert.Empty(t, *deletes, "listRunOccupants must never issue DELETE")
+				mu.Unlock()
+			})
+		}
+	})
+
+	t.Run("preflight_and_cleanup_veto_without_deleting_foreign_occupant", func(t *testing.T) {
+		// Distinct full run IDs sharing the exact same 24-char sanitized prefix.
+		foreignRun := "s1b-12345678-1234-4000-8000-aaaaaaaaaaaa"
+		ourRun := "s1b-12345678-1234-4000-8000-bbbbbbbbbbbb"
+		foreignID := strings.Repeat("b", 64)
+		foreignName := "/" + dockermgmt.ContainerName(foreignRun, "alloc-foreign")
+
+		sock, deletes, mu := newMockUnixEngine(t, []daemonContainerRow{{
+			ID:    foreignID,
+			Names: []string{foreignName},
+			Image: testImage,
+			// Foreign container carries its own run label (not ourRun).
+			Labels: map[string]string{
+				dockermgmt.LabelManaged: "true",
+				dockermgmt.LabelRunID:   foreignRun,
+			},
+		}})
+
+		ledger := newOwnedIDLedger("")
+		raw := newRawDockerHelper(sock, ledger)
+
+		// 1. Preflight detects the colliding prefix and vetoes without deleting.
+		pre, err := raw.listRunOccupants(context.Background(), ourRun)
+		require.NoError(t, err)
+		require.Len(t, pre, 1)
+		assert.Equal(t, foreignID, pre[0].ID)
+
+		// 2. Between-fixture / post-cleanup verifiedCleanup rejects unrecorded
+		//    name-prefix occupant and issues ZERO DELETE calls.
+		err = raw.verifiedCleanup(context.Background(), ourRun, testImage)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unrecorded/foreign container")
+
+		mu.Lock()
+		assert.Empty(t, *deletes, "foreign name-prefix occupant must NEVER be deleted")
+		mu.Unlock()
+	})
 }
