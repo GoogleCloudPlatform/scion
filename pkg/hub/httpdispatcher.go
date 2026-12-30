@@ -750,6 +750,14 @@ func (d *HTTPAgentDispatcher) preserveRefreshedAuthOnResumeEnabled() bool {
 	return d.preserveRefreshedAuthOnResumeEnabledProvider()
 }
 
+// shouldPreserveRefreshedAuthOnResume reports whether file secrets on this
+// dispatch should carry PreserveIfNewer=true: only on resume dispatches when
+// hub.preserve_refreshed_auth_on_resume is enabled and the target agent is not
+// a shell execution container.
+func (d *HTTPAgentDispatcher) shouldPreserveRefreshedAuthOnResume(agent *store.Agent, resume bool) bool {
+	return resume && d.preserveRefreshedAuthOnResumeEnabled() && !isShellAgent(agent)
+}
+
 // applyPreserveIfNewerForResume returns secrets with PreserveIfNewer=true on
 // file-type entries when preserve is true. Non-file secrets and non-resume /
 // shell / experiment-off dispatches leave the slice unchanged.
@@ -5101,7 +5109,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	envClassifications := startEnv.classifications
 	resolvedSecrets := applyPreserveIfNewerForResume(
 		startEnv.secrets,
-		resume && d.preserveRefreshedAuthOnResumeEnabled() && !isShellAgent(agent),
+		d.shouldPreserveRefreshedAuthOnResume(agent, resume),
 	)
 	projectInfo := startEnv.projectInfo
 	projectPath := projectInfo.projectPath

@@ -2167,14 +2167,23 @@ class TestSeedConfigFeedbackSuppression(unittest.TestCase):
 class TestCodexAuthFilePreserve(unittest.TestCase):
     """Layer 1 non-overwriting auth.json guards in codex/provision.py."""
 
-    def _make_ctx(self, home: str, staged_path: str) -> scion_harness.ProvisionContext:
+    def _make_ctx(
+        self,
+        home: str,
+        staged_path: str,
+        *,
+        preserve_if_newer_files: list[str] | None = None,
+    ) -> scion_harness.ProvisionContext:
         bundle = os.path.join(home, ".scion", "harness")
         os.makedirs(os.path.join(bundle, "inputs"), exist_ok=True)
         os.makedirs(os.path.join(bundle, "outputs"), exist_ok=True)
+        candidates: dict[str, Any] = {"file_secret_files": {"CODEX_AUTH": staged_path}}
+        if preserve_if_newer_files is not None:
+            candidates["preserve_if_newer_files"] = preserve_if_newer_files
         with open(
             os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8"
         ) as f:
-            json.dump({"file_secret_files": {"CODEX_AUTH": staged_path}}, f)
+            json.dump(candidates, f)
         return scion_harness.ProvisionContext(
             "codex",
             {
@@ -2201,7 +2210,26 @@ class TestCodexAuthFilePreserve(unittest.TestCase):
             with open(target, "r", encoding="utf-8") as f:
                 self.assertEqual(f.read(), payload)
 
-    def test_local_mode_preserves_newer_valid_json(self) -> None:
+    def test_local_mode_overwrites_newer_target_when_flag_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+            staged = os.path.join(tmp, "staged-codex-auth.json")
+            with open(staged, "w", encoding="utf-8") as f:
+                f.write('{"access_token": "staged-value"}')
+            os.utime(staged, (1_700_000_000, 1_700_000_000))
+
+            auth_dir = os.path.join(tmp, ".codex")
+            os.makedirs(auth_dir, exist_ok=True)
+            target = os.path.join(auth_dir, "auth.json")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write('{"access_token": "newer-local"}')
+            os.utime(target, (1_700_003_600, 1_700_003_600))
+
+            ctx = self._make_ctx(tmp, staged)
+            provision._write_codex_auth_file(ctx)
+            with open(target, "r", encoding="utf-8") as f:
+                self.assertEqual(json.loads(f.read())["access_token"], "staged-value")
+
+    def test_local_mode_preserves_newer_valid_json_when_flag_set(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
             staged = os.path.join(tmp, "staged-codex-auth.json")
             with open(staged, "w", encoding="utf-8") as f:
@@ -2215,12 +2243,12 @@ class TestCodexAuthFilePreserve(unittest.TestCase):
                 f.write('{"access_token": "newer-refreshed"}')
             os.utime(target, (1_700_003_600, 1_700_003_600))
 
-            ctx = self._make_ctx(tmp, staged)
+            ctx = self._make_ctx(tmp, staged, preserve_if_newer_files=["CODEX_AUTH"])
             provision._write_codex_auth_file(ctx)
             with open(target, "r", encoding="utf-8") as f:
                 self.assertEqual(json.loads(f.read())["access_token"], "newer-refreshed")
 
-    def test_local_mode_overwrites_older_target(self) -> None:
+    def test_local_mode_overwrites_older_target_when_flag_set(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
             staged = os.path.join(tmp, "staged-codex-auth.json")
             with open(staged, "w", encoding="utf-8") as f:
@@ -2234,29 +2262,35 @@ class TestCodexAuthFilePreserve(unittest.TestCase):
                 f.write('{"access_token": "stale-local"}')
             os.utime(target, (1_700_000_000, 1_700_000_000))
 
-            ctx = self._make_ctx(tmp, staged)
+            ctx = self._make_ctx(tmp, staged, preserve_if_newer_files=["CODEX_AUTH"])
             provision._write_codex_auth_file(ctx)
             with open(target, "r", encoding="utf-8") as f:
                 self.assertEqual(json.loads(f.read())["access_token"], "rotated-staged")
 
-    def test_local_mode_overwrites_corrupt_newer_target(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
-            staged = os.path.join(tmp, "staged-codex-auth.json")
-            with open(staged, "w", encoding="utf-8") as f:
-                f.write('{"access_token": "valid-staged"}')
-            os.utime(staged, (1_700_000_000, 1_700_000_000))
+    def test_local_mode_overwrites_corrupt_oversized_and_deep_json_target(self) -> None:
+        payloads = [
+            '{"access_token": truncated',
+            '{"pad": "' + ("a" * (65 * 1024)) + '"}',
+            ("[" * 2000) + ("]" * 2000),
+        ]
+        for bad in payloads:
+            with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+                staged = os.path.join(tmp, "staged-codex-auth.json")
+                with open(staged, "w", encoding="utf-8") as f:
+                    f.write('{"access_token": "valid-staged"}')
+                os.utime(staged, (1_700_000_000, 1_700_000_000))
 
-            auth_dir = os.path.join(tmp, ".codex")
-            os.makedirs(auth_dir, exist_ok=True)
-            target = os.path.join(auth_dir, "auth.json")
-            with open(target, "w", encoding="utf-8") as f:
-                f.write('{"access_token": truncated')
-            os.utime(target, (1_700_003_600, 1_700_003_600))
+                auth_dir = os.path.join(tmp, ".codex")
+                os.makedirs(auth_dir, exist_ok=True)
+                target = os.path.join(auth_dir, "auth.json")
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(bad)
+                os.utime(target, (1_700_003_600, 1_700_003_600))
 
-            ctx = self._make_ctx(tmp, staged)
-            provision._write_codex_auth_file(ctx)
-            with open(target, "r", encoding="utf-8") as f:
-                self.assertEqual(json.loads(f.read())["access_token"], "valid-staged")
+                ctx = self._make_ctx(tmp, staged, preserve_if_newer_files=["CODEX_AUTH"])
+                provision._write_codex_auth_file(ctx)
+                with open(target, "r", encoding="utf-8") as f:
+                    self.assertEqual(json.loads(f.read())["access_token"], "valid-staged")
 
 
 if __name__ == "__main__":

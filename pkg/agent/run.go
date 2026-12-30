@@ -1717,8 +1717,15 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			}
 			return nil, fmt.Errorf("auth validation failed: %w", err)
 		}
+		// Intersect Hub-set PreserveIfNewer with the harness's declarative
+		// refreshable metadata before ApplyAuthSettings so auth-candidates.json
+		// carries the exact filtered set of preserve-if-newer file secrets.
+		opts.ResolvedSecrets = filterPreserveIfNewerByAuthMeta(opts.ResolvedSecrets, authMeta)
 		// Allow harnesses to update their native settings files (e.g. Gemini settings.json)
 		if applier, ok := h.(api.AuthSettingsApplier); ok {
+			if cs, isContainerScript := h.(*harness.ContainerScriptHarness); isContainerScript {
+				cs.SetPreserveIfNewerFiles(preserveIfNewerFileNames(opts.ResolvedSecrets))
+			}
 			if err := applier.ApplyAuthSettings(agentHome, resolved); err != nil {
 				return nil, fmt.Errorf("failed to apply auth settings: %w", err)
 			}
@@ -5834,6 +5841,16 @@ func filterPreserveIfNewerByAuthMeta(secrets []api.ResolvedSecret, authMeta *con
 		return cloned
 	}
 	return secrets
+}
+
+func preserveIfNewerFileNames(secrets []api.ResolvedSecret) []string {
+	var names []string
+	for _, s := range secrets {
+		if s.Type == "file" && s.PreserveIfNewer && s.Name != "" {
+			names = append(names, s.Name)
+		}
+	}
+	return names
 }
 
 func isRefreshableFileSecret(authMeta *config.HarnessAuthMetadata, name, target string) bool {

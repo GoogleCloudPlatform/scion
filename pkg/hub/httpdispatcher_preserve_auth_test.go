@@ -69,21 +69,7 @@ func TestApplyPreserveIfNewerForResume(t *testing.T) {
 		}
 	})
 
-	t.Run("dispatcher experiment gate and shell exclusion", func(t *testing.T) {
-		d := &HTTPAgentDispatcher{}
-		if d.preserveRefreshedAuthOnResumeEnabled() {
-			t.Fatal("nil provider must default to disabled")
-		}
-		enabled := false
-		d.SetPreserveRefreshedAuthOnResumeEnabledProvider(func() bool { return enabled })
-		if d.preserveRefreshedAuthOnResumeEnabled() {
-			t.Fatal("disabled provider returned true")
-		}
-		enabled = true
-		if !d.preserveRefreshedAuthOnResumeEnabled() {
-			t.Fatal("enabled provider returned false")
-		}
-
+	t.Run("production dispatch gate checks resume, experiment, and shell exclusion", func(t *testing.T) {
 		normalAgent := &store.Agent{
 			ID:            "a-codex",
 			AppliedConfig: &store.AgentAppliedConfig{HarnessConfig: "codex"},
@@ -93,20 +79,68 @@ func TestApplyPreserveIfNewerForResume(t *testing.T) {
 			AppliedConfig: &store.AgentAppliedConfig{HarnessConfig: "shell"},
 		}
 
-		// Resume + experiment on + non-shell -> enabled
-		gotNormal := applyPreserveIfNewerForResume(base, true && d.preserveRefreshedAuthOnResumeEnabled() && !isShellAgent(normalAgent))
-		if !gotNormal[0].PreserveIfNewer {
-			t.Error("normal agent on resume with experiment on should preserve file secret")
+		cases := []struct {
+			name         string
+			provider     func() bool
+			agent        *store.Agent
+			resume       bool
+			wantPreserve bool
+		}{
+			{
+				name:         "nil provider fails closed",
+				provider:     nil,
+				agent:        normalAgent,
+				resume:       true,
+				wantPreserve: false,
+			},
+			{
+				name:         "experiment disabled fails closed",
+				provider:     func() bool { return false },
+				agent:        normalAgent,
+				resume:       true,
+				wantPreserve: false,
+			},
+			{
+				name:         "fresh start (resume=false) disables preserve",
+				provider:     func() bool { return true },
+				agent:        normalAgent,
+				resume:       false,
+				wantPreserve: false,
+			},
+			{
+				name:         "shell harness excluded even on resume with experiment on",
+				provider:     func() bool { return true },
+				agent:        shellAgent,
+				resume:       true,
+				wantPreserve: false,
+			},
+			{
+				name:         "resume + experiment on + non-shell enables preserve",
+				provider:     func() bool { return true },
+				agent:        normalAgent,
+				resume:       true,
+				wantPreserve: true,
+			},
 		}
-		// Fresh start (resume=false) -> disabled
-		gotFresh := applyPreserveIfNewerForResume(base, false && d.preserveRefreshedAuthOnResumeEnabled() && !isShellAgent(normalAgent))
-		if gotFresh[0].PreserveIfNewer {
-			t.Error("fresh start (resume=false) must not preserve file secret")
-		}
-		// Shell agent on resume -> disabled
-		gotShell := applyPreserveIfNewerForResume(base, true && d.preserveRefreshedAuthOnResumeEnabled() && !isShellAgent(shellAgent))
-		if gotShell[0].PreserveIfNewer {
-			t.Error("shell agent must not preserve file secret")
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				d := &HTTPAgentDispatcher{}
+				if tc.provider != nil {
+					d.SetPreserveRefreshedAuthOnResumeEnabledProvider(tc.provider)
+				}
+				gotGate := d.shouldPreserveRefreshedAuthOnResume(tc.agent, tc.resume)
+				if gotGate != tc.wantPreserve {
+					t.Fatalf("shouldPreserveRefreshedAuthOnResume() = %v, want %v", gotGate, tc.wantPreserve)
+				}
+				gotSecrets := applyPreserveIfNewerForResume(base, gotGate)
+				if gotSecrets[0].PreserveIfNewer != tc.wantPreserve {
+					t.Errorf("file secret PreserveIfNewer = %v, want %v", gotSecrets[0].PreserveIfNewer, tc.wantPreserve)
+				}
+				if gotSecrets[1].PreserveIfNewer {
+					t.Error("env secret must never have PreserveIfNewer=true")
+				}
+			})
 		}
 	})
 }

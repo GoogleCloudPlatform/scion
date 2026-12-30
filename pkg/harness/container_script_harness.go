@@ -74,6 +74,36 @@ type ContainerScriptHarness struct {
 	// own resolution, before recorded secrets were merged, satisfied the
 	// selected auth type (FreshResolutionSatisfiedAuth).
 	freshResolutionSatisfiedAuth bool
+
+	// preserveIfNewerFiles lists file-secret names that the broker marked
+	// PreserveIfNewer for this resume dispatch. Written into
+	// auth-candidates.json when non-empty so container-side provisioners
+	// gate local-mode mtime preservation on the same flag.
+	preserveIfNewerFiles []string
+}
+
+// SetPreserveIfNewerFiles records the file-secret names opted into
+// non-overwriting resume staging so ApplyAuthSettings can surface them in
+// auth-candidates.json.
+func (c *ContainerScriptHarness) SetPreserveIfNewerFiles(names []string) {
+	if len(names) == 0 {
+		c.preserveIfNewerFiles = nil
+		return
+	}
+	seen := make(map[string]struct{}, len(names))
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if n == "" {
+			continue
+		}
+		if _, dup := seen[n]; dup {
+			continue
+		}
+		seen[n] = struct{}{}
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	c.preserveIfNewerFiles = out
 }
 
 // SetRecordedSecrets tells ApplyAuthSettings which secret files the control
@@ -1024,6 +1054,9 @@ func (c *ContainerScriptHarness) ApplyAuthSettings(agentHome string, resolved *a
 		"env_secret_files":  envSecretFiles,
 		"file_secret_files": fileSecretFiles,
 		"files":             fileMappingsToJSON(resolved.Files),
+	}
+	if len(c.preserveIfNewerFiles) > 0 {
+		payload["preserve_if_newer_files"] = c.preserveIfNewerFiles
 	}
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
