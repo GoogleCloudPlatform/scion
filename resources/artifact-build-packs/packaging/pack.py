@@ -285,21 +285,28 @@ def check_no_archives(root: pathlib.Path) -> list[str]:
                 violations.append(f"filesystem: {p.relative_to(root).as_posix()}")
 
     # If inside a Git repository, also verify no generated archives are tracked under root.
-    git_check = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
-        capture_output=True,
-        text=True,
-    )
-    if git_check.returncode == 0 and git_check.stdout.strip() == "true":
-        ls_files = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--", "*.tgz", "*.tar.gz"],
+    try:
+        git_check = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
             capture_output=True,
             text=True,
-            check=True,
         )
-        for line in ls_files.stdout.splitlines():
-            if line.strip():
-                violations.append(f"git-tracked: {line.strip()}")
+        if git_check.returncode == 0 and git_check.stdout.strip() == "true":
+            ls_files = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "--", "*.tgz", "*.tar.gz"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            for line in ls_files.stdout.splitlines():
+                if line.strip():
+                    violations.append(f"git-tracked: {line.strip()}")
+    except FileNotFoundError:
+        print(
+            "WARNING: git not found on PATH; skipping Git tracked-archive check "
+            "(filesystem archive check still ran).",
+            file=sys.stderr,
+        )
     return violations
 
 
