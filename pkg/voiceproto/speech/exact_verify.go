@@ -34,11 +34,11 @@ import (
 // question is only whether the provider said all of it. Any reason other than
 // VerifyOK means the audio must be withheld.
 func VerifyExactTranscript(approved, transcript string) VerifyReason {
-	got := exactTokens(transcript)
+	got := exactVerifyTokens(transcript)
 	if len(got) == 0 {
 		return VerifyMissing
 	}
-	want := exactTokens(approved)
+	want := exactVerifyTokens(approved)
 	if len(want) == 0 {
 		return VerifyMismatch
 	}
@@ -52,15 +52,36 @@ func VerifyExactTranscript(approved, transcript string) VerifyReason {
 }
 
 // exactTokens tokenizes like tokenize but keeps material symbols as tokens.
+// VerifyTranscript and ClassifyMismatch use this helper for unit/timezone
+// binding; VerifyExactTranscript uses exactVerifyTokens so exact-verifier
+// hardening stays isolated from ordinary VerifyTranscript normalization.
 func exactTokens(s string) []string {
+	return exactTokensInternal(s, false)
+}
+
+// exactVerifyTokens tokenizes for VerifyExactTranscript, preserving a
+// normalized ASCII apostrophe for apostropheHomographWords and keeping commas
+// inside malformed digit groupings while still stripping valid ASCII thousands
+// commas (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$).
+func exactVerifyTokens(s string) []string {
+	return exactTokensInternal(s, true)
+}
+
+func exactTokensInternal(s string, harden bool) []string {
 	rs := []rune(strings.ToLower(stripPrivate(s)))
 	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 	var raw []string
 	var cur []rune
+	var curApos []rune
 	flush := func() {
 		if len(cur) > 0 {
-			raw = append(raw, string(cur))
+			tok := string(cur)
+			if harden && apostropheHomographWords[tok] {
+				tok = string(curApos)
+			}
+			raw = append(raw, tok)
 			cur = cur[:0]
+			curApos = curApos[:0]
 		}
 	}
 	at := func(i int) rune {
@@ -69,20 +90,60 @@ func exactTokens(s string) []string {
 		}
 		return rs[i]
 	}
+	// Cache the last validated maximal numeric span and multi-comma run so
+	// long comma-grouped numbers and repeated comma runs stay O(n) total time.
+	validSpanEnd := -1
+	validSpanOK := false
+	commaRunEnd := -1
+	commaRunBetweenDigits := false
 	for i, r := range rs {
 		prev, next := at(i-1), at(i+1)
 		switch {
 		case isWord(r):
 			cur = append(cur, r)
-		case (r == '\'' || r == '\u2019' || r == '.') && unicode.IsLetter(prev) && unicode.IsLetter(next):
-			// "it's" -> "its", "p.m." -> "pm"
+			if harden {
+				curApos = append(curApos, r)
+			}
+		case (r == '\'' || r == '\u2019') && unicode.IsLetter(prev) && unicode.IsLetter(next):
+			// "it's" -> "its" for non-homographs; apostropheHomographWords
+			// keep a normalized ASCII apostrophe when hardened.
+			if harden {
+				curApos = append(curApos, '\'')
+			}
+		case r == '.' && unicode.IsLetter(prev) && unicode.IsLetter(next):
+			// "p.m." -> "pm", "i.d." -> "id" (no apostrophe added, so "I.D." stays distinct from "I'd")
 		case r == ',' && unicode.IsDigit(prev) && unicode.IsDigit(next):
-			// 1,000 -> 1000
+			if harden {
+				if i >= validSpanEnd {
+					validSpanEnd, validSpanOK = validThousandsSpan(rs, i)
+				}
+				if !validSpanOK {
+					cur = append(cur, r)
+					curApos = append(curApos, r)
+				}
+			}
+			// Valid thousands grouping: 1,000 -> 1000
+		case harden && r == ',' && (prev == ',' || next == ','):
+			if i >= commaRunEnd {
+				commaRunEnd, commaRunBetweenDigits = isCommaRunBetweenDigits(rs, i)
+			}
+			if commaRunBetweenDigits {
+				cur = append(cur, r)
+				curApos = append(curApos, r)
+			} else {
+				flush()
+			}
 		case r == '.' && unicode.IsDigit(prev) && unicode.IsDigit(next):
 			cur = append(cur, r) // decimals stay whole
-		case r == '.' && !isWord(prev) && unicode.IsDigit(next):
+			if harden {
+				curApos = append(curApos, r)
+			}
+		case r == '.' && !isWord(prev) && (!harden || prev != '.') && unicode.IsDigit(next):
 			flush()
-			cur = append(cur, r) // leading decimal: ".5" stays whole
+			cur = append(cur, r) // leading decimal: ".5" stays whole; ellipsis "...1,000" flushes
+			if harden {
+				curApos = append(curApos, r)
+			}
 		case r == '!' && bangIsOperator(rs, i):
 			flush()
 			raw = append(raw, "!") // "!=", prefix negation and "3!" are operators, not emphasis
@@ -124,6 +185,55 @@ func exactTokens(s string) []string {
 		}
 	}
 	return out
+}
+
+// validThousandsSpan finds the maximal contiguous numeric span containing the
+// comma at rs[i] (already known to sit between two digits) and reports its
+// exclusive end index and whether the span is a valid ASCII thousands-grouped
+// numeric literal (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$). Because adjacent maximal
+// spans are strictly disjoint, caching (end, valid) in the caller validates
+// each span once in O(n) total time.
+func validThousandsSpan(rs []rune, i int) (int, bool) {
+	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	start := i
+	for start > 0 {
+		prev := rs[start-1]
+		if unicode.IsDigit(prev) ||
+			(prev == ',' && unicode.IsDigit(rs[start]) && start-2 >= 0 && unicode.IsDigit(rs[start-2])) ||
+			(prev == '.' && unicode.IsDigit(rs[start]) && (start-1 == 0 || unicode.IsDigit(rs[start-2]) || (!isWord(rs[start-2]) && rs[start-2] != '.'))) {
+			start--
+		} else {
+			break
+		}
+	}
+	end := i + 1
+	for end < len(rs) {
+		cur := rs[end]
+		if unicode.IsDigit(cur) ||
+			((cur == ',' || cur == '.') && end+1 < len(rs) && unicode.IsDigit(rs[end+1])) {
+			end++
+		} else {
+			break
+		}
+	}
+	return end, hasValidRawNumericSpan(rs, start, end)
+}
+
+// isCommaRunBetweenDigits reports the exclusive end of the contiguous ',' run
+// containing rs[i] and whether that run is immediately bounded on both sides
+// by digits (e.g. "1,,2", "1,,234"). Caching (end, between) keeps repeated
+// comma runs O(n) total time.
+func isCommaRunBetweenDigits(rs []rune, i int) (int, bool) {
+	start := i
+	for start > 0 && rs[start-1] == ',' {
+		start--
+	}
+	end := i + 1
+	for end < len(rs) && rs[end] == ',' {
+		end++
+	}
+	between := start > 0 && unicode.IsDigit(rs[start-1]) && end < len(rs) && unicode.IsDigit(rs[end])
+	return end, between
 }
 
 // bangIsOperator reports whether the '!' at rs[i] is an operator rather than
