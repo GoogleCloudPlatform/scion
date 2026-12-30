@@ -136,16 +136,12 @@ func TestMaintainedBuildPacksOfflineValidation(t *testing.T) {
 		t.Fatalf("pack.py packaged %d packs, want %d", len(scriptOut.Packs), len(idx.Packs))
 	}
 
-	var firstArchiveBytes []byte
 	for _, want := range idx.Packs {
 		t.Run(want.ID, func(t *testing.T) {
 			archivePath := filepath.Join(outDir, want.Filename)
 			raw, err := os.ReadFile(archivePath)
 			if err != nil {
 				t.Fatalf("read generated archive %s: %v", archivePath, err)
-			}
-			if len(firstArchiveBytes) == 0 {
-				firstArchiveBytes = slices.Clone(raw)
 			}
 			if len(raw) != want.ArchiveBytes {
 				t.Errorf("archive bytes = %d, want %d", len(raw), want.ArchiveBytes)
@@ -189,15 +185,20 @@ func TestMaintainedBuildPacksOfflineValidation(t *testing.T) {
 	}
 
 	t.Run("corrupted_archive_rejected", func(t *testing.T) {
-		if len(firstArchiveBytes) < 32 {
-			t.Fatal("missing baseline archive bytes")
+		archivePath := filepath.Join(outDir, idx.Packs[0].Filename)
+		baselineBytes, err := os.ReadFile(archivePath)
+		if err != nil {
+			t.Fatalf("read baseline archive %s: %v", archivePath, err)
 		}
-		corrupted := slices.Clone(firstArchiveBytes)
+		if len(baselineBytes) < 32 {
+			t.Fatal("baseline archive too small")
+		}
+		corrupted := slices.Clone(baselineBytes)
 		corrupted[len(corrupted)/2] ^= 0xff
 		if _, err := ReadArchive(corrupted); err == nil {
 			t.Fatal("ReadArchive accepted a byte-corrupted archive; expected error")
 		}
-		if _, err := ReadArchive(firstArchiveBytes[:len(firstArchiveBytes)/2]); err == nil {
+		if _, err := ReadArchive(baselineBytes[:len(baselineBytes)/2]); err == nil {
 			t.Fatal("ReadArchive accepted a truncated archive; expected error")
 		}
 	})
