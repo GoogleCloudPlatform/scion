@@ -654,7 +654,7 @@ describe('VoiceController continuity state machine & C3 guards', () => {
       void controller.refreshContinuityStatus();
       await new Promise((r) => setTimeout(r, 0));
       socket.receiveJson(
-        makeReadyEnvelope({ playback_owner: false, playback_lease_generation: 5 })
+        makeReadyEnvelope({ epoch: 2, playback_owner: false, playback_lease_generation: 5 })
       );
       await fetchHold.respond({ owner: true, active_elsewhere: false, generation: 4 });
       const st = controller.getState();

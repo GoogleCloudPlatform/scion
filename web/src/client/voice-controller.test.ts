@@ -256,7 +256,7 @@ class MockSocket {
 describe('VoiceController', () => {
   const controllers: VoiceController[] = [];
 
-  function createHarness(opts: { memoryEnabled?: () => boolean } = {}) {
+  function createHarness(opts: { memoryEnabled?: () => boolean; autoHandshake?: boolean } = {}) {
     const audio = new FakeAudioEngine();
     const sockets: MockSocket[] = [];
     const controller = new VoiceController({
@@ -268,7 +268,9 @@ describe('VoiceController', () => {
           const s = new MockSocket();
           s.protocols = [...protocols];
           sockets.push(s);
-          queueMicrotask(() => s.completeHandshake());
+          if (opts.autoHandshake !== false) {
+            queueMicrotask(() => s.completeHandshake());
+          }
           return s as unknown as WebSocket;
         },
       },
@@ -4209,12 +4211,12 @@ describe('VoiceController', () => {
       // Default harness session.ready does not echo direct_answers.
       expect(controller.getState().directAnswersNegotiated).toBe(false);
 
-      // Re-emit session.ready with direct_answers granted.
+      // Re-emit session.ready with direct_answers granted (same-session epoch advancement).
       sockets[0].receive(
         JSON.stringify({
           v: 1,
           type: 'session.ready',
-          session_id: 'vs_da',
+          session_id: 'vs_sim_1',
           epoch: 2,
           audio: defaultAudioFormat(),
           credit_window_frames: 12,
@@ -6257,7 +6259,7 @@ describe('VoiceController', () => {
       //    generation fence so fresh low-generation playback (gen=1) counts cleanly.
       sockets[0].drop(1006, 'network_drop');
       const p2 = controller.connect();
-      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      expect(sockets).toHaveLength(2);
       sockets[1].completeHandshake(1, 'vs_new_session');
       await p2;
 
@@ -6422,7 +6424,7 @@ describe('VoiceController', () => {
 
   describe('manual Play binding and proactive playback tracking', () => {
     it('exposes fail-closed getManualPlayBinding() without regenerating device_id and isolates activeProactivePlaybackUpdateIds', async () => {
-      const { controller, sockets } = createHarness();
+      const { controller, sockets } = createHarness({ autoHandshake: false });
 
       // Disconnected: fail-closed binding snapshot.
       const disconnected = controller.getManualPlayBinding();
@@ -6505,7 +6507,7 @@ describe('VoiceController', () => {
     it('proactive.card wakes mounted wake listeners without exposing raw WS payloads and falls back to badge hydration when unmounted', async () => {
       resetVoiceProactiveStoreForTests();
       const store = getVoiceProactiveStore();
-      const { controller, sockets } = createHarness();
+      const { controller, sockets } = createHarness({ autoHandshake: false });
       const fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>();
       vi.stubGlobal('fetch', fetchMock);
 
@@ -7246,7 +7248,7 @@ describe('VoiceController', () => {
 
     it('fails closed via eviction watermark after playback ends, respects epoch boundaries, and passes valid reply/triage/user/above-watermark captions', async () => {
       resetVoiceProactiveStoreForTests();
-      const { controller, sockets } = createHarness();
+      const { controller, sockets } = createHarness({ autoHandshake: false });
       try {
         void controller.connect();
         await vi.waitFor(() => expect(sockets.length).toBe(1));
