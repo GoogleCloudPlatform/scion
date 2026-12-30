@@ -28,6 +28,12 @@ import (
 func TestContainerScriptHarness_AuthCandidatesPreserveIfNewerFiles(t *testing.T) {
 	entry := config.HarnessConfigEntry{
 		Harness: "codex",
+		Provisioner: &config.HarnessProvisionerConfig{
+			Type:             "container-script",
+			InterfaceVersion: 1,
+			Command:          []string{"python3", "$HOME/.scion/harness/provision.py"},
+			Timeout:          "10s",
+		},
 		Auth: &api.HarnessAuthMetadata{
 			DefaultType: "api-key",
 			Types: map[string]api.HarnessAuthTypeMetadata{
@@ -58,7 +64,10 @@ func TestContainerScriptHarness_AuthCandidatesPreserveIfNewerFiles(t *testing.T)
 
 	t.Run("omitted when not set", func(t *testing.T) {
 		home := t.TempDir()
-		h := NewContainerScriptHarness("codex", entry)
+		h, err := NewContainerScriptHarness("codex", entry)
+		if err != nil {
+			t.Fatalf("NewContainerScriptHarness: %v", err)
+		}
 		resolved := &api.ResolvedAuth{
 			Method: "container-script",
 			Files:  []api.FileMapping{{ContainerPath: "~/.codex/auth.json"}},
@@ -74,7 +83,10 @@ func TestContainerScriptHarness_AuthCandidatesPreserveIfNewerFiles(t *testing.T)
 
 	t.Run("written sorted and deduplicated when set", func(t *testing.T) {
 		home := t.TempDir()
-		h := NewContainerScriptHarness("codex", entry)
+		h, err := NewContainerScriptHarness("codex", entry)
+		if err != nil {
+			t.Fatalf("NewContainerScriptHarness: %v", err)
+		}
 		h.SetPreserveIfNewerFiles([]string{"CODEX_AUTH", "CODEX_AUTH", ""})
 		resolved := &api.ResolvedAuth{
 			Method: "container-script",
