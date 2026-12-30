@@ -920,3 +920,51 @@ func TestPerCallTimeouts(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
+
+func TestOwnershipGuards_RequireManagedLabel(t *testing.T) {
+	eng := newMockDockerEngine(t)
+	var createdIDs []string
+	p := newTestProvider(t, eng, func(c *Config) {
+		c.OnContainerCreated = func(id string) {
+			createdIDs = append(createdIDs, id)
+		}
+	})
+
+	req := testCreateReq()
+	st, err := p.Create(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{st.InstanceID}, createdIDs)
+
+	// Remove the managed label while keeping all other labels and image intact.
+	eng.mu.Lock()
+	delete(eng.containers[st.InstanceID].labels, LabelManaged)
+	eng.mu.Unlock()
+
+	// Inspect must reject with ReasonIdentityMismatch and withhold readiness.
+	got, err := p.Inspect(context.Background(), st.InstanceID)
+	require.NoError(t, err)
+	assert.True(t, got.Present)
+	assert.False(t, got.InteractiveAppRunning)
+	assert.Equal(t, desktop.ReasonIdentityMismatch, got.ReasonCode)
+
+	// Name-conflict observer in Create must reject conservatively without launching app.
+	_, err = p.Create(context.Background(), req)
+	require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+	eng.mu.Lock()
+	assert.Equal(t, 1, eng.appExecCalls)
+	eng.mu.Unlock()
+
+	// Conditional DestroyInstance must refuse and issue ZERO DELETE calls.
+	err = p.DestroyInstance(context.Background(), st.InstanceID, desktop.ManagementInstanceIdentity{
+		InstanceID:   st.InstanceID,
+		AllocationID: req.AllocationID,
+		DesktopID:    req.DesktopID,
+		ProjectID:    req.ProjectID,
+		Incarnation:  req.Incarnation,
+		OperationID:  req.OperationID,
+	})
+	require.ErrorIs(t, err, desktop.ErrOperationMismatch)
+	eng.mu.Lock()
+	assert.Empty(t, eng.deleteCalls)
+	eng.mu.Unlock()
+}

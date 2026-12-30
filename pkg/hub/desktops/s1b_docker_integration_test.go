@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,18 +40,84 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop/dockermgmt"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
+var (
+	validFullContainerIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	validS1BRunIDPattern        = regexp.MustCompile(`^s1b-[A-Za-z0-9][A-Za-z0-9._-]{7,59}$`)
+)
+
+// ownedIDLedger records ONLY full 64-hex container IDs returned by HTTP 201
+// creation receipts from this run (never observed conflict IDs).
+type ownedIDLedger struct {
+	mu       sync.Mutex
+	ids      map[string]struct{}
+	filePath string
+}
+
+func newOwnedIDLedger(filePath string) *ownedIDLedger {
+	return &ownedIDLedger{
+		ids:      make(map[string]struct{}),
+		filePath: strings.TrimSpace(filePath),
+	}
+}
+
+func (l *ownedIDLedger) recordReceipt(id string) error {
+	if !validFullContainerIDPattern.MatchString(id) {
+		return fmt.Errorf("refusing to record non-64-hex container ID %q", id)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, exists := l.ids[id]; exists {
+		return nil
+	}
+	l.ids[id] = struct{}{}
+	if l.filePath != "" {
+		f, err := os.OpenFile(l.filePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("open S1B_OWNED_IDS_FILE: %w", err)
+		}
+		_, werr := fmt.Fprintln(f, id)
+		cerr := f.Close()
+		if werr != nil {
+			return fmt.Errorf("write S1B_OWNED_IDS_FILE: %w", werr)
+		}
+		if cerr != nil {
+			return fmt.Errorf("close S1B_OWNED_IDS_FILE: %w", cerr)
+		}
+	}
+	return nil
+}
+
+func (l *ownedIDLedger) has(id string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.ids[id]
+	return ok
+}
+
+func (l *ownedIDLedger) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]string, 0, len(l.ids))
+	for id := range l.ids {
+		out = append(out, id)
+	}
+	return out
+}
+
 // rawDockerHelper talks strictly to the local Docker Engine Unix socket over
-// net/http (zero os/exec) for test-only daemon inspection, negative controls,
-// A->B replacement fixtures, and isolated fixture cleanup.
+// net/http (zero subprocess execution) for test-only daemon inspection,
+// negative controls, A->B replacement fixtures, and verified fixture cleanup.
 type rawDockerHelper struct {
 	hc         *http.Client
 	socketPath string
 	apiVersion string
+	ledger     *ownedIDLedger
 }
 
-func newRawDockerHelper(socketPath string) *rawDockerHelper {
+func newRawDockerHelper(socketPath string, ledger *ownedIDLedger) *rawDockerHelper {
 	if socketPath == "" {
 		socketPath = "/var/run/docker.sock"
 	}
@@ -64,6 +131,7 @@ func newRawDockerHelper(socketPath string) *rawDockerHelper {
 		hc:         &http.Client{Transport: tr, Timeout: 20 * time.Second},
 		socketPath: socketPath,
 		apiVersion: "v1.45",
+		ledger:     ledger,
 	}
 }
 
@@ -114,26 +182,135 @@ func (d *rawDockerHelper) isRunning(ctx context.Context, id string) bool {
 	return running
 }
 
-func (d *rawDockerHelper) forceRemove(ctx context.Context, id string) {
-	_, _, _ = d.do(ctx, http.MethodDelete, "/containers/"+url.PathEscape(id)+"?force=true&v=true", nil)
+func (d *rawDockerHelper) isAbsent(ctx context.Context, id string) (bool, error) {
+	_, code, err := d.inspectJSON(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return code == http.StatusNotFound, nil
 }
 
-func (d *rawDockerHelper) cleanupRun(ctx context.Context, runID string) error {
-	filters, _ := json.Marshal(map[string][]string{
-		"label": {dockermgmt.LabelRunID + "=" + runID},
-	})
-	code, data, err := d.do(ctx, http.MethodGet, "/containers/json?all=true&filters="+url.QueryEscape(string(filters)), nil)
+func (d *rawDockerHelper) forceRemoveChecked(ctx context.Context, id string) error {
+	if !validFullContainerIDPattern.MatchString(id) {
+		return fmt.Errorf("refusing to delete non-64-hex container ID %q", id)
+	}
+	code, body, err := d.do(ctx, http.MethodDelete, "/containers/"+url.PathEscape(id)+"?force=true&v=true", nil)
+	if err != nil {
+		return fmt.Errorf("delete container %s: %w", id, err)
+	}
+	if code != http.StatusNoContent && code != http.StatusNotFound {
+		return fmt.Errorf("delete container %s returned status %d: %s", id, code, strings.TrimSpace(string(body)))
+	}
+	return nil
+}
+
+type daemonContainerRow struct {
+	ID     string            `json:"Id"`
+	Names  []string          `json:"Names"`
+	Image  string            `json:"Image"`
+	Labels map[string]string `json:"Labels"`
+}
+
+func (d *rawDockerHelper) listAllContainers(ctx context.Context) ([]daemonContainerRow, error) {
+	code, data, err := d.do(ctx, http.MethodGet, "/containers/json?all=true", nil)
 	if err != nil || code != http.StatusOK {
-		return fmt.Errorf("list run containers: status=%d err=%v", code, err)
+		return nil, fmt.Errorf("list containers: status=%d err=%v", code, err)
 	}
-	var items []struct {
-		ID string `json:"Id"`
-	}
+	var items []daemonContainerRow
 	if err := json.Unmarshal(data, &items); err != nil {
-		return err
+		return nil, err
 	}
-	for _, it := range items {
-		d.forceRemove(ctx, it.ID)
+	return items, nil
+}
+
+// listRunOccupants returns every container carrying label scion.desktop.run_id=runID
+// OR a name matching the run's deterministic container name prefix.
+func (d *rawDockerHelper) listRunOccupants(ctx context.Context, runID string) ([]daemonContainerRow, error) {
+	all, err := d.listAllContainers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	namePrefix := "/scion-desktop-" + runID + "-"
+	var out []daemonContainerRow
+	for _, c := range all {
+		matched := c.Labels[dockermgmt.LabelRunID] == runID
+		if !matched {
+			for _, n := range c.Names {
+				if strings.HasPrefix(n, namePrefix) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// verifiedCleanup removes ONLY verified run-owned full 64-hex container IDs
+// recorded in d.ledger, fails closed on any foreign/unrecorded occupant or
+// ownership mismatch, and confirms 0 remaining containers and 404 on every
+// recorded ID.
+func (d *rawDockerHelper) verifiedCleanup(ctx context.Context, runID, imageID string) error {
+	occupants, err := d.listRunOccupants(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("list run occupants before cleanup: %w", err)
+	}
+	for _, occ := range occupants {
+		if !validFullContainerIDPattern.MatchString(occ.ID) {
+			return fmt.Errorf("cleanup ambiguity: non-64-hex container ID %q in run %s", occ.ID, runID)
+		}
+		if !d.ledger.has(occ.ID) {
+			return fmt.Errorf("cleanup ambiguity: unrecorded/foreign container %s in run namespace %s (refusing blind delete)", occ.ID, runID)
+		}
+		info, code, ierr := d.inspectJSON(ctx, occ.ID)
+		if ierr != nil {
+			return fmt.Errorf("inspect %s before cleanup: %w", occ.ID, ierr)
+		}
+		if code == http.StatusNotFound {
+			continue
+		}
+		if code != http.StatusOK {
+			return fmt.Errorf("inspect %s before cleanup returned status %d", occ.ID, code)
+		}
+		gotID, _ := info["Id"].(string)
+		gotImg, _ := info["Image"].(string)
+		cfgMap, _ := info["Config"].(map[string]any)
+		labelsMap, _ := cfgMap["Labels"].(map[string]any)
+		managed, _ := labelsMap[dockermgmt.LabelManaged].(string)
+		gotRun, _ := labelsMap[dockermgmt.LabelRunID].(string)
+		if gotID != occ.ID || gotImg != imageID || managed != "true" || gotRun != runID {
+			return fmt.Errorf("cleanup ownership mismatch for %s (image=%q managed=%q run=%q)", occ.ID, gotImg, managed, gotRun)
+		}
+		if err := d.forceRemoveChecked(ctx, occ.ID); err != nil {
+			return err
+		}
+	}
+
+	// Verify every recorded ID is absent (HTTP 404).
+	for _, id := range d.ledger.snapshot() {
+		absent, err := d.isAbsent(ctx, id)
+		if err != nil {
+			return fmt.Errorf("verify absence of recorded ID %s: %w", id, err)
+		}
+		if !absent {
+			return fmt.Errorf("recorded container %s is still present after cleanup", id)
+		}
+	}
+
+	// Verify zero occupants remain in the run namespace.
+	remaining, err := d.listRunOccupants(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("verify zero occupants after cleanup: %w", err)
+	}
+	if len(remaining) > 0 {
+		ids := make([]string, 0, len(remaining))
+		for _, r := range remaining {
+			ids = append(ids, r.ID)
+		}
+		return fmt.Errorf("residual containers remain after cleanup for %s: %v", runID, ids)
 	}
 	return nil
 }
@@ -228,11 +405,13 @@ func (d *rawDockerHelper) createRawServiceContainer(ctx context.Context, imageID
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return "", err
 	}
+	if err := d.ledger.recordReceipt(resp.ID); err != nil {
+		return "", err
+	}
 	code, _, err = d.do(ctx, http.MethodPost, "/containers/"+url.PathEscape(resp.ID)+"/start", nil)
 	if err != nil || (code != http.StatusNoContent && code != http.StatusNotModified) {
 		return "", fmt.Errorf("start raw container status=%d err=%v", code, err)
 	}
-	// Wait briefly for Sway IPC + protected display alias.
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		out, execErr := d.runExec(ctx, resp.ID, "10002:10002",
@@ -245,6 +424,20 @@ func (d *rawDockerHelper) createRawServiceContainer(ctx context.Context, imageID
 		time.Sleep(150 * time.Millisecond)
 	}
 	return resp.ID, fmt.Errorf("timed out waiting for raw service container %s display", resp.ID)
+}
+
+func decodeErrorCode(resp *http.Response) string {
+	if resp == nil || resp.Body == nil {
+		return ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var payload struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&payload)
+	return payload.Error.Code
 }
 
 // hookManagementProvider wraps dockermgmt.Provider to inject a deterministic
@@ -264,32 +457,80 @@ func (h *hookManagementProvider) DestroyInstance(ctx context.Context, instanceID
 func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 	runID := strings.TrimSpace(os.Getenv("S1B_RUN_ID"))
 	imageID := strings.TrimSpace(os.Getenv("S1B_IMAGE_ID"))
+	ownedIDsFile := strings.TrimSpace(os.Getenv("S1B_OWNED_IDS_FILE"))
 	socketPath := strings.TrimSpace(os.Getenv("S1B_DOCKER_SOCK"))
 	if socketPath == "" {
 		socketPath = "/var/run/docker.sock"
 	}
+
 	require.NotEmpty(t, runID, "S1B_RUN_ID must be set")
+	require.NotEqual(t, "local", runID, "S1B_RUN_ID must not be placeholder 'local'")
+	require.NotEqual(t, "s1b-local", runID, "S1B_RUN_ID must not be placeholder 's1b-local'")
+	require.True(t, validS1BRunIDPattern.MatchString(runID), "S1B_RUN_ID %q must match %s", runID, validS1BRunIDPattern.String())
 	require.NoError(t, dockermgmt.ValidateImageID(imageID), "S1B_IMAGE_ID must be a valid immutable sha256:... image ID")
 
 	ctx := context.Background()
-	raw := newRawDockerHelper(socketPath)
-	require.NoError(t, raw.cleanupRun(ctx, runID))
+	ledger := newOwnedIDLedger(ownedIDsFile)
+	raw := newRawDockerHelper(socketPath, ledger)
+
+	// Pre-flight check BEFORE registering cleanup or mutating Docker daemon:
+	// an occupied namespace MUST fail immediately without deleting foreign occupants.
+	preOccupants, err := raw.listRunOccupants(ctx, runID)
+	require.NoError(t, err, "preflight daemon query failed")
+	require.Empty(t, preOccupants, "preflight refused: run namespace %s is already occupied (must not pre-clean)", runID)
+
+	// Register verified final cleanup only after preflight succeeds.
 	t.Cleanup(func() {
-		_ = raw.cleanupRun(context.Background(), runID)
+		if cerr := raw.verifiedCleanup(context.Background(), runID, imageID); cerr != nil {
+			t.Errorf("final verified cleanup failed: %v", cerr)
+		}
 	})
 
-	report := map[string]any{
-		"run_id":   runID,
-		"image_id": imageID,
-		"fixtures": map[string]any{},
+	expectedSubtests := []string{
+		"1_healthy_create_and_mapped_foot",
+		"2_negative_controls_concurrent_dup_and_interruptions",
+		"3_fault_after_foot_cold_reconstruction_and_exact_retry",
+		"4_cancellation_competing_admission_and_authority",
+		"5a_same_label_replacement_before_destroy",
+		"5b_same_label_replacement_during_destroy",
+		"6_matched_teardown_and_actual_last_slot_reuse",
 	}
-	fixtures := report["fixtures"].(map[string]any)
+	fixtures := make(map[string]any, len(expectedSubtests))
+	var fixturesMu sync.Mutex
 
-	newProvider := func(opts ...func(*dockermgmt.Config)) *dockermgmt.Provider {
+	recordFixture := func(t *testing.T, key, scope string, daemonChecks, hubLedgerChecks map[string]any) {
+		t.Helper()
+		entry := map[string]any{
+			"scope":                 scope,
+			"pass":                  !t.Failed() && !t.Skipped(),
+			"failed":                t.Failed(),
+			"skipped":               t.Skipped(),
+			"daemon_checks":         daemonChecks,
+			"hub_and_ledger_checks": hubLedgerChecks,
+		}
+		fixturesMu.Lock()
+		fixtures[key] = entry
+		fixturesMu.Unlock()
+	}
+
+	cleanupFixture := func(t *testing.T) {
+		t.Helper()
+		if cerr := raw.verifiedCleanup(context.Background(), runID, imageID); cerr != nil {
+			t.Errorf("fixture verified cleanup failed: %v", cerr)
+		}
+	}
+
+	newProvider := func(t *testing.T, opts ...func(*dockermgmt.Config)) *dockermgmt.Provider {
+		t.Helper()
 		cfg := dockermgmt.Config{
 			RunID:      runID,
 			ImageID:    imageID,
 			SocketPath: socketPath,
+			OnContainerCreated: func(cid string) {
+				if rerr := ledger.recordReceipt(cid); rerr != nil {
+					t.Errorf("record creation receipt %q: %v", cid, rerr)
+				}
+			},
 		}
 		for _, fn := range opts {
 			fn(&cfg)
@@ -323,8 +564,14 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 	// Fixture 1: Healthy Create + Exact Mapped Process Proof
 	// -------------------------------------------------------------------------
 	t.Run("1_healthy_create_and_mapped_foot", func(t *testing.T) {
-		defer func() { _ = raw.cleanupRun(ctx, runID) }()
-		mp := newProvider()
+		daemonChecks := map[string]any{}
+		hubChecks := map[string]any{}
+		defer func() {
+			cleanupFixture(t)
+			recordFixture(t, "1_healthy_create_and_mapped_foot", "signed_hub_and_sqlite_ledger", daemonChecks, hubChecks)
+		}()
+
+		mp := newProvider(t)
 		ie, mgr, _ := setupHubEnv(t, 1, mp)
 
 		resp := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Healthy", RequestID: "req-s1b-1"})
@@ -339,7 +586,6 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		assert.Nil(t, alloc.Mux, "management-only mode must have nil Mux")
 		assert.False(t, mgr.SourceVerified())
 
-		// Inspect real container hardening directly via Docker Engine API.
 		info, code, err := raw.inspectJSON(ctx, alloc.InstanceID)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, code)
@@ -369,24 +615,33 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		assert.Zero(t, releases)
 		assert.Equal(t, 1, held)
 
-		fixtures["1_healthy_create"] = map[string]any{
-			"pass":        true,
-			"instance_id": alloc.InstanceID,
-			"foot_procs":  footCount,
-			"mux_nil":     alloc.Mux == nil,
-			"used":        used,
-			"charges":     charges,
-			"held":        held,
-			"operation":   row.OperationID,
-		}
+		daemonChecks["instance_id"] = alloc.InstanceID
+		daemonChecks["image_pinned_ok"] = info["Image"] == imageID
+		daemonChecks["network_none"] = hc["NetworkMode"] == "none"
+		daemonChecks["service_user_10002"] = cfgMap["User"] == "10002:10002"
+		daemonChecks["foot_procs"] = footCount
+		daemonChecks["interactive_app_running"] = st.InteractiveAppRunning
+		hubChecks["mux_nil"] = alloc.Mux == nil
+		hubChecks["source_verified"] = mgr.SourceVerified()
+		hubChecks["operation_id"] = row.OperationID
+		hubChecks["used"] = used
+		hubChecks["charges"] = charges
+		hubChecks["releases"] = releases
+		hubChecks["held"] = held
 	})
 
 	// -------------------------------------------------------------------------
 	// Fixture 2: Negative Controls, Concurrent Duplicate Create & Interruptions
+	//            (Daemon + Provider layer only; explicitly labeled)
 	// -------------------------------------------------------------------------
 	t.Run("2_negative_controls_concurrent_dup_and_interruptions", func(t *testing.T) {
-		defer func() { _ = raw.cleanupRun(ctx, runID) }()
-		mp := newProvider()
+		daemonChecks := map[string]any{}
+		defer func() {
+			cleanupFixture(t)
+			recordFixture(t, "2_negative_controls_concurrent_dup_and_interruptions", "daemon_provider_only", daemonChecks, nil)
+		}()
+
+		mp := newProvider(t)
 
 		// 2a. Missing foot (blank compositor) -> InteractiveAppRunning == false.
 		blankLabels := map[string]string{
@@ -415,7 +670,7 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		stWrongUID, err := mp.Inspect(ctx, blankID)
 		require.NoError(t, err)
 		assert.False(t, stWrongUID.InteractiveAppRunning, "wrong-UID foot node must withhold readiness")
-		raw.forceRemove(ctx, blankID)
+		require.NoError(t, raw.forceRemoveChecked(ctx, blankID))
 
 		// 2c. Unmapped foot (valid 10001 foot moved to scratchpad -> visible=false).
 		reqUnmap := desktop.ManagementCreateRequest{
@@ -433,7 +688,7 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		stUnmapped, err := mp.Inspect(ctx, stLive.InstanceID)
 		require.NoError(t, err)
 		assert.False(t, stUnmapped.InteractiveAppRunning, "unmapped foot must withhold readiness")
-		raw.forceRemove(ctx, stLive.InstanceID)
+		require.NoError(t, raw.forceRemoveChecked(ctx, stLive.InstanceID))
 
 		// 2d. Concurrent duplicate Create -> winning creator launches 1 foot, observer inspects ONLY.
 		reqDup := desktop.ManagementCreateRequest{
@@ -460,10 +715,10 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		dupFootCount, err := raw.countFootProcs(ctx, dupRes[0].InstanceID)
 		require.NoError(t, err)
 		assert.Equal(t, 1, dupFootCount, "concurrent duplicate Create must launch exactly 1 foot")
-		raw.forceRemove(ctx, dupRes[0].InstanceID)
+		require.NoError(t, raw.forceRemoveChecked(ctx, dupRes[0].InstanceID))
 
 		// 2e. Interruption BEFORE app dispatch -> retry inspects ONLY (0 foot procs).
-		mpBefore := newProvider(func(c *dockermgmt.Config) {
+		mpBefore := newProvider(t, func(c *dockermgmt.Config) {
 			c.BeforeAppDispatch = func(context.Context, string, desktop.ManagementCreateRequest) error {
 				return errors.New("interrupted before app dispatch")
 			}
@@ -475,16 +730,16 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		stPre, err := mpBefore.Create(ctx, reqPre)
 		require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
 		require.NotEmpty(t, stPre.InstanceID)
-		mpShort := newProvider(func(c *dockermgmt.Config) { c.AppMapTimeout = 600 * time.Millisecond })
+		mpShort := newProvider(t, func(c *dockermgmt.Config) { c.AppMapTimeout = 600 * time.Millisecond })
 		_, err = mpShort.Create(ctx, reqPre)
 		require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
 		preFootCount, err := raw.countFootProcs(ctx, stPre.InstanceID)
 		require.NoError(t, err)
 		assert.Zero(t, preFootCount, "retry after pre-dispatch interruption must NOT launch foot")
-		raw.forceRemove(ctx, stPre.InstanceID)
+		require.NoError(t, raw.forceRemoveChecked(ctx, stPre.InstanceID))
 
 		// 2f. Interruption AFTER app dispatch BEFORE mapping -> retry recovers via inspect ONLY (1 foot proc).
-		mpAfter := newProvider(func(c *dockermgmt.Config) {
+		mpAfter := newProvider(t, func(c *dockermgmt.Config) {
 			c.AfterAppDispatch = func(context.Context, string, desktop.ManagementCreateRequest) error {
 				return errors.New("interrupted after app dispatch")
 			}
@@ -502,17 +757,14 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		postFootCount, err := raw.countFootProcs(ctx, stPost.InstanceID)
 		require.NoError(t, err)
 		assert.Equal(t, 1, postFootCount)
-		raw.forceRemove(ctx, stPost.InstanceID)
+		require.NoError(t, raw.forceRemoveChecked(ctx, stPost.InstanceID))
 
-		fixtures["2_negative_controls_and_interruptions"] = map[string]any{
-			"pass":                 true,
-			"blank_withheld":       !stBlank.InteractiveAppRunning,
-			"wrong_uid_withheld":   !stWrongUID.InteractiveAppRunning,
-			"unmapped_withheld":    !stUnmapped.InteractiveAppRunning,
-			"concurrent_dup_foots": dupFootCount,
-			"pre_interrupt_foots":  preFootCount,
-			"post_interrupt_foots": postFootCount,
-		}
+		daemonChecks["blank_withheld"] = !stBlank.InteractiveAppRunning
+		daemonChecks["wrong_uid_withheld"] = !stWrongUID.InteractiveAppRunning
+		daemonChecks["unmapped_withheld"] = !stUnmapped.InteractiveAppRunning
+		daemonChecks["concurrent_dup_foots"] = dupFootCount
+		daemonChecks["pre_interrupt_foots"] = preFootCount
+		daemonChecks["post_interrupt_foots"] = postFootCount
 	})
 
 	// -------------------------------------------------------------------------
@@ -520,9 +772,15 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 	//            -> Signed ReconcileBroker -> Exact Retry (1 Launch, 1 Slot, 1 Charge)
 	// -------------------------------------------------------------------------
 	t.Run("3_fault_after_foot_cold_reconstruction_and_exact_retry", func(t *testing.T) {
-		defer func() { _ = raw.cleanupRun(ctx, runID) }()
+		daemonChecks := map[string]any{}
+		hubChecks := map[string]any{}
+		defer func() {
+			cleanupFixture(t)
+			recordFixture(t, "3_fault_after_foot_cold_reconstruction_and_exact_retry", "signed_hub_and_sqlite_ledger", daemonChecks, hubChecks)
+		}()
+
 		var faultedID string
-		mp1 := newProvider(func(c *dockermgmt.Config) {
+		mp1 := newProvider(t, func(c *dockermgmt.Config) {
 			c.AfterAppDispatch = func(_ context.Context, cid string, _ desktop.ManagementCreateRequest) error {
 				faultedID = cid
 				return errors.New("simulated lost reply after foot dispatch")
@@ -531,15 +789,15 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		ie, mgr1, adapter := setupHubEnv(t, 1, mp1)
 
 		resp1 := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Cold", RequestID: "req-s1b-cold"})
-		defer func() { _ = resp1.Body.Close() }()
-		require.NotEqual(t, http.StatusCreated, resp1.StatusCode)
+		assert.Equal(t, http.StatusBadGateway, resp1.StatusCode)
+		_ = resp1.Body.Close()
 		require.NotEmpty(t, faultedID)
 
 		// Discard ALL manager AND provider memory (cold in-process reconstruction
 		// from Docker daemon + signed Hub expectations; reported separately from
 		// an OS process restart).
 		mgr1.Close()
-		mp2 := newProvider()
+		mp2 := newProvider(t)
 		mgr2 := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
 			BrokerID:           ie.broker.ID,
 			TargetID:           "linux:" + ie.broker.ID,
@@ -550,7 +808,6 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		})
 		adapter.RegisterBroker(ie.broker.ID, mgr2)
 
-		// Wait briefly for foot to finish mapping, then run signed ReconcileBroker.
 		require.Eventually(t, func() bool {
 			st, err := mp2.Inspect(ctx, faultedID)
 			return err == nil && st.InteractiveAppRunning
@@ -561,7 +818,6 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		require.Len(t, rep.Outcomes, 1)
 		assert.Equal(t, desktop.StateLive, rep.Outcomes[0].State)
 
-		// Retry exact same RequestID -> succeeds with 1 container, 1 foot, 1 slot, 1 charge.
 		resp2 := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Cold", RequestID: "req-s1b-cold"})
 		require.Equal(t, http.StatusOK, resp2.StatusCode)
 		dID := stringID(t, decodeBody(t, resp2))
@@ -581,36 +837,47 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		assert.Zero(t, releases)
 		assert.Equal(t, 1, held)
 
-		fixtures["3_cold_reconstruction_and_retry"] = map[string]any{
-			"pass":                true,
-			"reconstruction_mode": "cold_in_process_manager_and_provider_discard",
-			"desktop_id":          dID,
-			"instance_id":         faultedID,
-			"foot_procs":          footCount,
-			"used":                used,
-			"charges":             charges,
-			"held":                held,
-		}
+		daemonChecks["instance_id"] = faultedID
+		daemonChecks["inventory_count"] = len(inv)
+		daemonChecks["foot_procs"] = footCount
+		hubChecks["reconstruction_mode"] = "cold_in_process_manager_and_provider_discard"
+		hubChecks["desktop_id"] = dID
+		hubChecks["reconcile_state"] = string(rep.Outcomes[0].State)
+		hubChecks["used"] = used
+		hubChecks["charges"] = charges
+		hubChecks["releases"] = releases
+		hubChecks["held"] = held
 	})
 
 	// -------------------------------------------------------------------------
-	// Fixture 4: Partial Cancellation, Late Success, Competing Admission & Authority
+	// Fixture 4: Partial Cancellation, Exact Daemon Absence, Competing Launch
+	//            During Unresolved Startup, No Resurrection & Authority Checks
 	// -------------------------------------------------------------------------
 	t.Run("4_cancellation_competing_admission_and_authority", func(t *testing.T) {
-		defer func() { _ = raw.cleanupRun(ctx, runID) }()
-		entered := make(chan struct{})
+		daemonChecks := map[string]any{}
+		hubChecks := map[string]any{}
+		defer func() {
+			cleanupFixture(t)
+			recordFixture(t, "4_cancellation_competing_admission_and_authority", "signed_hub_and_sqlite_ledger", daemonChecks, hubChecks)
+		}()
+
+		const barrierTimeout = 30 * time.Second
+		entered := make(chan string, 1)
 		release := make(chan struct{})
 		var enterOnce, relOnce sync.Once
 		unblock := func() { relOnce.Do(func() { close(release) }) }
 		defer unblock()
 
-		mp := newProvider(func(c *dockermgmt.Config) {
-			c.BeforeAppDispatch = func(context.Context, string, desktop.ManagementCreateRequest) error {
+		mp := newProvider(t, func(c *dockermgmt.Config) {
+			c.BeforeAppDispatch = func(bctx context.Context, cid string, _ desktop.ManagementCreateRequest) error {
 				enterOnce.Do(func() {
-					close(entered)
-					<-release
+					entered <- cid
+					select {
+					case <-release:
+					case <-bctx.Done():
+					}
 				})
-				return nil
+				return bctx.Err()
 			}
 		})
 		ie, mgr, adapter := setupHubEnv(t, 1, mp)
@@ -619,7 +886,33 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		go func() {
 			createCh <- ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Cancel", RequestID: "req-s1b-cancel"})
 		}()
-		<-entered
+
+		var cancelledCID string
+		select {
+		case cancelledCID = <-entered:
+		case earlyResp := <-createCh:
+			t.Fatalf("Create exited before BeforeAppDispatch barrier: status=%d", earlyResp.StatusCode)
+		case <-time.After(barrierTimeout):
+			t.Fatalf("timed out after %s waiting for BeforeAppDispatch barrier", barrierTimeout)
+		}
+		require.True(t, validFullContainerIDPattern.MatchString(cancelledCID), "captured cancelledCID must be full 64-hex")
+
+		// Competing launch WHILE startup is unresolved (MaxDesktops=1) must be refused
+		// with zero extra containers created and occupancy still held.
+		rCompeteUnresolved := ie.create(t, "owner-1", CreateDesktopRequest{
+			Name: "S1B-CompeteUnresolved", RequestID: "req-s1b-compete-unresolved",
+		})
+		competeUnresolvedStatus := rCompeteUnresolved.StatusCode
+		_ = rCompeteUnresolved.Body.Close()
+		assert.GreaterOrEqual(t, competeUnresolvedStatus, 400, "competing launch during unresolved startup must be refused")
+		invDuringUnresolved, err := mp.Inventory(ctx)
+		require.NoError(t, err)
+		assert.Len(t, invDuringUnresolved, 1, "refused competing launch must create zero extra containers")
+		uMid, _, _ := mgr.CapacitySnapshot()
+		cMid, _, hMid := ie.ledger.snapshot()
+		assert.Equal(t, 1, uMid)
+		assert.Equal(t, 1, cMid)
+		assert.Equal(t, 1, hMid)
 
 		rows, err := ie.st.ListDesktopsByBroker(ctx, ie.broker.ID)
 		require.NoError(t, err)
@@ -633,14 +926,45 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		require.Eventually(t, func() bool {
 			cur, gerr := ie.st.GetDesktop(ctx, dID)
 			return gerr == nil && cur.DeletedAt != nil
-		}, 3*time.Second, 20*time.Millisecond)
+		}, 5*time.Second, 20*time.Millisecond, "Hub DELETE did not commit DeletedAt before barrier release")
 
 		unblock()
-		cResp := <-createCh
-		defer func() { _ = cResp.Body.Close() }()
-		dStatus := <-delCh
-		assert.NotEqual(t, http.StatusCreated, cResp.StatusCode, "late success after cancellation must be rejected")
+
+		var cResp *http.Response
+		select {
+		case cResp = <-createCh:
+		case <-time.After(barrierTimeout):
+			t.Fatalf("timed out after %s waiting for cancelled Create response", barrierTimeout)
+		}
+		var dStatus int
+		select {
+		case dStatus = <-delCh:
+		case <-time.After(barrierTimeout):
+			t.Fatalf("timed out after %s waiting for concurrent Delete response", barrierTimeout)
+		}
+
+		// Assert exact terminal cancellation contract: 410 Gone + desktop_deleted.
+		cancelErrCode := decodeErrorCode(cResp)
+		assert.Equal(t, http.StatusGone, cResp.StatusCode, "late Create after cancellation must return 410 Gone")
+		assert.Equal(t, ErrCodeDesktopDeleted, cancelErrCode, "late Create must return ErrCodeDesktopDeleted")
 		assert.Equal(t, http.StatusOK, dStatus)
+
+		// Assert durable DB terminal state and manager absence.
+		curRow, err := ie.st.GetDesktop(ctx, dID)
+		require.NoError(t, err)
+		assert.NotNil(t, curRow.DeletedAt)
+		assert.Equal(t, store.DesktopStatusDeleted, curRow.Status)
+		assert.True(t, curRow.CapacityReleased)
+		_, stillInMgr := mgr.GetByDesktopID(dID)
+		assert.False(t, stillInMgr, "cancelled desktop must not remain live in manager")
+
+		// Assert exact daemon 404 absence AND empty Inventory BEFORE releasing/reusing capacity.
+		cancelledAbsent, err := raw.isAbsent(ctx, cancelledCID)
+		require.NoError(t, err)
+		assert.True(t, cancelledAbsent, "cancelled container %s must be HTTP 404 absent on daemon before capacity reuse", cancelledCID)
+		invAfterCancel, err := mp.Inventory(ctx)
+		require.NoError(t, err)
+		assert.Empty(t, invAfterCancel, "Inventory must be empty after confirmed cancellation cleanup")
 
 		used, _, rel := mgr.CapacitySnapshot()
 		charges, releases, held := ie.ledger.snapshot()
@@ -650,9 +974,18 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		assert.Equal(t, 1, releases)
 		assert.Zero(t, held)
 
-		// Now create a live desktop on MaxDesktops=1 and verify competing admission
-		// is blocked, and missing/conflicting authority retains occupancy.
-		mpClean := newProvider()
+		// Replay cancelled RequestID -> terminal deduplication (410 Gone + desktop_deleted), no resurrection.
+		rReplay := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Cancel", RequestID: "req-s1b-cancel"})
+		replayCode := decodeErrorCode(rReplay)
+		assert.Equal(t, http.StatusGone, rReplay.StatusCode, "replay of cancelled Create must return 410 Gone")
+		assert.Equal(t, ErrCodeDesktopDeleted, replayCode)
+		cAfterReplay, rAfterReplay, hAfterReplay := ie.ledger.snapshot()
+		assert.Equal(t, 1, cAfterReplay)
+		assert.Equal(t, 1, rAfterReplay)
+		assert.Zero(t, hAfterReplay)
+
+		// Now verify missing/conflicting authority on a live desktop retains occupancy.
+		mpClean := newProvider(t)
 		mgr.Close()
 		mgrClean := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
 			BrokerID:           ie.broker.ID,
@@ -672,18 +1005,14 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		liveRow, err := ie.st.GetDesktop(ctx, liveID)
 		require.NoError(t, err)
 
-		// Competing admission refused on MaxDesktops=1.
-		rCompete := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Compete", RequestID: "req-s1b-compete4"})
-		defer func() { _ = rCompete.Body.Close() }()
-		assert.NotEqual(t, http.StatusCreated, rCompete.StatusCode)
-
 		// Missing authority (OperationID omitted) -> quarantined, occupancy retained.
 		adapter.setSelected(ie.broker.ID, false)
 		repNoAuth, err := ie.handler.ReconcileBroker(ctx, ie.broker.ID)
 		require.NoError(t, err)
-		require.NotEmpty(t, repNoAuth.Outcomes)
-		usedNow, _, _ := mgrClean.CapacitySnapshot()
-		assert.Equal(t, 1, usedNow)
+		require.Len(t, repNoAuth.Outcomes, 1)
+		assert.Equal(t, desktop.StateQuarantined, repNoAuth.Outcomes[0].State, "missing OperationID must quarantine workload")
+		usedNoAuth, _, _ := mgrClean.CapacitySnapshot()
+		assert.Equal(t, 1, usedNoAuth)
 
 		// Conflicting OperationID on Delete -> rejected, occupancy retained.
 		adapter.setSelected(ie.broker.ID, true)
@@ -693,23 +1022,36 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 			Revision: liveRow.Revision + 1, OperationID: "op-wrong",
 		})
 		require.Error(t, err)
-		usedNow, _, _ = mgrClean.CapacitySnapshot()
-		assert.Equal(t, 1, usedNow)
+		usedWrongAuth, _, _ := mgrClean.CapacitySnapshot()
+		assert.Equal(t, 1, usedWrongAuth)
 
-		fixtures["4_cancellation_and_authority"] = map[string]any{
-			"pass":                       true,
-			"late_create_rejected":       cResp.StatusCode != http.StatusCreated,
-			"competing_create_rejected":  rCompete.StatusCode != http.StatusCreated,
-			"occupancy_retained_on_auth": usedNow == 1,
-		}
+		daemonChecks["cancelled_instance_id"] = cancelledCID
+		daemonChecks["daemon_absent_before_reuse"] = cancelledAbsent
+		daemonChecks["inventory_empty_after_cancel"] = len(invAfterCancel) == 0
+		hubChecks["cancel_http_status"] = cResp.StatusCode
+		hubChecks["cancel_error_code"] = cancelErrCode
+		hubChecks["replay_http_status"] = rReplay.StatusCode
+		hubChecks["replay_error_code"] = replayCode
+		hubChecks["competing_during_unresolved_status"] = competeUnresolvedStatus
+		hubChecks["after_cancel_charges"] = charges
+		hubChecks["after_cancel_releases"] = releases
+		hubChecks["after_cancel_held"] = held
+		hubChecks["missing_auth_state"] = string(repNoAuth.Outcomes[0].State)
+		hubChecks["occupancy_retained_on_auth"] = usedNoAuth == 1 && usedWrongAuth == 1
 	})
 
 	// -------------------------------------------------------------------------
 	// Fixture 5a (SEPARATE): Same-Label A->B Replacement BEFORE DestroyInstance
 	// -------------------------------------------------------------------------
 	t.Run("5a_same_label_replacement_before_destroy", func(t *testing.T) {
-		defer func() { _ = raw.cleanupRun(ctx, runID) }()
-		mp := newProvider()
+		daemonChecks := map[string]any{}
+		hubChecks := map[string]any{}
+		defer func() {
+			cleanupFixture(t)
+			recordFixture(t, "5a_same_label_replacement_before_destroy", "signed_hub_and_sqlite_ledger", daemonChecks, hubChecks)
+		}()
+
+		mp := newProvider(t)
 		ie, mgr, _ := setupHubEnv(t, 1, mp)
 
 		resp := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-A5a", RequestID: "req-s1b-5a"})
@@ -722,7 +1064,7 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		idA := allocA.InstanceID
 
 		// Replace A with distinct B carrying identical logical labels BEFORE Delete.
-		raw.forceRemove(ctx, idA)
+		require.NoError(t, raw.forceRemoveChecked(ctx, idA))
 		idB, err := raw.createRawServiceContainer(ctx, imageID, dockermgmt.ContainerName(runID, row.AllocationID), map[string]string{
 			dockermgmt.LabelManaged:      "true",
 			dockermgmt.LabelRunID:        runID,
@@ -736,7 +1078,6 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEqual(t, idA, idB)
 
-		// Signed Hub Delete must fail closed, leave B alive, retain held=1, and refuse competing alloc-2.
 		delStatus := ie.deleteDesktopHTTP(t, dID)
 		assert.Equal(t, http.StatusServiceUnavailable, delStatus)
 		bAlive := raw.isRunning(ctx, idB)
@@ -750,42 +1091,53 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		assert.Equal(t, 1, held)
 
 		rCompete := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Compete5a", RequestID: "req-s1b-5a-compete"})
-		defer func() { _ = rCompete.Body.Close() }()
-		assert.NotEqual(t, http.StatusCreated, rCompete.StatusCode, "last slot must remain unavailable while B is alive")
+		competeStatus := rCompete.StatusCode
+		_ = rCompete.Body.Close()
+		assert.GreaterOrEqual(t, competeStatus, 400, "last slot must remain unavailable while B is alive")
 
-		// Record result BEFORE isolated fixture cleanup removes B.
-		fixtures["5a_replacement_before_destroy"] = map[string]any{
-			"pass":              true,
-			"id_a":              idA,
-			"id_b":              idB,
-			"b_alive":           bAlive,
-			"delete_status":     delStatus,
-			"held":              held,
-			"used":              used,
-			"last_slot_refused": rCompete.StatusCode != http.StatusCreated,
-		}
+		daemonChecks["id_a"] = idA
+		daemonChecks["id_b"] = idB
+		daemonChecks["b_alive_before_cleanup"] = bAlive
+		hubChecks["delete_status"] = delStatus
+		hubChecks["used"] = used
+		hubChecks["charges"] = charges
+		hubChecks["releases"] = releases
+		hubChecks["held"] = held
+		hubChecks["last_slot_compete_status"] = competeStatus
 	})
 
 	// -------------------------------------------------------------------------
 	// Fixture 5b (SEPARATE): Same-Label A->B Replacement DURING DestroyInstance
 	// -------------------------------------------------------------------------
 	t.Run("5b_same_label_replacement_during_destroy", func(t *testing.T) {
-		defer func() { _ = raw.cleanupRun(ctx, runID) }()
-		baseMP := newProvider()
-		var idA, idB string
-		var swapOnce sync.Once
-		var rowLabels map[string]string
-		var rowAllocID string
+		daemonChecks := map[string]any{}
+		hubChecks := map[string]any{}
+		defer func() {
+			cleanupFixture(t)
+			recordFixture(t, "5b_same_label_replacement_during_destroy", "signed_hub_and_sqlite_ledger", daemonChecks, hubChecks)
+		}()
+
+		baseMP := newProvider(t)
+		var (
+			idA        string
+			idB        string
+			swapErr    error
+			targetSeen string
+			swapOnce   sync.Once
+			rowLabels  map[string]string
+			rowAllocID string
+		)
 
 		hookedMP := &hookManagementProvider{
 			ManagementProvider: baseMP,
 			beforeDestroy: func(dctx context.Context, targetID string, _ desktop.ManagementInstanceIdentity) {
 				swapOnce.Do(func() {
-					assert.Equal(t, idA, targetID, "conditional destroy must target exact A only")
-					raw.forceRemove(dctx, idA)
-					var err error
-					idB, err = raw.createRawServiceContainer(dctx, imageID, dockermgmt.ContainerName(runID, rowAllocID), rowLabels)
-					require.NoError(t, err)
+					targetSeen = targetID
+					if rerr := raw.forceRemoveChecked(dctx, idA); rerr != nil {
+						swapErr = rerr
+						return
+					}
+					idB, swapErr = raw.createRawServiceContainer(dctx, imageID, dockermgmt.ContainerName(runID, rowAllocID), rowLabels)
 				})
 			},
 		}
@@ -812,6 +1164,8 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		}
 
 		delStatus := ie.deleteDesktopHTTP(t, dID)
+		require.NoError(t, swapErr, "A->B swap hook failed")
+		assert.Equal(t, idA, targetSeen, "conditional destroy must target exact A only")
 		assert.Equal(t, http.StatusServiceUnavailable, delStatus)
 		require.NotEmpty(t, idB)
 		require.NotEqual(t, idA, idB)
@@ -826,28 +1180,34 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		assert.Equal(t, 1, held)
 
 		rCompete := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Compete5b", RequestID: "req-s1b-5b-compete"})
-		defer func() { _ = rCompete.Body.Close() }()
-		assert.NotEqual(t, http.StatusCreated, rCompete.StatusCode, "last slot must remain unavailable while B is alive")
+		competeStatus := rCompete.StatusCode
+		_ = rCompete.Body.Close()
+		assert.GreaterOrEqual(t, competeStatus, 400, "last slot must remain unavailable while B is alive")
 
-		// Record result BEFORE isolated fixture cleanup removes B.
-		fixtures["5b_replacement_during_destroy"] = map[string]any{
-			"pass":              true,
-			"id_a":              idA,
-			"id_b":              idB,
-			"b_alive":           bAlive,
-			"delete_status":     delStatus,
-			"held":              held,
-			"used":              used,
-			"last_slot_refused": rCompete.StatusCode != http.StatusCreated,
-		}
+		daemonChecks["id_a"] = idA
+		daemonChecks["id_b"] = idB
+		daemonChecks["destroy_target_was_a"] = targetSeen == idA
+		daemonChecks["b_alive_before_cleanup"] = bAlive
+		hubChecks["delete_status"] = delStatus
+		hubChecks["used"] = used
+		hubChecks["charges"] = charges
+		hubChecks["releases"] = releases
+		hubChecks["held"] = held
+		hubChecks["last_slot_compete_status"] = competeStatus
 	})
 
 	// -------------------------------------------------------------------------
 	// Fixture 6 (SEPARATE): Unchanged-A Matched Teardown + Actual MaxDesktops=1 Reuse
 	// -------------------------------------------------------------------------
 	t.Run("6_matched_teardown_and_actual_last_slot_reuse", func(t *testing.T) {
-		defer func() { _ = raw.cleanupRun(ctx, runID) }()
-		mp := newProvider()
+		daemonChecks := map[string]any{}
+		hubChecks := map[string]any{}
+		defer func() {
+			cleanupFixture(t)
+			recordFixture(t, "6_matched_teardown_and_actual_last_slot_reuse", "signed_hub_and_sqlite_ledger", daemonChecks, hubChecks)
+		}()
+
+		mp := newProvider(t)
 		ie, mgr, _ := setupHubEnv(t, 1, mp)
 
 		resp1 := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Reuse-1", RequestID: "req-s1b-6a"})
@@ -857,9 +1217,11 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		require.True(t, ok)
 		idA := alloc1.InstanceID
 
-		// Matched teardown of unchanged A.
+		// Matched teardown of unchanged A: verify exact daemon HTTP 404 absence.
 		require.Equal(t, http.StatusOK, ie.deleteDesktopHTTP(t, d1ID))
-		assert.False(t, raw.isRunning(ctx, idA), "A must be absent on Docker daemon after matched teardown")
+		aAbsent, err := raw.isAbsent(ctx, idA)
+		require.NoError(t, err)
+		assert.True(t, aAbsent, "A must be HTTP 404 absent on Docker daemon after matched teardown")
 		inv, err := mp.Inventory(ctx)
 		require.NoError(t, err)
 		assert.Empty(t, inv)
@@ -889,17 +1251,28 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		assert.Equal(t, 1, r2)
 		assert.Equal(t, 1, h2)
 
-		fixtures["6_matched_teardown_and_reuse"] = map[string]any{
-			"pass":                 true,
-			"id_a_destroyed":       idA,
-			"id_reuse_created":     alloc2.InstanceID,
-			"after_delete_held":    h1,
-			"after_reuse_charges":  c2,
-			"after_reuse_releases": r2,
-			"after_reuse_held":     h2,
-		}
+		daemonChecks["id_a_destroyed"] = idA
+		daemonChecks["id_a_absent_404"] = aAbsent
+		daemonChecks["id_reuse_created"] = alloc2.InstanceID
+		daemonChecks["reuse_interactive_app_running"] = st2.InteractiveAppRunning
+		hubChecks["after_delete_used"] = usedAfterDel
+		hubChecks["after_delete_releases"] = r1
+		hubChecks["after_delete_held"] = h1
+		hubChecks["after_reuse_used"] = usedReuse
+		hubChecks["after_reuse_charges"] = c2
+		hubChecks["after_reuse_releases"] = r2
+		hubChecks["after_reuse_held"] = h2
 	})
 
+	// Emit provisional structured fixture evidence. Final acceptance is NOT
+	// certified here — it is enforced externally after t.Cleanup and the runner's
+	// verified cleanup trap complete.
+	report := map[string]any{
+		"run_id":            runID,
+		"image_id":          imageID,
+		"expected_subtests": expectedSubtests,
+		"fixtures":          fixtures,
+	}
 	rawReport, err := json.MarshalIndent(report, "", "  ")
 	require.NoError(t, err)
 	fmt.Printf("S1B_RESULT_JSON_BEGIN\n%s\nS1B_RESULT_JSON_END\n", string(rawReport))

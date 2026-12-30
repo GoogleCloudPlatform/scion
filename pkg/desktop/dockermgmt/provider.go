@@ -85,9 +85,10 @@ type Config struct {
 	AppMapTimeout       time.Duration
 	PollInterval        time.Duration
 
-	// Optional deterministic fault-injection hooks for tests. Nil in normal use.
-	BeforeAppDispatch func(ctx context.Context, containerID string, req desktop.ManagementCreateRequest) error
-	AfterAppDispatch  func(ctx context.Context, containerID string, req desktop.ManagementCreateRequest) error
+	// Optional deterministic hooks for tests (nil in normal use).
+	OnContainerCreated func(containerID string)
+	BeforeAppDispatch  func(ctx context.Context, containerID string, req desktop.ManagementCreateRequest) error
+	AfterAppDispatch   func(ctx context.Context, containerID string, req desktop.ManagementCreateRequest) error
 }
 
 // ValidateImageID verifies that id is a full immutable Docker image ID
@@ -242,8 +243,11 @@ func (p *Provider) Inspect(ctx context.Context, instanceID string) (desktop.Mana
 		Running:      info.State.Running,
 	}
 
-	// Verify exact immutable ID, run scope, and pinned immutable image ID.
-	if info.ID != instanceID || info.Config.Labels[LabelRunID] != p.cfg.RunID || info.Image != p.cfg.ImageID {
+	// Verify exact immutable ID, managed marker, run scope, and pinned immutable image ID.
+	if info.ID != instanceID ||
+		info.Config.Labels[LabelManaged] != "true" ||
+		info.Config.Labels[LabelRunID] != p.cfg.RunID ||
+		info.Image != p.cfg.ImageID {
 		st.ReasonCode = desktop.ReasonIdentityMismatch
 		return st, nil
 	}
@@ -365,6 +369,9 @@ func (p *Provider) Create(ctx context.Context, req desktop.ManagementCreateReque
 	if containerID == "" {
 		return desktop.ManagementInstanceStatus{}, fmt.Errorf("%w: docker create returned empty container ID", desktop.ErrProviderUnconfirmed)
 	}
+	if p.cfg.OnContainerCreated != nil {
+		p.cfg.OnContainerCreated(containerID)
+	}
 
 	// Winning creator: start container, wait for protected display, dispatch
 	// ONE fixed non-root /usr/bin/foot exec, and wait for mapped readiness.
@@ -439,6 +446,7 @@ func (p *Provider) observeConflictingContainer(ctx context.Context, name string,
 	inc, err := strconv.ParseInt(info.Config.Labels[LabelIncarnation], 10, 64)
 	if err != nil ||
 		info.Image != p.cfg.ImageID ||
+		info.Config.Labels[LabelManaged] != "true" ||
 		info.Config.Labels[LabelRunID] != p.cfg.RunID ||
 		info.Config.Labels[LabelProjectID] != req.ProjectID ||
 		info.Config.Labels[LabelDesktopID] != req.DesktopID ||
@@ -551,6 +559,7 @@ func (p *Provider) DestroyInstance(ctx context.Context, instanceID string, expec
 	inc, incErr := strconv.ParseInt(info.Config.Labels[LabelIncarnation], 10, 64)
 	if incErr != nil ||
 		info.ID != instanceID ||
+		info.Config.Labels[LabelManaged] != "true" ||
 		info.Config.Labels[LabelRunID] != p.cfg.RunID ||
 		info.Config.Labels[LabelProjectID] != expected.ProjectID ||
 		info.Config.Labels[LabelDesktopID] != expected.DesktopID ||
