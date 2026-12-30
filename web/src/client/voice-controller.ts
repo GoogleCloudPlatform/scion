@@ -1434,6 +1434,12 @@ export class VoiceController {
       for (const id of ids.slice(-MAX_ANSWER_SOURCES)) keep[id] = this.answerSources[id]!;
       this.answerSources = keep;
     }
+    if (msg.state === 'access_changed') {
+      // Hub clears recall focus unconditionally on access_changed without a
+      // separate wire frame; drop local focus and notice to stay in sync.
+      this.focusedMessageId = null;
+      this.focusNotice = null;
+    }
     if (msg.state === 'checking') {
       this.checkingTimers.set(
         msg.utterance_id,
