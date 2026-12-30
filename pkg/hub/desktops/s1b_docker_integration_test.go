@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +42,8 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop/dockermgmt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagereservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -883,32 +886,90 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		assert.False(t, stUnmapped.InteractiveAppRunning, "unmapped foot must withhold readiness")
 		require.NoError(t, raw.forceRemoveChecked(ctx, stLive.InstanceID))
 
-		// 2d. Concurrent duplicate Create -> winning creator launches 1 foot, observer inspects ONLY.
+		// 2d. Concurrent duplicate Create -> winning creator launches 1 foot,
+		// observer inspects ONLY (either recovers same ID or hits correlated
+		// daemon 409 -> same-name 404 publication race), followed by exact
+		// operation recovery proving inspection-only convergence and 1 foot.
 		reqDup := desktop.ManagementCreateRequest{
 			OperationID: "op-dup", AllocationID: "alloc-dup", Incarnation: 1,
 			ProjectID: "proj-neg", DesktopID: "desk-dup", Name: "Dup",
 		}
+		expectedDupName := dockermgmt.ContainerName(runID, reqDup.AllocationID)
+		recTr := newUnixStatusRecordingTransport(socketPath)
+		recHTTPClient := &http.Client{
+			Transport: recTr,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+		var dupAppDispatches atomic.Int64
+		mpDup := newProvider(t, func(c *dockermgmt.Config) {
+			c.HTTPClient = recHTTPClient
+			c.BeforeAppDispatch = func(context.Context, string, desktop.ManagementCreateRequest) error {
+				dupAppDispatches.Add(1)
+				return nil
+			}
+		})
+
 		var wg sync.WaitGroup
-		dupRes := make([]desktop.ManagementInstanceStatus, 2)
-		dupErr := make([]error, 2)
+		var dupRes [2]desktop.ManagementInstanceStatus
+		var dupErr [2]error
 		startCh := make(chan struct{})
 		for i := 0; i < 2; i++ {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
 				<-startCh
-				dupRes[idx], dupErr[idx] = mp.Create(ctx, reqDup)
+				cctx := context.WithValue(ctx, dupCallerCtxKey{}, idx)
+				dupRes[idx], dupErr[idx] = mpDup.Create(cctx, reqDup)
 			}(i)
 		}
 		close(startCh)
 		wg.Wait()
-		require.NoError(t, dupErr[0])
-		require.NoError(t, dupErr[1])
-		assert.Equal(t, dupRes[0].InstanceID, dupRes[1].InstanceID)
-		dupFootCount, err := raw.countFootProcs(ctx, dupRes[0].InstanceID)
+
+		winnerID, obsMode, vErr := verifyConcurrentDuplicateOutcomes(
+			expectedDupName, dupRes, dupErr, recTr.snapshot(), int(dupAppDispatches.Load()),
+		)
+		require.NoError(t, vErr, "concurrent duplicate Create violated attribution contract")
+
+		// Exact operation recovery must hit one same-name POST -> 409, inspect the
+		// original full ID, and perform 0 additional 201 creates / starts / app launches / deletes.
+		stRecoveredDup, err := mpDup.Create(context.WithValue(ctx, dupCallerCtxKey{}, 2), reqDup)
+		require.NoError(t, err, "exact operation recovery after concurrent duplicate Create must succeed")
+		assert.Equal(t, winnerID, stRecoveredDup.InstanceID)
+		assert.True(t, stRecoveredDup.InteractiveAppRunning)
+		assert.Equal(t, int64(1), dupAppDispatches.Load(), "recovery must never dispatch a second app launch")
+		var recCreate409, recCreate201, recInspectWinner int
+		for _, call := range recTr.snapshot() {
+			if call.Caller != 2 {
+				continue
+			}
+			if call.Method == http.MethodPost && call.Path == "/"+s1bDockerAPIVersion+"/containers/create" && call.QueryName == expectedDupName {
+				switch call.Status {
+				case http.StatusConflict:
+					recCreate409++
+				case http.StatusCreated:
+					recCreate201++
+				}
+			}
+			if call.Method == http.MethodGet && call.Path == "/"+s1bDockerAPIVersion+"/containers/"+winnerID+"/json" && call.Status == http.StatusOK {
+				recInspectWinner++
+			}
+			assert.False(t, call.Method == http.MethodPost && strings.HasSuffix(call.Path, "/start") && strings.Contains(call.Path, "/containers/"),
+				"recovery caller must never start container")
+			assert.NotEqual(t, http.MethodDelete, call.Method, "recovery caller must never delete container")
+		}
+		assert.Equal(t, 1, recCreate409, "recovery must observe exactly one same-name 409 create")
+		assert.Zero(t, recCreate201, "recovery must perform zero 201 creates")
+		assert.GreaterOrEqual(t, recInspectWinner, 1, "recovery must inspect the original full container ID")
+		dupInv, err := mpDup.Inventory(ctx)
+		require.NoError(t, err)
+		require.Len(t, dupInv, 1)
+		assert.Equal(t, winnerID, dupInv[0].InstanceID)
+		dupFootCount, err := raw.countFootProcs(ctx, winnerID)
 		require.NoError(t, err)
 		assert.Equal(t, 1, dupFootCount, "concurrent duplicate Create must launch exactly 1 foot")
-		require.NoError(t, raw.forceRemoveChecked(ctx, dupRes[0].InstanceID))
+		require.NoError(t, raw.forceRemoveChecked(ctx, winnerID))
 
 		// 2e. Interruption BEFORE app dispatch -> retry inspects ONLY (0 foot procs).
 		mpBefore := newProvider(t, func(c *dockermgmt.Config) {
@@ -955,6 +1016,8 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		daemonChecks["blank_withheld"] = !stBlank.InteractiveAppRunning
 		daemonChecks["wrong_uid_withheld"] = !stWrongUID.InteractiveAppRunning
 		daemonChecks["unmapped_withheld"] = !stUnmapped.InteractiveAppRunning
+		daemonChecks["concurrent_dup_observer_mode"] = obsMode
+		daemonChecks["concurrent_dup_app_dispatches"] = dupAppDispatches.Load()
 		daemonChecks["concurrent_dup_foots"] = dupFootCount
 		daemonChecks["pre_interrupt_foots"] = preFootCount
 		daemonChecks["post_interrupt_foots"] = postFootCount
@@ -1090,27 +1153,62 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		}
 		require.True(t, validFullContainerIDPattern.MatchString(cancelledCID), "captured cancelledCID must be full 64-hex")
 
-		// Competing launch WHILE startup is unresolved (MaxDesktops=1) must be refused
-		// with zero extra containers created and occupancy still held.
-		rCompeteUnresolved := ie.create(t, "owner-1", CreateDesktopRequest{
-			Name: "S1B-CompeteUnresolved", RequestID: "req-s1b-compete-unresolved",
-		})
-		competeUnresolvedStatus := rCompeteUnresolved.StatusCode
-		_ = rCompeteUnresolved.Body.Close()
-		assert.GreaterOrEqual(t, competeUnresolvedStatus, 400, "competing launch during unresolved startup must be refused")
-		invDuringUnresolved, err := mp.Inventory(ctx)
-		require.NoError(t, err)
-		assert.Len(t, invDuringUnresolved, 1, "refused competing launch must create zero extra containers")
-		uMid, _, _ := mgr.CapacitySnapshot()
-		cMid, _, hMid := ie.ledger.snapshot()
-		assert.Equal(t, 1, uMid)
-		assert.Equal(t, 1, cMid)
-		assert.Equal(t, 1, hMid)
-
 		rows, err := ie.st.ListDesktopsByBroker(ctx, ie.broker.ID)
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
 		dID := rows[0].ID
+
+		// Before competition: Desktop A alone holds 1 unreleased CPU + 1 unreleased memory row (1/0/1).
+		const wantCPUMillis, wantMemMiB int64 = 1000, 2048
+		pairsPre, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
+		require.NoError(t, err)
+		require.Len(t, pairsPre, 1)
+		_, err = verifyDesktopReservationPair(pairsPre, dID, ie.broker.ID, wantCPUMillis, wantMemMiB, false)
+		require.NoError(t, err, "Desktop A must hold unreleased CPU+memory pair before competition")
+		cPre, rPre, hPre := ie.ledger.snapshot()
+		assert.Equal(t, 1, cPre)
+		assert.Zero(t, rPre)
+		assert.Equal(t, 1, hPre)
+
+		// Competing launch B WHILE startup of A is unresolved (MaxDesktops=1) must be
+		// refused with exact HTTP 409 + desktop_capacity_exhausted, B's CPU+memory pair
+		// released immediately, A's CPU+memory pair still unreleased, aggregate 2/1/1,
+		// and zero extra containers created.
+		rCompeteUnresolved := ie.create(t, "owner-1", CreateDesktopRequest{
+			Name: "S1B-CompeteUnresolved", RequestID: "req-s1b-compete-unresolved",
+		})
+		competeUnresolvedStatus := rCompeteUnresolved.StatusCode
+		competeUnresolvedCode := decodeErrorCode(rCompeteUnresolved)
+		assert.Equal(t, http.StatusConflict, competeUnresolvedStatus, "competing launch during unresolved startup must return 409 Conflict")
+		assert.Equal(t, "desktop_capacity_exhausted", competeUnresolvedCode, "competing launch must return desktop_capacity_exhausted")
+
+		invDuringUnresolved, err := mp.Inventory(ctx)
+		require.NoError(t, err)
+		require.Len(t, invDuringUnresolved, 1, "refused competing launch must create zero extra containers")
+		assert.Equal(t, cancelledCID, invDuringUnresolved[0].InstanceID)
+
+		pairsMid, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
+		require.NoError(t, err)
+		require.Len(t, pairsMid, 2, "expected distinct SQLite UsageReservation pairs for Desktop A and refused Desktop B")
+		var bID string
+		for id := range pairsMid {
+			if id != dID {
+				bID = id
+			}
+		}
+		require.NotEmpty(t, bID)
+		require.NotEqual(t, dID, bID)
+		_, err = verifyDesktopReservationPair(pairsMid, dID, ie.broker.ID, wantCPUMillis, wantMemMiB, false)
+		require.NoError(t, err, "Desktop A CPU+memory pair must remain unreleased after B refusal")
+		pairBMid, err := verifyDesktopReservationPair(pairsMid, bID, ie.broker.ID, wantCPUMillis, wantMemMiB, true)
+		require.NoError(t, err, "refused Desktop B CPU+memory pair must both be released")
+
+		uMid, _, _ := mgr.CapacitySnapshot()
+		cMid, rMid, hMid := ie.ledger.snapshot()
+		assert.Equal(t, 1, uMid)
+		assert.Equal(t, 2, cMid)
+		assert.Equal(t, 1, rMid)
+		assert.Equal(t, 1, hMid)
 
 		delCh := make(chan int, 1)
 		go func() {
@@ -1163,19 +1261,38 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		charges, releases, held := ie.ledger.snapshot()
 		assert.Zero(t, used)
 		assert.Equal(t, 1, rel)
-		assert.Equal(t, 1, charges)
-		assert.Equal(t, 1, releases)
+		assert.Equal(t, 2, charges)
+		assert.Equal(t, 2, releases)
 		assert.Zero(t, held)
 
-		// Replay cancelled RequestID -> terminal deduplication (410 Gone + desktop_deleted), no resurrection.
+		pairsAfterCancel, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
+		require.NoError(t, err)
+		require.Len(t, pairsAfterCancel, 2)
+		pairAAfterCancel, err := verifyDesktopReservationPair(pairsAfterCancel, dID, ie.broker.ID, wantCPUMillis, wantMemMiB, true)
+		require.NoError(t, err, "Desktop A CPU+memory pair must both be released after confirmed cancellation")
+		pairBAfterCancel, err := verifyDesktopReservationPair(pairsAfterCancel, bID, ie.broker.ID, wantCPUMillis, wantMemMiB, true)
+		require.NoError(t, err, "Desktop B CPU+memory pair must remain released after A cancellation")
+		require.NoError(t, verifyReservationPairSnapshotUnchanged(pairBMid, pairBAfterCancel))
+
+		// Replay cancelled RequestID -> terminal deduplication (410 Gone + desktop_deleted),
+		// exact same A & B reservation rows and ReleasedAt timestamps unchanged, aggregate 2/2/0.
 		rReplay := ie.create(t, "owner-1", CreateDesktopRequest{Name: "S1B-Cancel", RequestID: "req-s1b-cancel"})
 		replayCode := decodeErrorCode(rReplay)
 		assert.Equal(t, http.StatusGone, rReplay.StatusCode, "replay of cancelled Create must return 410 Gone")
 		assert.Equal(t, ErrCodeDesktopDeleted, replayCode)
 		cAfterReplay, rAfterReplay, hAfterReplay := ie.ledger.snapshot()
-		assert.Equal(t, 1, cAfterReplay)
-		assert.Equal(t, 1, rAfterReplay)
+		assert.Equal(t, 2, cAfterReplay)
+		assert.Equal(t, 2, rAfterReplay)
 		assert.Zero(t, hAfterReplay)
+		pairsAfterReplay, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
+		require.NoError(t, err)
+		require.Len(t, pairsAfterReplay, 2)
+		pairAAfterReplay, err := verifyDesktopReservationPair(pairsAfterReplay, dID, ie.broker.ID, wantCPUMillis, wantMemMiB, true)
+		require.NoError(t, err)
+		pairBAfterReplay, err := verifyDesktopReservationPair(pairsAfterReplay, bID, ie.broker.ID, wantCPUMillis, wantMemMiB, true)
+		require.NoError(t, err)
+		require.NoError(t, verifyReservationPairSnapshotUnchanged(pairAAfterCancel, pairAAfterReplay))
+		require.NoError(t, verifyReservationPairSnapshotUnchanged(pairBAfterCancel, pairBAfterReplay))
 
 		// Now verify missing/conflicting authority on a live desktop retains occupancy.
 		mpClean := newProvider(t)
@@ -1226,6 +1343,9 @@ func TestS1B_DockerManagementOnlyAcceptance(t *testing.T) {
 		hubChecks["replay_http_status"] = rReplay.StatusCode
 		hubChecks["replay_error_code"] = replayCode
 		hubChecks["competing_during_unresolved_status"] = competeUnresolvedStatus
+		hubChecks["competing_during_unresolved_code"] = competeUnresolvedCode
+		hubChecks["desktop_a_id"] = dID
+		hubChecks["desktop_b_id"] = bID
 		hubChecks["after_cancel_charges"] = charges
 		hubChecks["after_cancel_releases"] = releases
 		hubChecks["after_cancel_held"] = held
@@ -2237,4 +2357,454 @@ func TestS1B_DockerAPIVersionPreflightAndRouteControlsOffline(t *testing.T) {
 		mu.Unlock()
 		assert.Empty(t, ledger.snapshot(), "failed create must not record a creation receipt")
 	})
+}
+
+type dupCallerCtxKey struct{}
+
+type recordedDockerCall struct {
+	Caller    int
+	Method    string
+	Path      string
+	QueryName string
+	Status    int
+}
+
+// statusRecordingTransport is a test-only pass-through Unix-socket RoundTripper
+// recording strictly {caller, method, path, queryName, status} with zero replay,
+// zero raw body logging, and unchanged request deadlines.
+type statusRecordingTransport struct {
+	base    http.RoundTripper
+	mu      sync.Mutex
+	records []recordedDockerCall
+}
+
+func newUnixStatusRecordingTransport(socketPath string) *statusRecordingTransport {
+	if socketPath == "" {
+		socketPath = "/var/run/docker.sock"
+	}
+	dialer := &net.Dialer{}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", socketPath)
+		},
+	}
+	return &statusRecordingTransport{base: tr}
+}
+
+func (t *statusRecordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	caller := -1
+	if v, ok := req.Context().Value(dupCallerCtxKey{}).(int); ok {
+		caller = v
+	}
+	resp, err := t.base.RoundTrip(req)
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+	}
+	t.mu.Lock()
+	t.records = append(t.records, recordedDockerCall{
+		Caller:    caller,
+		Method:    req.Method,
+		Path:      req.URL.Path,
+		QueryName: req.URL.Query().Get("name"),
+		Status:    status,
+	})
+	t.mu.Unlock()
+	return resp, err
+}
+
+func (t *statusRecordingTransport) snapshot() []recordedDockerCall {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]recordedDockerCall, len(t.records))
+	copy(out, t.records)
+	return out
+}
+
+// verifyConcurrentDuplicateOutcomes enforces the Fixture 2d concurrent-duplicate
+// contract independent of caller index (0 vs 1):
+//   - Exactly one creating winner (POST /v1.41/containers/create?name=<expectedName> -> 201)
+//     returning err == nil, valid 64-hex InstanceID, and mapped readiness.
+//   - Exactly one app dispatch total (appDispatchCount == 1).
+//   - The conflict observer never calls container start or DELETE, and returns either:
+//     (a) err == nil with the exact same InstanceID, OR
+//     (b) ErrProviderUnconfirmed corroborated by POST .../create?name=<expectedName> -> 409
+//     followed in order by GET /v1.41/containers/<expectedName>/json -> 404.
+func verifyConcurrentDuplicateOutcomes(
+	expectedName string,
+	res [2]desktop.ManagementInstanceStatus,
+	errs [2]error,
+	calls []recordedDockerCall,
+	appDispatchCount int,
+) (winnerID string, observerMode string, err error) {
+	if appDispatchCount != 1 {
+		return "", "", fmt.Errorf("expected exactly 1 app dispatch across concurrent Create, got %d", appDispatchCount)
+	}
+
+	createPath := "/" + s1bDockerAPIVersion + "/containers/create"
+	inspectNamePath := "/" + s1bDockerAPIVersion + "/containers/" + url.PathEscape(expectedName) + "/json"
+
+	winners := map[int]bool{}
+	for _, c := range calls {
+		if c.Caller != 0 && c.Caller != 1 {
+			continue
+		}
+		if c.Method == http.MethodPost && c.Path == createPath && c.QueryName == expectedName && c.Status == http.StatusCreated {
+			winners[c.Caller] = true
+		}
+	}
+	if len(winners) != 1 {
+		return "", "", fmt.Errorf("expected exactly 1 caller with 201 create for %q, got %d", expectedName, len(winners))
+	}
+	var winnerIdx, observerIdx int
+	for idx := range winners {
+		winnerIdx = idx
+	}
+	observerIdx = 1 - winnerIdx
+
+	if errs[winnerIdx] != nil {
+		return "", "", fmt.Errorf("creating winner caller %d returned error: %v", winnerIdx, errs[winnerIdx])
+	}
+	if !validFullContainerIDPattern.MatchString(res[winnerIdx].InstanceID) {
+		return "", "", fmt.Errorf("creating winner caller %d returned invalid instance ID %q", winnerIdx, res[winnerIdx].InstanceID)
+	}
+	if !res[winnerIdx].InteractiveAppRunning {
+		return "", "", fmt.Errorf("creating winner caller %d did not reach mapped InteractiveAppRunning", winnerIdx)
+	}
+	winnerID = res[winnerIdx].InstanceID
+
+	// Observer must never start or delete a container, and must observe 409 on create.
+	saw409 := false
+	sawSameName404After409 := false
+	for _, c := range calls {
+		if c.Caller != observerIdx {
+			continue
+		}
+		if c.Method == http.MethodPost && strings.Contains(c.Path, "/containers/") && strings.HasSuffix(c.Path, "/start") {
+			return "", "", fmt.Errorf("conflict observer caller %d illegally invoked container start (%s)", observerIdx, c.Path)
+		}
+		if c.Method == http.MethodDelete {
+			return "", "", fmt.Errorf("conflict observer caller %d illegally invoked DELETE (%s)", observerIdx, c.Path)
+		}
+		if c.Method == http.MethodPost && c.Path == createPath && c.QueryName == expectedName && c.Status == http.StatusConflict {
+			saw409 = true
+		} else if saw409 && c.Method == http.MethodGet && c.Path == inspectNamePath && c.Status == http.StatusNotFound {
+			sawSameName404After409 = true
+		}
+	}
+	if !saw409 {
+		return "", "", fmt.Errorf("conflict observer caller %d missing corroborated 409 create for %q", observerIdx, expectedName)
+	}
+
+	if errs[observerIdx] == nil {
+		if res[observerIdx].InstanceID != winnerID {
+			return "", "", fmt.Errorf("conflict observer caller %d returned mismatched instance ID %q (winner %q)", observerIdx, res[observerIdx].InstanceID, winnerID)
+		}
+		return winnerID, "conflict_inspect_recovered", nil
+	}
+
+	if !errors.Is(errs[observerIdx], desktop.ErrProviderUnconfirmed) {
+		return "", "", fmt.Errorf("conflict observer caller %d returned non-ErrProviderUnconfirmed error: %v", observerIdx, errs[observerIdx])
+	}
+	if !sawSameName404After409 {
+		return "", "", fmt.Errorf("conflict observer caller %d returned ErrProviderUnconfirmed without corroborated 409 -> same-name 404 (%s)", observerIdx, inspectNamePath)
+	}
+	return winnerID, "conflict_409_then_same_name_404", nil
+}
+
+type desktopReservationPair struct {
+	DesktopID   string
+	ResourceID  string
+	BrokerID    string
+	CPURowID    string
+	CPUReserved int64
+	CPUReleased *time.Time
+	MemRowID    string
+	MemReserved int64
+	MemReleased *time.Time
+}
+
+func loadDesktopReservationPairs(ctx context.Context, client *ent.Client, brokerID string) (map[string]desktopReservationPair, error) {
+	rows, err := client.UsageReservation.Query().
+		Where(
+			usagereservation.ResourceIDHasPrefix("desktop:"),
+			usagereservation.ScopeID(brokerID),
+		).
+		WithLimitDefinition().
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pairs := make(map[string]desktopReservationPair)
+	for _, r := range rows {
+		if r.Edges.LimitDefinition == nil {
+			return nil, fmt.Errorf("reservation %s missing LimitDefinition edge", r.ID)
+		}
+		deskID := strings.TrimPrefix(r.ResourceID, "desktop:")
+		p := pairs[deskID]
+		p.DesktopID = deskID
+		p.ResourceID = r.ResourceID
+		p.BrokerID = r.ScopeID
+		switch r.Edges.LimitDefinition.Name {
+		case store.LimitBrokerBudgetCPUMillis:
+			if p.CPURowID != "" {
+				return nil, fmt.Errorf("duplicate CPU reservation row for %s", r.ResourceID)
+			}
+			p.CPURowID = r.ID.String()
+			p.CPUReserved = r.Reserved
+			p.CPUReleased = r.ReleasedAt
+		case store.LimitBrokerBudgetMemoryMiB:
+			if p.MemRowID != "" {
+				return nil, fmt.Errorf("duplicate memory reservation row for %s", r.ResourceID)
+			}
+			p.MemRowID = r.ID.String()
+			p.MemReserved = r.Reserved
+			p.MemReleased = r.ReleasedAt
+		default:
+			return nil, fmt.Errorf("unexpected limit definition %q for %s", r.Edges.LimitDefinition.Name, r.ResourceID)
+		}
+		pairs[deskID] = p
+	}
+	return pairs, nil
+}
+
+func verifyDesktopReservationPair(
+	pairs map[string]desktopReservationPair,
+	desktopID, wantBrokerID string,
+	wantCPU, wantMem int64,
+	wantReleased bool,
+) (desktopReservationPair, error) {
+	p, ok := pairs[desktopID]
+	if !ok {
+		return desktopReservationPair{}, fmt.Errorf("missing reservation pair for desktop %s", desktopID)
+	}
+	if p.BrokerID != wantBrokerID {
+		return desktopReservationPair{}, fmt.Errorf("desktop %s broker mismatch: got %q want %q", desktopID, p.BrokerID, wantBrokerID)
+	}
+	if p.CPURowID == "" || p.MemRowID == "" {
+		return desktopReservationPair{}, fmt.Errorf("desktop %s incomplete reservation pair (cpu=%q mem=%q)", desktopID, p.CPURowID, p.MemRowID)
+	}
+	if p.CPUReserved != wantCPU || p.MemReserved != wantMem {
+		return desktopReservationPair{}, fmt.Errorf("desktop %s reserved mismatch: got cpu=%d mem=%d want cpu=%d mem=%d", desktopID, p.CPUReserved, p.MemReserved, wantCPU, wantMem)
+	}
+	cpuRel := p.CPUReleased != nil
+	memRel := p.MemReleased != nil
+	if cpuRel != wantReleased || memRel != wantReleased {
+		return desktopReservationPair{}, fmt.Errorf("desktop %s release state mismatch: got cpu_released=%v mem_released=%v want %v", desktopID, cpuRel, memRel, wantReleased)
+	}
+	return p, nil
+}
+
+func equalTimePtr(a, b *time.Time) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Equal(*b)
+}
+
+func verifyReservationPairSnapshotUnchanged(before, after desktopReservationPair) error {
+	if before.DesktopID != after.DesktopID ||
+		before.ResourceID != after.ResourceID ||
+		before.BrokerID != after.BrokerID ||
+		before.CPURowID != after.CPURowID ||
+		before.MemRowID != after.MemRowID ||
+		before.CPUReserved != after.CPUReserved ||
+		before.MemReserved != after.MemReserved ||
+		!equalTimePtr(before.CPUReleased, after.CPUReleased) ||
+		!equalTimePtr(before.MemReleased, after.MemReleased) {
+		return fmt.Errorf("reservation pair drifted for desktop %s", before.DesktopID)
+	}
+	return nil
+}
+
+// TestS1B_ConcurrentDuplicateAttributionOffline exercises verifyConcurrentDuplicateOutcomes
+// without Docker across both winner orders, both legal observer modes, and negative controls.
+func TestS1B_ConcurrentDuplicateAttributionOffline(t *testing.T) {
+	const (
+		cid        = "1111111111111111111111111111111111111111111111111111111111111111"
+		cname      = "scion-desktop-s1b-test-alloc-dup-abcdef123456"
+		createPath = "/" + s1bDockerAPIVersion + "/containers/create"
+		inspPath   = "/" + s1bDockerAPIVersion + "/containers/" + cname + "/json"
+	)
+	healthy := desktop.ManagementInstanceStatus{
+		InstanceID: cid, Present: true, Running: true,
+		NonRootApp: true, ProtectedDisplayReady: true, InteractiveAppRunning: true,
+	}
+
+	for _, winnerIdx := range []int{0, 1} {
+		obsIdx := 1 - winnerIdx
+		t.Run(fmt.Sprintf("winner_%d_observer_recovers_200", winnerIdx), func(t *testing.T) {
+			var res [2]desktop.ManagementInstanceStatus
+			var errs [2]error
+			res[winnerIdx] = healthy
+			res[obsIdx] = healthy
+			calls := []recordedDockerCall{
+				{Caller: winnerIdx, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusCreated},
+				{Caller: obsIdx, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusConflict},
+				{Caller: obsIdx, Method: http.MethodGet, Path: inspPath, Status: http.StatusOK},
+			}
+			gotID, mode, err := verifyConcurrentDuplicateOutcomes(cname, res, errs, calls, 1)
+			require.NoError(t, err)
+			assert.Equal(t, cid, gotID)
+			assert.Equal(t, "conflict_inspect_recovered", mode)
+		})
+
+		t.Run(fmt.Sprintf("winner_%d_observer_corroborated_409_then_404", winnerIdx), func(t *testing.T) {
+			var res [2]desktop.ManagementInstanceStatus
+			var errs [2]error
+			res[winnerIdx] = healthy
+			errs[obsIdx] = fmt.Errorf("%w: inspect conflicting container: status 404", desktop.ErrProviderUnconfirmed)
+			calls := []recordedDockerCall{
+				{Caller: winnerIdx, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusCreated},
+				{Caller: obsIdx, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusConflict},
+				{Caller: obsIdx, Method: http.MethodGet, Path: inspPath, Status: http.StatusNotFound},
+			}
+			gotID, mode, err := verifyConcurrentDuplicateOutcomes(cname, res, errs, calls, 1)
+			require.NoError(t, err)
+			assert.Equal(t, cid, gotID)
+			assert.Equal(t, "conflict_409_then_same_name_404", mode)
+		})
+	}
+
+	t.Run("negative_controls_rejected", func(t *testing.T) {
+		baseRes := [2]desktop.ManagementInstanceStatus{healthy, {}}
+		baseErrs := [2]error{nil, fmt.Errorf("%w: inspect", desktop.ErrProviderUnconfirmed)}
+
+		// 1. 409 -> 500 (not 404) rejected.
+		_, _, err := verifyConcurrentDuplicateOutcomes(cname, baseRes, baseErrs, []recordedDockerCall{
+			{Caller: 0, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusCreated},
+			{Caller: 1, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusConflict},
+			{Caller: 1, Method: http.MethodGet, Path: inspPath, Status: http.StatusInternalServerError},
+		}, 1)
+		require.Error(t, err)
+
+		// 2. Mismatched inspect name rejected.
+		_, _, err = verifyConcurrentDuplicateOutcomes(cname, baseRes, baseErrs, []recordedDockerCall{
+			{Caller: 0, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusCreated},
+			{Caller: 1, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusConflict},
+			{Caller: 1, Method: http.MethodGet, Path: "/" + s1bDockerAPIVersion + "/containers/wrong-name/json", Status: http.StatusNotFound},
+		}, 1)
+		require.Error(t, err)
+
+		// 3. Missing 409 corroboration rejected.
+		_, _, err = verifyConcurrentDuplicateOutcomes(cname, baseRes, baseErrs, []recordedDockerCall{
+			{Caller: 0, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusCreated},
+			{Caller: 1, Method: http.MethodGet, Path: inspPath, Status: http.StatusNotFound},
+		}, 1)
+		require.Error(t, err)
+
+		// 4. Duplicate app launch (appDispatchCount == 2) rejected.
+		_, _, err = verifyConcurrentDuplicateOutcomes(cname, [2]desktop.ManagementInstanceStatus{healthy, healthy}, [2]error{}, []recordedDockerCall{
+			{Caller: 0, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusCreated},
+			{Caller: 1, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusConflict},
+		}, 2)
+		require.Error(t, err)
+
+		// 5. Observer issuing container start rejected.
+		_, _, err = verifyConcurrentDuplicateOutcomes(cname, [2]desktop.ManagementInstanceStatus{healthy, healthy}, [2]error{}, []recordedDockerCall{
+			{Caller: 0, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusCreated},
+			{Caller: 1, Method: http.MethodPost, Path: createPath, QueryName: cname, Status: http.StatusConflict},
+			{Caller: 1, Method: http.MethodPost, Path: "/" + s1bDockerAPIVersion + "/containers/" + cid + "/start", Status: http.StatusNoContent},
+		}, 1)
+		require.Error(t, err)
+	})
+}
+
+// TestS1B_SQLiteReservationAttributionOffline exercises real SQLite
+// UsageReservation A/B pair attribution and negative controls (swapped release,
+// partial CPU/memory pair release, and replay timestamp drift) without Docker.
+func TestS1B_SQLiteReservationAttributionOffline(t *testing.T) {
+	ctx := context.Background()
+	ie := newIntentEnv(t, 1)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce, relOnce sync.Once
+	unblock := func() { relOnce.Do(func() { close(release) }) }
+	defer unblock()
+
+	mgmtProv := newHubMgmtProvider()
+	mgmtProv.onCreate = func(desktop.ManagementCreateRequest) {
+		enterOnce.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+	mgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID: ie.broker.ID, TargetID: "linux:" + ie.broker.ID,
+		SupportedWorkloads: []string{"desktops"}, EnabledWorkloads: []string{"desktops"},
+		MaxDesktops: 1, ManagementProvider: mgmtProv,
+	})
+	adapter := newControlledDualModeAdapter(ie.adapter)
+	adapter.RegisterBroker(ie.broker.ID, mgr)
+	adapter.setSelected(ie.broker.ID, true)
+	ie.deps.setAdapter(adapter)
+	_, err := ie.handler.ReconcileBroker(ctx, ie.broker.ID)
+	require.NoError(t, err)
+
+	createCh := make(chan *http.Response, 1)
+	go func() {
+		createCh <- ie.create(t, "owner-1", CreateDesktopRequest{Name: "A", RequestID: "req-off-a"})
+	}()
+	<-entered
+
+	rows, err := ie.st.ListDesktopsByBroker(ctx, ie.broker.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	idA := rows[0].ID
+
+	// Competing B hits 409 desktop_capacity_exhausted; B released, A unreleased.
+	rB := ie.create(t, "owner-1", CreateDesktopRequest{Name: "B", RequestID: "req-off-b"})
+	assert.Equal(t, http.StatusConflict, rB.StatusCode)
+	assert.Equal(t, "desktop_capacity_exhausted", decodeErrorCode(rB))
+
+	pairsMid, err := loadDesktopReservationPairs(ctx, ie.ledger.client, ie.broker.ID)
+	require.NoError(t, err)
+	require.Len(t, pairsMid, 2)
+	var idB string
+	for id := range pairsMid {
+		if id != idA {
+			idB = id
+		}
+	}
+	require.NotEmpty(t, idB)
+
+	pairA, err := verifyDesktopReservationPair(pairsMid, idA, ie.broker.ID, 1000, 2048, false)
+	require.NoError(t, err)
+	pairB, err := verifyDesktopReservationPair(pairsMid, idB, ie.broker.ID, 1000, 2048, true)
+	require.NoError(t, err)
+
+	// Negative control 1: swapped release (asserting A released / B unreleased) MUST fail.
+	_, err = verifyDesktopReservationPair(pairsMid, idA, ie.broker.ID, 1000, 2048, true)
+	require.Error(t, err)
+	_, err = verifyDesktopReservationPair(pairsMid, idB, ie.broker.ID, 1000, 2048, false)
+	require.Error(t, err)
+
+	// Negative control 2: partial pair (only CPU released, memory still held) MUST fail both checks.
+	now := time.Now().UTC()
+	partial := map[string]desktopReservationPair{
+		idA: {
+			DesktopID: idA, ResourceID: "desktop:" + idA, BrokerID: ie.broker.ID,
+			CPURowID: pairA.CPURowID, CPUReserved: 1000, CPUReleased: &now,
+			MemRowID: pairA.MemRowID, MemReserved: 2048, MemReleased: nil,
+		},
+	}
+	_, err = verifyDesktopReservationPair(partial, idA, ie.broker.ID, 1000, 2048, true)
+	require.Error(t, err)
+	_, err = verifyDesktopReservationPair(partial, idA, ie.broker.ID, 1000, 2048, false)
+	require.Error(t, err)
+
+	// Negative control 3: replay ReleasedAt timestamp drift MUST fail.
+	driftedB := pairB
+	later := pairB.CPUReleased.Add(time.Second)
+	driftedB.CPUReleased = &later
+	require.Error(t, verifyReservationPairSnapshotUnchanged(pairB, driftedB))
+
+	// Cleanly finish A.
+	unblock()
+	rA := <-createCh
+	_ = rA.Body.Close()
 }
