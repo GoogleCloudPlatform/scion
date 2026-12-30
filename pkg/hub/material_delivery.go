@@ -821,16 +821,19 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsForStart(ctx context.Context,
 			asNeededCanonical[canonical] = isCanonical
 			continue
 		}
-		result = append(result, ResolvedSecret{
-			Name:      sv.Name,
-			Type:      sv.SecretType,
-			Target:    sv.Target,
-			Value:     sv.Value,
-			Source:    sv.Scope,
-			Ref:       sv.SecretRef,
-			UpdatedAt: sv.Updated,
-			Version:   sv.Version,
-		})
+		rs := ResolvedSecret{
+			Name:   sv.Name,
+			Type:   sv.SecretType,
+			Target: sv.Target,
+			Value:  sv.Value,
+			Source: sv.Scope,
+			Ref:    sv.SecretRef,
+		}
+		if sv.SecretType == store.SecretTypeFile {
+			rs.UpdatedAt = sv.Updated
+			rs.Version = sv.Version
+		}
+		result = append(result, rs)
 	}
 	var avail []string
 	if len(availableAsNeeded) > 0 {
