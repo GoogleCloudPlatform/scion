@@ -99,9 +99,7 @@ func (s *Server) hydrateAppSnapshot(ctx context.Context, appSnap *api.AppSnapsho
 	}
 	var src appcache.BlobSource
 	if hubConn != nil && hubConn.LocalStorage != nil {
-		hubConn.mu.RLock()
-		hubID := hubConn.VerifiedHubID
-		hubConn.mu.RUnlock()
+		hubID := hubConn.resolveVerifiedHubID(ctx, s.config.ColocatedHubID)
 		src = &appcache.LocalStorageSource{
 			Storage: hubConn.LocalStorage,
 			HubID:   hubID,
