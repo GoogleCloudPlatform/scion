@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 // maxSpokenPresentedReplies bounds the list offered for voice selection.
@@ -265,12 +266,33 @@ func (s *Session) presentEntriesLocked(turnCtx context.Context, provider Provide
 		entries = entries[:maxSpokenPresentedReplies]
 	}
 	s.spokenPresented = spokenPresentation{Epoch: s.epoch, Entries: append([]spokenEntry(nil), entries...)}
+	s.focusPresentedEntriesLocked(entries)
 	allowVoiceHint := verified && s.providerCanVerifySpokenAnswerLocked()
 	text := presentationText(len(all), entries, allowVoiceHint)
 	if prefix != "" {
 		text = prefix + " " + text
 	}
 	return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, kind, text)
+}
+
+// focusPresentedEntriesLocked makes a freshly presented reply list the recall
+// focus, in the order the user heard it, so "tell me more about the second
+// one" follows the same list as "play the second one". An empty list leaves
+// focus unchanged. Caller holds s.mu.
+func (s *Session) focusPresentedEntriesLocked(entries []spokenEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	sources := make([]focusedSourceRef, 0, len(entries))
+	for _, e := range entries {
+		src := focusedSourceRef{MessageID: e.MessageID, AgentID: e.SenderAgentID, Speaker: e.Sender, Kind: recall.FactReply}
+		if rec, ok := s.replies[e.MessageID]; ok && rec.SenderAgentID == e.SenderAgentID {
+			src.Project = rec.Project
+			src.Verified = rec.ParentVerified || rec.isConfirmedProactive()
+		}
+		sources = append(sources, src)
+	}
+	s.setFocusLocked("", sources)
 }
 
 // presentPendingLocked lists the pending replies and records them as the

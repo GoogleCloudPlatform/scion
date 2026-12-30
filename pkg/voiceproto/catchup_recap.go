@@ -1220,6 +1220,7 @@ func (s *Session) InterruptRecapOnAccessLoss(senderAgentID string) {
 				})
 				s.releaseRecapClaimLocked()
 				s.emitRecapStatusCaptionLocked(recapID, RecapStatusInterrupted, nil, "", true)
+				s.pruneFocusedAgentsLocked(s.epoch, map[string]bool{senderAgentID: true})
 				break
 			}
 		}

@@ -122,6 +122,9 @@ type recallState struct {
 	pendingInboxConfirm *pendingInboxConfirm
 	fallbackObserver    func(recall.FallbackReason)
 	fallbacks           recall.FallbackCounters
+	// focusRefusedEpoch is the connection epoch in which an explicit focus
+	// selection was last refused, or 0. See noteFocusRefusedLocked.
+	focusRefusedEpoch uint64
 }
 
 // SetRecall installs the Hub read seam and records whether the connection
@@ -447,7 +450,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			}
 			if len(revoked) > 0 {
 				s.mu.Lock()
-				s.pruneFocusedAgentsLocked(revoked)
+				s.pruneFocusedAgentsLocked(turnEpoch, revoked)
 				s.mu.Unlock()
 			}
 			now := s.clock().UTC()

@@ -1211,6 +1211,10 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.outboundOrder = nil
 
 	s.epoch++
+	// Implicit and explicit recall focus belong to the connection that heard
+	// them: a new epoch starts with no focus and no refused selection.
+	s.recall.focus = nil
+	s.recall.focusRefusedEpoch = 0
 	s.clearActiveDraftsOnReconnectLocked()
 	s.autoTurns = s.autoTurnsAllowed && hello.HasCapability(CapabilityAutoTurns)
 	s.offerStatusV1 = hello.HasCapability(CapabilityOfferStatusV1)
