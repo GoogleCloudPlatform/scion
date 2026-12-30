@@ -64,6 +64,12 @@ type mockGeminiServer struct {
 	openConns          atomic.Int32
 	closedConns        atomic.Int32
 	promptCapture      *providertest.PromptCapture
+
+	// receiptTextOverride, when it returns non-empty text, replaces the
+	// spoken answer to a tool response; omitReceiptAudio answers it without
+	// audio.
+	receiptTextOverride func(resp map[string]any) string
+	omitReceiptAudio    bool
 }
 
 type mockRoute struct {
@@ -316,18 +322,28 @@ func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 						text = "Delivery status for " + recip + " is unknown; checking with the hub."
 					}
 				}
-				pcm := make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()*2)
-				_ = conn.WriteJSON(map[string]any{
-					"serverContent": map[string]any{
-						"outputTranscription": map[string]any{"text": text},
-						"modelTurn": map[string]any{
-							"parts": []map[string]any{
-								{"inlineData": map[string]any{"mimeType": "audio/pcm;rate=24000", "data": base64.StdEncoding.EncodeToString(pcm)}},
-							},
+				m.mu.Lock()
+				overrideFn := m.receiptTextOverride
+				omitAudio := m.omitReceiptAudio
+				m.mu.Unlock()
+				if overrideFn != nil && len(tr.FunctionResponses) > 0 {
+					if custom := overrideFn(tr.FunctionResponses[0].Response); custom != "" {
+						text = custom
+					}
+				}
+				sc := map[string]any{
+					"outputTranscription": map[string]any{"text": text},
+					"turnComplete":        true,
+				}
+				if !omitAudio {
+					pcm := make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()*2)
+					sc["modelTurn"] = map[string]any{
+						"parts": []map[string]any{
+							{"inlineData": map[string]any{"mimeType": "audio/pcm;rate=24000", "data": base64.StdEncoding.EncodeToString(pcm)}},
 						},
-						"turnComplete": true,
-					},
-				})
+					}
+				}
+				_ = conn.WriteJSON(map[string]any{"serverContent": sc})
 			}
 		}
 	}))

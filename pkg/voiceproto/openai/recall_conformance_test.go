@@ -440,3 +440,15 @@ func TestOpenAIHostileAnswerTurnEndsConversation(t *testing.T) {
 		t.Fatal("connection must be reset after a tool call in the answer turn")
 	}
 }
+
+// TestExactAudioConformance_OpenAI proves exact quote readback releases audio
+// only for a verbatim provider transcript over the OpenAI adapter.
+func TestExactAudioConformance_OpenAI(t *testing.T) {
+	providertest.ExactAudioConformance(t, "openai", func(t *testing.T, scripts map[uint32]providertest.RecallScript) providertest.RecallSubject {
+		rs, wsURL := startRecallRealtimeServer(t, scripts)
+		return providertest.RecallSubject{
+			Subject:       providertest.Subject{Provider: newRecallAdapter(t, wsURL, true)},
+			ToolResponses: rs.toolResponses,
+		}
+	})
+}

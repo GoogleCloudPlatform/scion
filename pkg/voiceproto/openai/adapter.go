@@ -1249,6 +1249,14 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 	return frames, handled, err
 }
 
+// TryTakeLocalSpeechWithTranscript is TryTakeLocalSpeech that also returns the
+// provider's output transcript stored with cached audio. The transcript is
+// empty when the provider reported none for this audio; it is never derived
+// from text.
+func (a *Adapter) TryTakeLocalSpeechWithTranscript(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, string, bool, error) {
+	return a.tryTakeLocalSpeechWithTranscript(ctx, refID, text, format)
+}
+
 func (a *Adapter) tryTakeLocalSpeechWithTranscript(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, string, bool, error) {
 	if err := format.Validate(); err != nil {
 		return nil, "", true, fmt.Errorf("%w: invalid audio format: %v", voiceproto.ErrInvalidConfig, err)
@@ -1296,9 +1304,10 @@ func (a *Adapter) tryTakeLocalSpeechWithTranscript(ctx context.Context, refID, t
 			return frames, transcript, true, err
 		}
 
-		// 4. Missing-audio marker.
+		// 4. Missing-audio marker. Exact recall never falls back to
+		//    canonical synthesis.
 		if reason, ok := a.missingAudio[refID]; ok {
-			if a.cfg.CanonicalSynthesizer != nil {
+			if a.cfg.CanonicalSynthesizer != nil && purpose != voiceproto.SynthesisPurposeExactRecall {
 				// Keep network-capable CanonicalSynthesizer outside the
 				// local-only path so it remains subject to rate-limiter budget.
 				a.cacheMu.Unlock()
@@ -1374,7 +1383,7 @@ func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text strin
 		if reason == nil {
 			reason = voiceproto.ErrSpeechUnavailable
 		}
-		if a.cfg.CanonicalSynthesizer != nil {
+		if a.cfg.CanonicalSynthesizer != nil && voiceproto.SynthesisPurposeFromContext(ctx) != voiceproto.SynthesisPurposeExactRecall {
 			frames, err := a.cfg.CanonicalSynthesizer(ctx, text, format)
 			if err != nil {
 				return nil, "", fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
