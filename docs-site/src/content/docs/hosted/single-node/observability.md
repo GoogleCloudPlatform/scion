@@ -723,7 +723,7 @@ When `tokenomics.token_budgets` is enabled, each soft (50%, 80%) or hard (100%) 
 
 ## Operational Quotas Rollout and Observability (`tokenomics.operational_quotas`)
 
-[`tokenomics.operational_quotas`](/scion/reference/experiments/) adds nonmonetary weighted operational quotas (`llm_units`, unit `quota_millis`), weekly raw/USD siblings, inherited child billing identity (`quota_agent_origins`), independent overlapping ceilings, and race-safe running-agent interventions (`suspend_and_pause` and `stop_and_pause`). Weighted collection is **forward-only**: missing earlier usage is **never** treated as a measured zero.
+[`tokenomics.operational_quotas`](/scion/reference/experiments/) adds nonmonetary weighted operational quotas (`llm_units`, unit `quota_millis`), weekly raw/USD siblings, inherited child billing identity (`quota_agent_origins`), independent overlapping ceilings, and race-safe running-agent interventions (`suspend_and_pause` and `stop_and_pause`). Weighted collection is **forward-only**: missing earlier usage is **never** treated as a measured zero. For day-to-day user and admin workflows, see [Operational Quotas & Budgets](/scion/hosted/user/operational-quotas/).
 
 ### Pre-Rollout Deployment Inventory
 

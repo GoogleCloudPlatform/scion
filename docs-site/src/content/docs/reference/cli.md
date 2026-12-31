@@ -894,7 +894,7 @@ scion usage --since 7d --json
 
 ### `scion usage budgets`
 
-Shows raw-token budgets and (when `tokenomics.pricing` is also enabled) estimated USD cost budgets with their unit, cap, consumption, state (`ok`, `warn` or `exhausted`), coverage (`*` indicator and footnotes when a cost budget window contains unpriced or unmetered events), window and any override. Requires the `tokenomics.usage_ledger` and `tokenomics.token_budgets` [experiments](/scion/reference/experiments/) on the Hub. By default, it shows the current project's budgets when invoked inside one (or the calling agent's own project in agent mode), and otherwise your own user budgets (`/api/v1/me/usage/budgets`).
+Shows active operational quotas (`llm_units`, unit `quota_millis`, including weekly UTC pacing), raw-token budgets (`llm_tokens`), and (when `tokenomics.pricing` is also enabled) estimated USD cost budgets (`llm_cost`) with their unit, cap, consumption, state (`ok`, `warn`, or `exhausted`), coverage (`*` indicator and footnotes when a cost budget window contains unpriced or unmetered events, plus **Collecting usage** for forward-only pools awaiting a full window boundary), window, and any override. Requires the `tokenomics.usage_ledger` and `tokenomics.token_budgets` [experiments](/scion/reference/experiments/) on the Hub (plus `tokenomics.operational_quotas` for weighted `llm_units` quotas, weekly siblings, `--context-project`, `--agent`, and `--explain`). By default, it shows the current project's budgets when invoked inside one (or the calling agent's own project in agent mode), and otherwise your own user budgets (`/api/v1/me/usage/budgets`). See [Operational Quotas & Budgets](/scion/hosted/user/operational-quotas/).
 
 **Usage:** `scion usage budgets [flags]`
 
@@ -902,8 +902,12 @@ Shows raw-token budgets and (when `tokenomics.pricing` is also enabled) estimate
     - `--project <slug|id>` (global flag): Show that project's budgets.
     - `--user <id|me>`: Show a user's budgets (`me` for your own). Human mode only.
     - `--group <id|slug>`: Show a group's pooled budgets. Human mode only.
+    - `--agent <id|slug>`: Show operational quota budgets and recent running-agent interventions for an agent ID or slug. Available in both human and agent modes.
+    - `--context-project <slug|id>`: Project ID or slug for a personal summary (`/api/v1/me/usage/budgets?context_project_id=`) alongside that project's shared pool and your deduplicated applicable shared team pools, showing the tightest blocking quota for that context. Human mode only; can only be combined with personal budgets (default or `--user me`).
+    - `--explain <limit-name>`: Show the revision-grouped weighted contribution breakdown for a visible operational quota row.
+    - `--explain-project <slug|id>`: Optional project ID or slug disambiguator for `--explain` (requires `--explain`).
     - `--json` (or global `--format json`): Print the raw Hub API JSON response.
-    - At most one of `--project` (or `--global`), `--user` and `--group` may be given.
+    - At most one of `--project` (or `--global`), `--user`, `--group`, or `--agent` may be given (and `--context-project` pairs only with personal budgets).
 
 `scion usage budgets override <budget-id>` sets or clears a temporary override on a budget, which returns it to `ok` until the override expires without raising the cap. It targets the current project (or `--project`): this needs `project.manage`, and only project and user-in-project budgets of that project can be overridden. `--user` targets a user's budget instead, which only a hub admin may override. The command reads the budget's current version first and retries once if the Hub reports a conflict (`412`).
 
@@ -917,7 +921,11 @@ Shows raw-token budgets and (when `tokenomics.pricing` is also enabled) estimate
 
 ```bash
 scion usage budgets
+scion usage budgets --context-project my-proj
 scion usage budgets --group platform
+scion usage budgets --agent my-agent
+scion usage budgets --explain llm_units_per_user_week
+scion usage budgets --explain llm_units_per_user_project_week --explain-project my-proj
 scion usage budgets override <budget-id> --until 2h --reason "release crunch"
 scion usage budgets override <budget-id> --clear --project my-proj
 ```

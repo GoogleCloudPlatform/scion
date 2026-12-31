@@ -195,6 +195,12 @@ _Avoid_: rate limits, usage caps
 ### LimitDefinition
 A seeded system or custom limit configuration that defines a quota boundary within the Quota System.
 
+### Operational Quota (`llm_units`)
+A nonmonetary, weighted pacing ceiling managed by `tokenomics.operational_quotas` (independent of `tokenomics.pricing`). Seeded `llm_units` limit definitions (`llm_units_per_{agent,user,user_project,project,group}_{day,week,month}`) measure usage in `quota_millis` (thousandths of a quota unit) by applying the Hub's versioned **Quota Weight Schedule** (starter weights: `1.000` input, `5.000` output, `0.050` cache read, `1.250` cache write) to each accepted usage event at ingest. Evaluated independently across overlapping personal, project, team/group, and per-agent scopes with forward-only collection (`Collecting usage`) and four enforcement actions (`notify_only`, `pause_new`, `suspend_and_pause`, `stop_and_pause`). See [Operational Quotas & Budgets](/scion/hosted/user/operational-quotas/).
+
+### Quota Weight Schedule
+The Hub-wide, versioned decimal multiplier table (`GET`/`PUT /api/v1/admin/quota-weights`) that converts raw token buckets (`input`, `output`, `cache_read`, `cache_write`) into weighted `llm_units` (`quota_millis`). Edits increment the revision and apply prospectively without rewriting previously recorded usage.
+
 ### Runtime Broker Settings
 A settings document on the Hub for one Runtime Broker (`/api/v1/runtime-brokers/{id}/settings`). Its first key, `maxAgents`, overrides the `max_agents_per_broker` limit for that Runtime Broker. The effective cap resolves from the Runtime Broker's setting, then an entitlement binding, then the hub default.
 _Avoid_: Broker Settings (bare "broker"); an entitlement binding scoped to a Runtime Broker (the retired way to set a cap for one Runtime Broker)

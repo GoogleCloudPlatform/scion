@@ -639,6 +639,72 @@ Experimental: all endpoints below return `404` while the `tokenomics.usage_ledge
 
 **Mixed legacy and tracked buckets (`unknown_events`):** Pre-migration daily rollup rows have `presence_tracked_events = 0` and `*_known_events = 0` (no backfill). Legacy days with a zero token sum read as `null` rather than `0`. For each bucket, `unknown_events` is computed as `presence_tracked_events - <bucket>_known_events` only when `presence_tracked_events > 0`, `<bucket>_known_events > 0`, and `<bucket>_known_events < presence_tracked_events`. Consequently, legacy rows never contribute to `unknown_events`, and in a mixed bucket whose positive sum came solely from legacy rows (`<bucket>_known_events = 0`), tracked unknown events are reported as `0` in `unknown_events` while the token sum itself remains exact.
 
+### Usage Budgets & Overrides API (`tokenomics.token_budgets`, `tokenomics.operational_quotas`)
+
+Experimental: budget read and override endpoints return `404` unless both `tokenomics.usage_ledger` and `tokenomics.token_budgets` are enabled (`tokenomics.operational_quotas` additionally activates `llm_units` weighted quotas, weekly raw/USD siblings, `GET /agents/:id/usage/budgets` interventions, `context_project_id`, and `explain_limit`).
+
+#### Budget Read Routes
+
+- `GET /projects/:id/usage/budgets`: Active budgets for a project (`project.read`, or same-project agent tokens).
+- `GET /users/:id/usage/budgets`: Active budgets for a user (`hub.metrics.read` for cross-user reads, or self read; agents receive `403`).
+- `GET /me/usage/budgets`: Caller's own active budgets (human users; agents receive `403`). Supports `?context_project_id=<project-id>` (when `tokenomics.operational_quotas` is enabled) to append that project's shared pool and the caller's deduplicated applicable shared team pools.
+- `GET /groups/:id/usage/budgets`: Pooled budgets for a user group.
+- `GET /agents/:id/usage/budgets`: Applicable operational quota budgets for an agent (`agent.read` or the agent itself), plus `interventions[]` listing active and recent running-agent quota interventions (`id`, `run_id`, `generation`, `action`, `status`, `due_at`, `noticed_action`, `notice_sent_at`, `attempt_count`, `reason`, `updated_at`, caller-filtered `rules[]`, `has_hidden_rules`, `hidden_rule_count`).
+
+**Optional query parameters (when `tokenomics.operational_quotas` is enabled):**
+- `explain_limit=<limit-name>`: Populates per-revision weighted `contributions[]` on the matching visible `llm_units` budget entry (distinguishing unknown `null` raw counts from known `0`).
+- `explain_project_id=<project-id>`: Optional project scope disambiguator for `explain_limit` (requires `explain_limit`).
+
+Each entry in `budgets[]` carries `id`, `limit_definition_id`, `limit_name`, `unit` (`tokens`, `usd_micros`, or `quota_millis`), `scope_kind`, `scope_id`, `window_start_utc`, `window_end_utc`, `cap`, `cap_exact`, `consumed`, `consumed_exact`, `token_action` (`notify_only`, `pause_new`, `suspend_and_pause`, `stop_and_pause`), `state` (`ok`, `warn`, `exhausted`), `thresholds_notified`, `override_until`, `state_version`, `as_of`, and optional operational/coverage fields (`last_receipt_at`, `coverage`, `unpriced_events`, `unpriced_tokens`, `unmetered_events`, `unmetered_calls`, `saturated`, `observation_started_at`, `collection_complete`, `had_gap`, `can_block`, `contributions`).
+
+#### Budget Override Routes
+
+- `POST /projects/:id/usage/budgets/:budgetId:override`: Set or clear a temporary override on a project or user-in-project budget (`project.manage`).
+- `POST /users/:id/usage/budgets/:budgetId:override`: Set or clear a temporary override on a user budget (`quota.update`).
+
+**Request body:**
+```json
+{
+  "override_until": "2026-11-28T23:59:59Z",
+  "state_version": 3,
+  "reason": "release crunch"
+}
+```
+- `override_until` is required: an RFC 3339 timestamp no later than `window_end_utc`, or explicit JSON `null` to clear an active override.
+- Concurrency control requires `state_version` in the body or an `If-Match` header (`428` if both are omitted, `400` if both are provided and disagree, `412` on a stale version).
+
+### Hub Quota Weight Schedule API (`tokenomics.operational_quotas`)
+
+Experimental: returns `404` unless `tokenomics.usage_ledger`, `tokenomics.token_budgets`, and `tokenomics.operational_quotas` are all enabled.
+
+- `GET /admin/quota-weights` (`quota.read`): Returns the active Hub-wide weight schedule (`{ "revision", "effective_from", "input", "output", "cache_read", "cache_write" }`) with a strong revision `ETag` header. Starter weights are `1.000` input, `5.000` output, `0.050` cache read, and `1.250` cache write.
+- `PUT /admin/quota-weights` (`quota.update`): Atomically publishes a new prospective weight schedule revision. Requires a strong revision `If-Match` header (`428 precondition_required` if missing, `412 precondition_failed` on concurrent modification). Body must be a single JSON object (unknown fields rejected) containing all four decimal string weights (`input`, `output`, `cache_read`, `cache_write`), each in `[0.001, 1000.000]` with at most 3 fractional digits.
+
+### Budget Admission Error Payloads
+
+Agent launch entry points (create, start, resume, restart, wake, scheduled/trigger launch, reincarnate; excluding `shell` execution containers) return typed errors when blocked by a budget or unmeasured policy:
+
+- **`429 budget_exhausted`:** Returned when one or more blocking (`pause_new`, `suspend_and_pause`, `stop_and_pause`) budgets in the agent's scope are exhausted. `error.details` carries:
+  - Top-level summary fields from the primary caller-visible blocker: `limit`, `unit`, `scopeKind`, `scopeId`, `consumed`, `consumed_exact`, `max`, `cap_exact`, `windowEnd`, `coverageStatus`.
+  - `blockers[]`: All caller-visible exhausted blockers (`limit`, `action`, `unit`, `scopeKind`, `scopeId`, `consumed`, `consumed_exact`, `max`, `cap_exact`, `windowEnd`, optional `projectScopeId`, `overrideUntil`).
+  - `hasHiddenBlockers` (bool) and `hiddenBlockerCount` (int): Indicates exhausted rules the caller is not authorized to inspect without leaking rule names or scope IDs. When every blocker is hidden, top-level `limit` and `scopeKind` are `"hidden"`.
+- **`403 budget_unmeasured`:** Returned when the project's `usageUnmeasuredPolicy` is `deny` and an active blocking cap above `0` applies while either:
+  - the agent's harness reports `unmeasured`, `unknown`, or `calls_only` coverage (`error.details`: `policy`, `harnessConfig`, `coverageStatus`); or
+  - an active blocking USD cost budget window contains unpriced metered events (`error.details` additionally includes `limit`, `unit: "usd_micros"`, `scopeKind`, `scopeId`, `unpricedEvents`, `unpricedTokens`, `unmeteredEvents`).
+
+### Admin Pricing API (`tokenomics.pricing`)
+
+Experimental: all `/admin/pricing/*` endpoints return `404` while `tokenomics.pricing` is off. Read, catalog, quote, and export routes require `hub.config.read`; mutation and import routes require `hub.config.update`. Changes apply prospectively to usage ingested afterward.
+
+- `GET /admin/pricing/overrides` / `POST /admin/pricing/overrides`: List or create operator pricing overrides (rates as exact USD-per-1M-tokens decimal strings).
+- `GET /admin/pricing/overrides/:id` / `PUT /admin/pricing/overrides/:id` / `DELETE /admin/pricing/overrides/:id`: Read, update, or delete one pricing override.
+- `GET /admin/pricing/aliases` / `POST /admin/pricing/aliases`: List or create operator model aliases (`alias` → canonical `model_key`).
+- `GET /admin/pricing/aliases/:id` / `PUT /admin/pricing/aliases/:id` / `DELETE /admin/pricing/aliases/:id`: Read, update, or delete one model alias.
+- `GET /admin/pricing/catalog`: Inspect embedded catalog snapshot dates, active snapshot date, `pricing_revision`, and optional model resolution.
+- `POST /admin/pricing/quote`: Preview prospective cost resolution for a model, service tier, timestamp, and token counts without writing to the ledger.
+- `GET /admin/pricing/export`: Export all stored overrides and aliases in the portable `scion.pricing-config` v1 JSON format (sets `X-Scion-Pricing-Config-Valid: true|false`).
+- `POST /admin/pricing/import`: Validate and atomically replace all stored overrides and aliases from a `scion.pricing-config` v1 document (supports dry-run diff and `If-Match` revision guard). See [Pricing Configuration Format (v1)](/scion/reference/pricing-config/).
+
 ## Runtime Broker API
 
 The Runtime Broker exposes a local API (usually on port 9800) for agent execution and management. Requests signed with Runtime Broker HMAC (`X-Scion-Broker-ID`, `X-Scion-Timestamp`, `X-Scion-Nonce`, `X-Scion-Signature`) must declare their body length (`Content-Length`; `401` on chunked or unknown-length bodies) and must not exceed 2 MiB (`413 payload_too_large` before signature verification); see [Runtime Broker Authentication (HMAC)](/scion/reference/security/#14-runtime-broker-authentication-hmac).

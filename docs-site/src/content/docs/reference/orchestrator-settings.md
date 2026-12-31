@@ -549,6 +549,11 @@ Every `*_days` field accepts an explicit `0` to opt into unlimited retention (no
 | `sweep_interval` | string | `"24h"` | `"1m"` | Minimum Go duration between completed retention passes across replicas. |
 | `batch_size` | int | `5000` | `1` (max `50000`) | Maximum rows deleted per transaction batch. |
 
+**Operational quota tables (`tokenomics.operational_quotas`):** The same single-leader retention sweeper also maintains the operational quota tables with fixed safety floors so open quota windows (including UTC weeks that cross calendar month boundaries) are never truncated:
+
+- **`quota_usage_daily`:** Retains closed daily weighted usage rows for at least `max(usage_events_days, 35)` days (minimum **35 days**).
+- **`quota_interventions`:** Sweeps terminal running-agent intervention rows (`succeeded`, `skipped`, `cancelled`, `failed`) after **35 days**; active/pending interventions are never swept.
+
 ```yaml
 telemetry:
   retention:
