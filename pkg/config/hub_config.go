@@ -139,6 +139,10 @@ type HubServerConfig struct {
 	// Uploads holds web upload limits (settings server.hub.uploads).
 	Uploads HubUploadsConfig `json:"uploads" yaml:"uploads" koanf:"uploads"`
 
+	// APIRateLimits holds Hub-wide and default per-project HTTP API rate limits
+	// (settings server.hub.api_rate_limits, ptone/scion#302).
+	APIRateLimits HubAPIRateLimitsConfig `json:"api_rate_limits" yaml:"api_rate_limits" koanf:"api_rate_limits"`
+
 	// HubID is a unique identifier for this hub instance.
 	// Used to namespace secrets and other hub-scoped resources in shared GCP projects.
 	// Defaults to sha256(hostname)[:12] if not set.

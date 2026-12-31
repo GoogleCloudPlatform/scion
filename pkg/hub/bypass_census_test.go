@@ -83,6 +83,9 @@ func TestBypassCensus(t *testing.T) {
 		{file: "admin_mode.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(unclampedUserForMaintenance(user))", description: "AdminModeMiddleware admin bypass (infrastructure, KEEP; D4 RealByDesign checks real unclamped admin)"},
 		{file: "agent_pending_config_authz.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(unclampedUserForMaintenance(user))", description: "held-edit fold mirrors AdminModeMiddleware: an admin saver's keys are not deferred during maintenance (infrastructure, KEEP; D4 RealByDesign checks real unclamped admin)"},
 
+		// ─── API rate-limit admin recovery exemption (ptone/scion#302, design §3.5) ─
+		{file: "layer1_live_settings.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(unclampedUserForMaintenance(user))", description: "isAPIRateLimitPlatformAdmin: lockout-prevention exemption for /api/v1/admin/* API rate limiting per design §3.5 (grants no authorization access; only bypasses rate-limit throttling so operators can raise or disable a misconfigured rate limit)"},
+
 		// ─── View as member toggle entry (ptone/scion#8648, design §4.3) ──
 		{file: "view_as_member.go", lineSubstr: "IsUnscopedLocalPlatformAdmin(realUser)", description: "AuthorizeViewAsMemberChange: entering view-as-member requires the real, unclamped admin predicate (same as admin-status isAdmin, design §4.3)"},
 

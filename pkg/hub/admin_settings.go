@@ -100,6 +100,10 @@ type ServerConfigResponse struct {
 	// Quotas controls hub-level quota enforcement toggles.
 	Quotas *config.QuotaSettings `json:"quotas,omitempty"`
 
+	// APIRateLimits holds per-replica Hub-wide and default per-project HTTP
+	// API rate limits (server.hub.api_rate_limits, ptone/scion#302).
+	APIRateLimits *config.V1ServerHubAPIRateLimitsConfig `json:"api_rate_limits,omitempty"`
+
 	// AgentSecrets controls hub-level policy for secrets written by agents.
 	AgentSecrets *config.AgentSecretsSettings `json:"agent_secrets,omitempty"`
 
@@ -217,6 +221,10 @@ type ServerConfigUpdateRequest struct {
 
 	// Quotas controls hub-level quota enforcement toggles.
 	Quotas *config.QuotaSettings `json:"quotas,omitempty"`
+
+	// APIRateLimits holds per-replica Hub-wide and default per-project HTTP
+	// API rate limits (server.hub.api_rate_limits, ptone/scion#302).
+	APIRateLimits *config.V1ServerHubAPIRateLimitsConfig `json:"api_rate_limits,omitempty"`
 
 	// AgentSecrets controls hub-level policy for secrets written by agents.
 	AgentSecrets *config.AgentSecretsSettings `json:"agent_secrets,omitempty"`
@@ -1363,6 +1371,25 @@ func applySettingsUpdatesFromBody(raw map[string]interface{}, req *ServerConfigU
 	}
 	if req.Quotas != nil {
 		mergeSettingsSection(raw, "quotas", req.Quotas, rawRequestObject(rawBody, "Quotas"))
+	}
+	if req.APIRateLimits != nil {
+		serverMap, ok := raw["server"].(map[string]interface{})
+		if !ok {
+			serverMap = make(map[string]interface{})
+			raw["server"] = serverMap
+		}
+		hubMap, ok := serverMap["hub"].(map[string]interface{})
+		if !ok {
+			hubMap = make(map[string]interface{})
+			serverMap["hub"] = hubMap
+		}
+		mergeSettingsSection(hubMap, "api_rate_limits", req.APIRateLimits, rawRequestObject(rawBody, "APIRateLimits"))
+		if len(hubMap) == 0 {
+			delete(serverMap, "hub")
+		}
+		if len(serverMap) == 0 {
+			delete(raw, "server")
+		}
 	}
 	if req.AgentSecrets != nil {
 		mergeSettingsSection(raw, "agent_secrets", req.AgentSecrets, rawRequestObject(rawBody, "AgentSecrets"))

@@ -496,6 +496,32 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 	for path, doc := range brandingProbeDocs {
 		p[path] = layer1LiveProbe{section: opsettings.BrandingSectionName, doc: doc, observe: observeBranding}
 	}
+	// api_rate_limits
+	p[config.HubAPIRateLimitsHubRequestsPerMinuteKey] = layer1LiveProbe{
+		section: opsettings.APIRateLimitsSectionName,
+		doc:     `{"hub_requests_per_minute":600}`,
+		observe: observeLocked(func(s *Server) int { return s.config.APIRateLimits.HubRequestsPerMinute }),
+	}
+	p[config.HubAPIRateLimitsHubBurstKey] = layer1LiveProbe{
+		section: opsettings.APIRateLimitsSectionName,
+		doc:     `{"hub_burst":1200}`,
+		observe: observeLocked(func(s *Server) int { return s.config.APIRateLimits.HubBurst }),
+	}
+	p[config.HubAPIRateLimitsDefaultProjectRequestsPerMinuteKey] = layer1LiveProbe{
+		section: opsettings.APIRateLimitsSectionName,
+		doc:     `{"default_project_requests_per_minute":120}`,
+		observe: observeLocked(func(s *Server) int { return s.config.APIRateLimits.DefaultProjectRequestsPerMinute }),
+	}
+	p[config.HubAPIRateLimitsDefaultProjectBurstKey] = layer1LiveProbe{
+		section: opsettings.APIRateLimitsSectionName,
+		doc:     `{"default_project_burst":240}`,
+		observe: observeLocked(func(s *Server) int { return s.config.APIRateLimits.DefaultProjectBurst }),
+	}
+	p[config.HubAPIRateLimitsMaxProjectRequestsPerMinuteKey] = layer1LiveProbe{
+		section: opsettings.APIRateLimitsSectionName,
+		doc:     `{"max_project_requests_per_minute":300}`,
+		observe: observeLocked(func(s *Server) int { return s.config.APIRateLimits.MaxProjectRequestsPerMinute }),
+	}
 	return p
 }
 

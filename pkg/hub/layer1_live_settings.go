@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apiratelimit"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/notifsecrets"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -61,6 +62,8 @@ type startupLayer1Values struct {
 	Branding *config.BrandingConfig
 	// Uploads holds the web upload limits from startup config.
 	Uploads config.HubUploadsConfig
+	// APIRateLimits holds the HTTP API rate limits from startup config.
+	APIRateLimits config.HubAPIRateLimitsConfig
 }
 
 // githubAppPublicConfig is the part of GitHubAppServerConfig that the
@@ -135,7 +138,29 @@ func (s *Server) recordStartupLayer1Values() {
 		AuthorizedDomains:      slices.Clone(s.config.AuthorizedDomains),
 		Branding:               s.config.Branding.Clone(),
 		Uploads:                s.config.Uploads,
+		APIRateLimits:          s.config.APIRateLimits,
 	}
+}
+
+func apiRateLimitConfigFrom(c config.HubAPIRateLimitsConfig) apiratelimit.Config {
+	return apiratelimit.Config{
+		HubRequestsPerMinute:            c.HubRequestsPerMinute,
+		HubBurst:                        c.HubBurst,
+		DefaultProjectRequestsPerMinute: c.DefaultProjectRequestsPerMinute,
+		DefaultProjectBurst:             c.DefaultProjectBurst,
+		MaxProjectRequestsPerMinute:     c.MaxProjectRequestsPerMinute,
+	}
+}
+
+// isAPIRateLimitPlatformAdmin reports whether ctx holds an unscoped local
+// platform admin (using real stored admin status so an admin in view-as-member
+// cannot lock themselves out of /api/v1/admin/* rate-limit recovery).
+func isAPIRateLimitPlatformAdmin(ctx context.Context) bool {
+	user := GetUserIdentityFromContext(ctx)
+	if isNilIdentity(user) {
+		return false
+	}
+	return IsUnscopedLocalPlatformAdmin(unclampedUserForMaintenance(user))
 }
 
 // ResolvedUploads returns the current effective web upload limits (from live

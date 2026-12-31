@@ -61,6 +61,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/githubfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/gitlabfetch"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/apiratelimit"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/appbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
@@ -476,6 +477,9 @@ type ServerConfig struct {
 	// Uploads holds the web upload limits (server config
 	// hub.uploads): per-file maximums. Zero fields mean the defaults.
 	Uploads config.HubUploadsConfig
+	// APIRateLimits holds Hub-wide and default per-project HTTP API rate
+	// limits (server.hub.api_rate_limits, ptone/scion#302).
+	APIRateLimits config.HubAPIRateLimitsConfig
 	// ProjectBundles holds Hub-configurable size, count, and timeout limits
 	// for project template bundle export and import. Zero fields use defaults.
 	ProjectBundles config.HubProjectBundlesConfig
@@ -2632,6 +2636,9 @@ type Server struct {
 	// startupLayer1 holds the startup values ApplySnapshot reverts to when
 	// a saved Layer-1 setting is cleared (recordStartupLayer1Values).
 	startupLayer1 startupLayer1Values
+	// apiRateLimiter enforces per-replica Hub-wide and per-project HTTP API
+	// rate limits on /api/v1/* when hub.api_rate_limits is enabled.
+	apiRateLimiter *apiratelimit.Limiter
 	// resolvedBranding holds the validated, immutable Hub UI branding snapshot,
 	// read lock-free on web/public-settings request paths and swapped in ApplySnapshot.
 	resolvedBranding atomic.Pointer[config.ResolvedBranding]
@@ -4355,6 +4362,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		templateLog:       logging.Subsystem("hub.templates"),
 		workspaceLog:      logging.Subsystem("hub.workspace"),
 		agentMetricsLog:   logging.Subsystem("hub.agent-metrics"),
+		apiRateLimiter:    apiratelimit.NewLimiter(apiRateLimitConfigFrom(cfg.APIRateLimits)),
 	}
 	if cfg.ConduitEarlyResolveGuardForTest {
 		srv.conduitGuardEarlyResolve.Store(true)
@@ -10561,6 +10569,27 @@ func (s *Server) applyMiddleware(h http.Handler) http.Handler {
 	// the broker auth below, so requests from a Runtime Broker (which
 	// reports to the hub while it shuts down) are let through.
 	h = s.shutdownMark.refuseDuringShutdown(h, isBrokerRequest)
+
+	// Enforce Hub-wide and per-project HTTP API rate limits on /api/v1/*
+	// (ptone/scion#302, ptone/scion#13348). Sits after auth and broker auth
+	// so unauthenticated requests are already rejected and broker/agent/user
+	// identities are available for attribution and exemptions.
+	if s.apiRateLimiter != nil {
+		h = apiratelimit.Middleware(s.apiRateLimiter, apiratelimit.MiddlewareOptions{
+			IsEnabled: func() bool {
+				return s.experimentEnabled(experiments.APIRateLimits)
+			},
+			GetIdentity: func(ctx context.Context) Identity {
+				return GetIdentityFromContext(ctx)
+			},
+			IsBroker: func(ctx context.Context) bool {
+				return GetBrokerIdentityFromContext(ctx) != nil
+			},
+			IsPlatformAdmin:  isAPIRateLimitPlatformAdmin,
+			ResolveProjectID: resolveProjectID,
+			PathForLog:       logging.RequestPath,
+		})(h)
+	}
 
 	// Apply broker auth middleware (checks X-Scion-Broker-ID header for HMAC auth)
 	// This runs after unified auth but before the handler, allowing hosts to authenticate

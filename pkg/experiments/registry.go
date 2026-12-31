@@ -619,6 +619,12 @@ const ArtifactsApps = "hub.artifacts_apps"
 // routes answer 404 and UI surfaces are hidden while stored rows remain intact.
 const ArtifactBuildPacks = "hub.artifact_build_packs"
 
+// APIRateLimits gates synchronous Hub-wide and per-project HTTP API request
+// rate limiting on /api/v1/* (ptone/scion#302, ptone/scion#13348). While off,
+// the API rate-limit middleware is a single boolean no-op and all API
+// responses remain byte-for-byte unchanged.
+const APIRateLimits = "hub.api_rate_limits"
+
 // ArtifactsLiveRefresh gates live version detection and safe in-place hot
 // reload for versioned artifacts (ptone/scion#12794): GET
 // /api/v1/artifacts/{id}/changes SSE stream and the web Live toggle. While it
@@ -2370,6 +2376,17 @@ var compiled = []Experiment{
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12807",
 		Owner:       "vdi-desktops",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        APIRateLimits,
+		Title:       "Hub API rate limiting",
+		Description: "Enforce synchronous Hub-wide and per-project HTTP API request rate limits on /api/v1/* using per-replica in-memory token buckets configured via admin server-config api_rate_limits (ptone/scion#302, ptone/scion#13348).",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#13348",
+		Owner:       "tokenomics",
 		ReviewBy:    "2027-06-30",
 	},
 }

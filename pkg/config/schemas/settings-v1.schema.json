@@ -2180,6 +2180,49 @@
           },
           "x-since": "1"
         },
+        "api_rate_limits": {
+          "type": "object",
+          "description": "Per-replica HTTP API rate limits on /api/v1/* (0 or unset = unlimited). Layer-1 operational setting (section: api_rate_limits), applied live across replicas without a restart.",
+          "additionalProperties": false,
+          "properties": {
+            "hub_requests_per_minute": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "description": "Hub-wide sustained HTTP API request rate per replica (0 = unlimited).",
+              "x-since": "1"
+            },
+            "hub_burst": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000000,
+              "description": "Hub-wide maximum burst capacity per replica (0 = equals hub_requests_per_minute).",
+              "x-since": "1"
+            },
+            "default_project_requests_per_minute": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "description": "Default per-project sustained HTTP API request rate per replica when a project has no override (0 = unlimited, or clamped to max_project_requests_per_minute when set).",
+              "x-since": "1"
+            },
+            "default_project_burst": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000000,
+              "description": "Default per-project burst capacity per replica (0 = equals effective project requests per minute).",
+              "x-since": "1"
+            },
+            "max_project_requests_per_minute": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "description": "Optional Hub ceiling on per-project HTTP API request rates (0 = no ceiling).",
+              "x-since": "1"
+            }
+          },
+          "x-since": "1"
+        },
         "gcp_iam_check_mode": {
           "type": "string",
           "description": "Whether the IAM actAs permission is checked when a GCP service account is bound to an agent: 'off' (default) or 'enforce'. Any other non-empty value is treated as 'enforce', with a warning."

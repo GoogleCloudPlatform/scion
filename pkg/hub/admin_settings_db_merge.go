@@ -800,16 +800,19 @@ func (fp *fieldPresence) sentFold(name string) (json.RawMessage, bool) {
 var bodyMergedSections = []string{
 	"access", "endpoints", "lifecycle", "notifications", "federation", "jira", opsettings.MCPSectionName,
 	"auto_expose_ports", "quotas", "agent_secrets", "broker_policy", hubObservabilitySection,
-	opsettings.BrandingSectionName, opsettings.UploadsSectionName,
+	opsettings.BrandingSectionName, opsettings.UploadsSectionName, opsettings.APIRateLimitsSectionName,
 }
 
 // bodyPathForKoanf returns the JSON path in a server-config PUT body
 // (ServerConfigUpdateRequest) of a Layer-1 koanf key. The body follows the
-// koanf layout, except that federation is a top-level member of the
-// request (ServerConfigUpdateRequest.Federation), not server.federation.
+// koanf layout, except that federation and api_rate_limits are top-level
+// members of the request.
 func bodyPathForKoanf(koanfKey string) []string {
 	if rest, ok := strings.CutPrefix(koanfKey, "server.federation."); ok {
 		return []string{"federation", rest}
+	}
+	if rest, ok := strings.CutPrefix(koanfKey, "server.hub.api_rate_limits."); ok {
+		return []string{"api_rate_limits", rest}
 	}
 	return strings.Split(koanfKey, ".")
 }
@@ -882,6 +885,11 @@ func sectionBodyPresence(section string, rawBody []byte) *fieldPresence {
 		p := sectionKeyKoanfPath(section, key)
 		if v, ok := sentAtPath(reqType, rawBody, bodyPathForKoanf(p)); ok {
 			out.raw[key] = v
+		} else if section == opsettings.APIRateLimitsSectionName {
+			// Also accept nested server.hub.api_rate_limits.<key> in PUT bodies.
+			if v, ok := sentAtPath(reqType, rawBody, strings.Split(p, ".")); ok {
+				out.raw[key] = v
+			}
 		}
 	}
 	return out

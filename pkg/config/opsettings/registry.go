@@ -219,6 +219,20 @@ func init() {
 			New: func() any { return &UploadsSettings{} },
 		},
 		{
+			// api_rate_limits holds Hub-wide and default per-project HTTP API
+			// rate limits (server.hub.api_rate_limits), applied live across
+			// replicas via OperationalSettings without a restart (ptone/scion#302).
+			Name: APIRateLimitsSectionName,
+			KoanfPaths: []string{
+				config.HubAPIRateLimitsHubRequestsPerMinuteKey,
+				config.HubAPIRateLimitsHubBurstKey,
+				config.HubAPIRateLimitsDefaultProjectRequestsPerMinuteKey,
+				config.HubAPIRateLimitsDefaultProjectBurstKey,
+				config.HubAPIRateLimitsMaxProjectRequestsPerMinuteKey,
+			},
+			New: func() any { return &APIRateLimitsSettings{} },
+		},
+		{
 			Name: "agent_secrets",
 			KoanfPaths: []string{
 				"agent_secrets.user_scope_only",
@@ -693,9 +707,11 @@ func compileSchemas() {
 		BrandingSectionName: schemaObject(getSchemaProperty(root, "server", "hub", "branding")),
 		// uploads is derived from settings-v1.schema.json (server.hub.uploads).
 		UploadsSectionName: schemaObject(getSchemaProperty(root, "server", "hub", "uploads")),
-		"quotas":           schemaObject(getSchemaProperty(root, "quotas")),
-		"agent_secrets":    schemaObject(getSchemaProperty(root, "agent_secrets")),
-		"broker_policy":    schemaObject(getSchemaProperty(root, "broker_policy")),
+		// api_rate_limits is derived from settings-v1.schema.json (server.hub.api_rate_limits).
+		APIRateLimitsSectionName: schemaObject(getSchemaProperty(root, "server", "hub", "api_rate_limits")),
+		"quotas":                 schemaObject(getSchemaProperty(root, "quotas")),
+		"agent_secrets":          schemaObject(getSchemaProperty(root, "agent_secrets")),
+		"broker_policy":          schemaObject(getSchemaProperty(root, "broker_policy")),
 		// gcp_iam schema is hand-written -- the keys have no definition in
 		// settings-v1.schema.json. An empty string is not a valid value:
 		// clearing a key is done by resetting the section.
@@ -1246,6 +1262,13 @@ func validateCrossField(section string, doc json.RawMessage) []config.Validation
 			return []config.ValidationError{{Message: err.Error()}}
 		}
 		return nil
+	case APIRateLimitsSectionName:
+		var s APIRateLimitsSettings
+		if err := json.Unmarshal(doc, &s); err != nil {
+			// ValidateSchema already reported any JSON or field-type error.
+			return nil
+		}
+		return s.Validate()
 	case AgentLimitsSectionName:
 		if _, err := ParseAgentLimitsDoc(doc); err != nil {
 			return []config.ValidationError{{Message: err.Error()}}

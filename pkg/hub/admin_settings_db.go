@@ -485,6 +485,36 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 		}
 	}
 
+	// API rate limits: saved or bootstrap value; nil when unset.
+	resp.APIRateLimits = nil
+	resp.Server.Hub.APIRateLimits = nil
+	if !snap.APIRateLimits.IsZero() {
+		rl := snap.APIRateLimits
+		v1RL := &config.V1ServerHubAPIRateLimitsConfig{}
+		if rl.HubRequestsPerMinute > 0 {
+			v := rl.HubRequestsPerMinute
+			v1RL.HubRequestsPerMinute = &v
+		}
+		if rl.HubBurst > 0 {
+			v := rl.HubBurst
+			v1RL.HubBurst = &v
+		}
+		if rl.DefaultProjectRequestsPerMinute > 0 {
+			v := rl.DefaultProjectRequestsPerMinute
+			v1RL.DefaultProjectRequestsPerMinute = &v
+		}
+		if rl.DefaultProjectBurst > 0 {
+			v := rl.DefaultProjectBurst
+			v1RL.DefaultProjectBurst = &v
+		}
+		if rl.MaxProjectRequestsPerMinute > 0 {
+			v := rl.MaxProjectRequestsPerMinute
+			v1RL.MaxProjectRequestsPerMinute = &v
+		}
+		resp.APIRateLimits = v1RL
+		resp.Server.Hub.APIRateLimits = v1RL
+	}
+
 	// GitHub App
 	if resp.Server.GitHubApp == nil {
 		resp.Server.GitHubApp = &config.V1GitHubAppConfig{}
@@ -3214,6 +3244,23 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 					keys = append(keys, config.HubUploadsMaxPendingBytesHubKey)
 				}
 			}
+			if rl := hub.APIRateLimits; rl != nil {
+				if rl.HubRequestsPerMinute != nil {
+					keys = append(keys, config.HubAPIRateLimitsHubRequestsPerMinuteKey)
+				}
+				if rl.HubBurst != nil {
+					keys = append(keys, config.HubAPIRateLimitsHubBurstKey)
+				}
+				if rl.DefaultProjectRequestsPerMinute != nil {
+					keys = append(keys, config.HubAPIRateLimitsDefaultProjectRequestsPerMinuteKey)
+				}
+				if rl.DefaultProjectBurst != nil {
+					keys = append(keys, config.HubAPIRateLimitsDefaultProjectBurstKey)
+				}
+				if rl.MaxProjectRequestsPerMinute != nil {
+					keys = append(keys, config.HubAPIRateLimitsMaxProjectRequestsPerMinuteKey)
+				}
+			}
 			if len(hub.AdminEmails) > 0 {
 				keys = append(keys, "server.hub.admin_emails")
 			}
@@ -3454,6 +3501,15 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 			"server.federation.algorithms",
 			"server.federation.refresh_interval",
 			"server.federation.debounce_interval",
+		)
+	}
+	if req.APIRateLimits != nil {
+		keys = append(keys,
+			config.HubAPIRateLimitsHubRequestsPerMinuteKey,
+			config.HubAPIRateLimitsHubBurstKey,
+			config.HubAPIRateLimitsDefaultProjectRequestsPerMinuteKey,
+			config.HubAPIRateLimitsDefaultProjectBurstKey,
+			config.HubAPIRateLimitsMaxProjectRequestsPerMinuteKey,
 		)
 	}
 
@@ -3902,6 +3958,25 @@ func buildSingleSectionDoc(req *ServerConfigUpdateRequest, secName string, fp *f
 			d.MaxSessionsPerUser = u.MaxSessionsPerUser
 			d.MaxPendingBytesPerUser = u.MaxPendingBytesPerUser
 			d.MaxPendingBytesHub = u.MaxPendingBytesHub
+		}
+		doc = d
+
+	case opsettings.APIRateLimitsSectionName:
+		// handlePutServerConfigDB merges this doc on the current row
+		// (bodyMergedSections): an omitted key keeps its value, null clears it.
+		d := &opsettings.APIRateLimitsSettings{}
+		var rl *config.V1ServerHubAPIRateLimitsConfig
+		if req.APIRateLimits != nil {
+			rl = req.APIRateLimits
+		} else if req.Server != nil && req.Server.Hub != nil && req.Server.Hub.APIRateLimits != nil {
+			rl = req.Server.Hub.APIRateLimits
+		}
+		if rl != nil {
+			d.HubRequestsPerMinute = rl.HubRequestsPerMinute
+			d.HubBurst = rl.HubBurst
+			d.DefaultProjectRequestsPerMinute = rl.DefaultProjectRequestsPerMinute
+			d.DefaultProjectBurst = rl.DefaultProjectBurst
+			d.MaxProjectRequestsPerMinute = rl.MaxProjectRequestsPerMinute
 		}
 		doc = d
 
@@ -4365,32 +4440,33 @@ const (
 // token resets through DELETE /api/v1/admin/server-config/sections/{name}.
 // A section that contains a refused key cannot be reset by a token.
 var serverConfigTokenSections = map[string]settingsTokenClass{
-	"access":                  settingsTokenRefused,       // administrators, sign-in mode, default user role, sign-in domains
-	"federation":              settingsTokenRefused,       // trusted external issuers
-	"github_app":              settingsTokenRefused,       // the hub's GitHub App credential
-	"jira":                    settingsTokenRefused,       // the hub's Jira Cloud site integration
-	"scim":                    settingsTokenRefused,       // written through PUT /api/v1/admin/scim/config
-	opsettings.MCPSectionName: settingsTokenRefused,       // MCP listener and OAuth 2.1 static client trust
-	"agent_secrets":           settingsTokenRefused,       // which secret scopes agents may write
-	"broker_policy":           settingsTokenRefused,       // which Runtime Brokers may register and run agents
-	"auto_expose_ports":       settingsTokenRefused,       // whether agent ports are reachable
-	"harness_configs":         settingsTokenRefused,       // harness code and images agents run with
-	"maintenance":             settingsTokenRefused,       // admin mode, a session-only host operation
-	"messaging":               settingsTokenRefused,       // written through PUT /api/v1/admin/messaging
-	"experiments":             settingsTokenRefused,       // written through /api/v1/admin/experiments
-	"profiling":               settingsTokenRefused,       // written through PUT /api/v1/admin/profiling
-	"agent_defaults":          settingsTokenPerKey,        // see serverConfigTokenKeys
-	"endpoints":               settingsTokenPerKey,        // see serverConfigTokenKeys
-	"lifecycle":               settingsTokenConfiguration, // stall, retention and start timing
-	"telemetry":               settingsTokenConfiguration, // telemetry export
-	"quotas":                  settingsTokenConfiguration, // broker quota enforcement switch
-	"hub_observability":       settingsTokenRefused,       // where the hub's own metrics and traces go
-	"branding":                settingsTokenRefused,       // unauthenticated /login content, logos, icons and palette
-	"uploads":                 settingsTokenConfiguration, // per-file web upload limits and chunked-upload quotas
-	"gcp_iam":                 settingsTokenRefused,       // service account permission check
-	"notifications":           settingsTokenConfiguration, // notification channels
-	"project_defaults":        settingsTokenConfiguration, // see projectDefaultsTokenKeys
-	"artifacts":               settingsTokenConfiguration, // artifact limits
+	"access":                            settingsTokenRefused,       // administrators, sign-in mode, default user role, sign-in domains
+	"federation":                        settingsTokenRefused,       // trusted external issuers
+	"github_app":                        settingsTokenRefused,       // the hub's GitHub App credential
+	"jira":                              settingsTokenRefused,       // the hub's Jira Cloud site integration
+	"scim":                              settingsTokenRefused,       // written through PUT /api/v1/admin/scim/config
+	opsettings.MCPSectionName:           settingsTokenRefused,       // MCP listener and OAuth 2.1 static client trust
+	"agent_secrets":                     settingsTokenRefused,       // which secret scopes agents may write
+	"broker_policy":                     settingsTokenRefused,       // which Runtime Brokers may register and run agents
+	"auto_expose_ports":                 settingsTokenRefused,       // whether agent ports are reachable
+	"harness_configs":                   settingsTokenRefused,       // harness code and images agents run with
+	"maintenance":                       settingsTokenRefused,       // admin mode, a session-only host operation
+	"messaging":                         settingsTokenRefused,       // written through PUT /api/v1/admin/messaging
+	"experiments":                       settingsTokenRefused,       // written through /api/v1/admin/experiments
+	"profiling":                         settingsTokenRefused,       // written through PUT /api/v1/admin/profiling
+	"agent_defaults":                    settingsTokenPerKey,        // see serverConfigTokenKeys
+	"endpoints":                         settingsTokenPerKey,        // see serverConfigTokenKeys
+	"lifecycle":                         settingsTokenConfiguration, // stall, retention and start timing
+	"telemetry":                         settingsTokenConfiguration, // telemetry export
+	"quotas":                            settingsTokenConfiguration, // broker quota enforcement switch
+	"hub_observability":                 settingsTokenRefused,       // where the hub's own metrics and traces go
+	"branding":                          settingsTokenRefused,       // unauthenticated /login content, logos, icons and palette
+	"uploads":                           settingsTokenConfiguration, // per-file web upload limits and chunked-upload quotas
+	opsettings.APIRateLimitsSectionName: settingsTokenConfiguration, // Hub-wide and default per-project HTTP API rate limits
+	"gcp_iam":                           settingsTokenRefused,       // service account permission check
+	"notifications":                     settingsTokenConfiguration, // notification channels
+	"project_defaults":                  settingsTokenConfiguration, // see projectDefaultsTokenKeys
+	"artifacts":                         settingsTokenConfiguration, // artifact limits
 
 	"agent_delegation_policy":           settingsTokenRefused, // which permissions may be delegated to agents
 	"chat_retention":                    settingsTokenRefused, // written through PUT /api/v1/admin/chat-retention
@@ -4490,6 +4566,8 @@ func serverConfigBodyKoanfKey(path []string) string {
 	key := strings.Join(path, ".")
 	if len(path) > 0 && path[0] == "federation" {
 		key = "server." + key
+	} else if len(path) > 0 && path[0] == opsettings.APIRateLimitsSectionName {
+		key = "server.hub." + key
 	}
 	return key
 }
