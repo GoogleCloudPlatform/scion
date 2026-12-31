@@ -37,6 +37,12 @@ func (d mcpOAuthDeps) Store() store.Store { return d.s.store }
 
 func (d mcpOAuthDeps) ExperimentEnabled(name string) bool { return d.s.experimentEnabled(name) }
 
+func (d mcpOAuthDeps) MCPListenerEnabled() bool {
+	d.s.mu.RLock()
+	defer d.s.mu.RUnlock()
+	return d.s.config.MCPEnabled
+}
+
 func (d mcpOAuthDeps) MCPPublicURL() string { return d.s.config.MCPPublicURL }
 
 func (d mcpOAuthDeps) MCPPath() string { return d.s.config.MCPPath }

@@ -16,7 +16,11 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import './profile-connected-apps.js';
-import type { ScionPageProfileConnectedApps, OAuthGrantItem } from './profile-connected-apps.js';
+import type {
+  ScionPageProfileConnectedApps,
+  OAuthGrantItem,
+  MCPConnectionInfo,
+} from './profile-connected-apps.js';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -28,6 +32,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 describe('scion-page-profile-connected-apps', () => {
   let el: ScionPageProfileConnectedApps;
   let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
 
   const sampleGrants: OAuthGrantItem[] = [
     {
@@ -52,6 +57,13 @@ describe('scion-page-profile-connected-apps', () => {
     },
   ];
 
+  const defaultConnectionInfo: MCPConnectionInfo = {
+    enabled: true,
+    oauth_enabled: true,
+    endpoint: 'https://mcp.example.com/mcp',
+    listener_enabled: true,
+  };
+
   beforeEach(() => {
     fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchMock);
@@ -59,13 +71,24 @@ describe('scion-page-profile-connected-apps', () => {
 
   afterEach(() => {
     el?.remove();
+    if (originalClipboard) {
+      Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    } else {
+      delete (navigator as unknown as Record<string, unknown>).clipboard;
+    }
     vi.restoreAllMocks();
   });
 
-  async function mount(grants: OAuthGrantItem[]): Promise<ScionPageProfileConnectedApps> {
+  async function mount(
+    grants: OAuthGrantItem[],
+    connectionInfo: MCPConnectionInfo = defaultConnectionInfo
+  ): Promise<ScionPageProfileConnectedApps> {
     fetchMock.mockImplementation((input: string | URL | Request, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === '/api/v1/mcp/connection-info' && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve(jsonResponse(connectionInfo));
+      }
       if (url === '/api/v1/users/me/oauth-grants' && (!init?.method || init.method === 'GET')) {
         return Promise.resolve(jsonResponse({ grants }));
       }
@@ -88,15 +111,40 @@ describe('scion-page-profile-connected-apps', () => {
     await vi.waitFor(() => {
       const done =
         el.shadowRoot?.querySelector('[data-grant-list]') ||
-        el.shadowRoot?.querySelector('[data-empty-grants]');
+        el.shadowRoot?.querySelector('[data-empty-grants]') ||
+        el.shadowRoot?.querySelector('[data-mcp-disabled-state]') ||
+        el.shadowRoot?.querySelector('[data-oauth-disabled-note]');
       expect(done).not.toBeNull();
     });
     await el.updateComplete;
     return el;
   }
 
-  it('renders authorized MCP clients with badges, scopes, and boundary details', async () => {
+  it('renders Connect an MCP client with endpoint, OAuth badge, copyable snippets, and authorized grants', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
     await mount(sampleGrants);
+
+    const connectSection = el.shadowRoot!.querySelector('[data-mcp-connect-section]');
+    expect(connectSection).not.toBeNull();
+    expect(connectSection!.textContent).toContain('Connect an MCP client');
+    expect(el.shadowRoot!.querySelector('[data-mcp-endpoint-url]')?.textContent).toBe(
+      'https://mcp.example.com/mcp'
+    );
+    expect(el.shadowRoot!.querySelector('[data-mcp-auth-oauth-badge]')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-mcp-snippet="claude-code"]')?.textContent).toContain(
+      'claude mcp add --transport http scion https://mcp.example.com/mcp'
+    );
+
+    const copyBtn = el.shadowRoot!.querySelector('[data-copy-mcp="endpoint"]') as HTMLElement;
+    copyBtn.click();
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('https://mcp.example.com/mcp');
+    });
 
     const cards = el.shadowRoot!.querySelectorAll('[data-grant-id]');
     expect(cards.length).toBe(2);
@@ -140,5 +188,56 @@ describe('scion-page-profile-connected-apps', () => {
     const empty = el.shadowRoot!.querySelector('[data-empty-grants]');
     expect(empty).not.toBeNull();
     expect(empty?.textContent).toContain('No connected MCP apps');
+  });
+
+  it('renders disabled explanation and hides connection steps when MCP server is disabled', async () => {
+    await mount([], { enabled: false, oauth_enabled: false, listener_enabled: false });
+
+    const disabled = el.shadowRoot!.querySelector('[data-mcp-disabled-state]');
+    expect(disabled).not.toBeNull();
+    expect(disabled?.textContent).toContain('MCP Server is Disabled');
+    expect(el.shadowRoot!.querySelector('[data-mcp-connect-section]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-mcp-endpoint-url]')).toBeNull();
+
+    // Must not request OAuth grants when disabled.
+    const grantsCall = fetchMock.mock.calls.find((c) => c[0] === '/api/v1/users/me/oauth-grants');
+    expect(grantsCall).toBeUndefined();
+  });
+
+  it('notes OAuth is disabled and shows bearer-token placeholder snippets when hub.mcp_oauth is off', async () => {
+    await mount([], {
+      enabled: true,
+      oauth_enabled: false,
+      endpoint: 'https://mcp.example.com/mcp',
+      listener_enabled: true,
+    });
+
+    expect(el.shadowRoot!.querySelector('[data-mcp-auth-oauth-disabled-badge]')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-oauth-disabled-note]')).not.toBeNull();
+    const claudeSnippet =
+      el.shadowRoot!.querySelector('[data-mcp-snippet="claude-code"]')?.textContent || '';
+    expect(claudeSnippet).toContain('https://mcp.example.com/mcp');
+    expect(claudeSnippet).toContain('SCION_MCP_TOKEN');
+    // Never displays any real secret value.
+    expect(claudeSnippet).not.toMatch(/scion_(pat|oat|ort|dev)_/);
+
+    // Must not request OAuth grants when OAuth is off.
+    const grantsCall = fetchMock.mock.calls.find((c) => c[0] === '/api/v1/users/me/oauth-grants');
+    expect(grantsCall).toBeUndefined();
+  });
+
+  it('never fabricates an endpoint when server.mcp.public_url is unset', async () => {
+    await mount([], {
+      enabled: true,
+      oauth_enabled: false,
+      endpoint: '',
+      listener_enabled: false,
+    });
+
+    expect(el.shadowRoot!.querySelector('[data-mcp-endpoint-url]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-mcp-setup-steps]')).toBeNull();
+    const unsetAlert = el.shadowRoot!.querySelector('[data-mcp-endpoint-unset]');
+    expect(unsetAlert).not.toBeNull();
+    expect(unsetAlert?.textContent).toContain('server.mcp.public_url');
   });
 });

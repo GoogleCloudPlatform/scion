@@ -3673,6 +3673,9 @@ func ApplyStartupMCPFromSnapshot(s *Server, snap Layer1Snapshot) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if snap.MCPEnabled != nil {
+		s.config.MCPEnabled = *snap.MCPEnabled
+	}
 	if snap.MCPPublicURL != "" {
 		s.config.MCPPublicURL = snap.MCPPublicURL
 	}

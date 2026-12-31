@@ -57,6 +57,7 @@ const (
 type Deps interface {
 	Store() store.Store
 	ExperimentEnabled(name string) bool
+	MCPListenerEnabled() bool
 	MCPPublicURL() string
 	MCPPath() string
 	WebPublicURL() string

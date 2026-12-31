@@ -541,6 +541,7 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/oauth/consent/{id}":                      "authenticated", // MCP OAuth 2.1 interactive human consent API
 	"/api/v1/users/me/oauth-grants":                   "authenticated", // MCP OAuth 2.1 list caller's own connected-app grants
 	"/api/v1/users/me/oauth-grants/{id}":              "authenticated", // MCP OAuth 2.1 revoke caller's own connected-app grant
+	"/api/v1/mcp/connection-info":                     "authenticated", // Sanitized non-secret MCP connection info for authenticated interactive users
 	"/api/v1/users/me/identities":                     "authenticated", // Multi-identity: list caller's linked identities (hub.multi_identity)
 	"/api/v1/users/me/identities/link/start":          "authenticated", // Multi-identity: start Google OIDC PKCE link flow (hub.multi_identity, session-only + step-up)
 	"/api/v1/users/me/identities/{id}/primary":        "authenticated", // Multi-identity: promote linked identity to primary (hub.multi_identity, session-only)

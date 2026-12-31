@@ -358,6 +358,7 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/oauth/consent/{id}":                                           "authenticated:mcp-oauth",
 	"/api/v1/users/me/oauth-grants":                                        "authenticated:mcp-oauth",
 	"/api/v1/users/me/oauth-grants/{id}":                                   "authenticated:mcp-oauth",
+	"/api/v1/mcp/connection-info":                                          "authenticated:mcp-oauth",
 	"/api/v1/users/me/identities":                                          "authenticated:self",
 	"/api/v1/users/me/identities/link/start":                               "authenticated:self",
 	"/api/v1/users/me/identities/{id}/primary":                             "authenticated:self",

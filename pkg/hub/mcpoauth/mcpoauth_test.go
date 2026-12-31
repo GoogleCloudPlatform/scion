@@ -66,6 +66,7 @@ type auditRecord struct {
 
 func (f *fakeDeps) Store() store.Store                                 { return f.st }
 func (f *fakeDeps) ExperimentEnabled(name string) bool                 { return f.exps[name] }
+func (f *fakeDeps) MCPListenerEnabled() bool                           { return true }
 func (f *fakeDeps) MCPPublicURL() string                               { return f.mcpPublicURL }
 func (f *fakeDeps) MCPPath() string                                    { return f.mcpPath }
 func (f *fakeDeps) WebPublicURL() string                               { return f.webPublicURL }

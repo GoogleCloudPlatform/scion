@@ -52,7 +52,7 @@ import {
   hubCliReleasesEnabled,
   isFeatureEnabled,
   isInboxDashboardEnabled,
-  mcpOAuthEnabled,
+  mcpServerEnabled,
   tokenBudgetsEnabled,
 } from '../../utils/feature-flags.js';
 import { fetchActiveCLIManifest, openDownloadCLIDialog } from '../shared/download-cli-dialog.js';
@@ -176,9 +176,9 @@ export class ScionProfileNav extends LitElement {
   @state()
   private tokenBudgetsFlagEnabled = false;
 
-  /** Whether `hub.mcp_server` and `hub.mcp_oauth` are both enabled. */
+  /** Whether `hub.mcp_server` is enabled. */
   @state()
-  private mcpOAuthFlagEnabled = false;
+  private mcpServerFlagEnabled = false;
 
   private unsubscribeCurrentUser: (() => void) | null = null;
 
@@ -266,9 +266,9 @@ export class ScionProfileNav extends LitElement {
     if (nextTokenBudgets !== this.tokenBudgetsFlagEnabled) {
       this.tokenBudgetsFlagEnabled = nextTokenBudgets;
     }
-    const nextMcpOAuth = mcpOAuthEnabled();
-    if (nextMcpOAuth !== this.mcpOAuthFlagEnabled) {
-      this.mcpOAuthFlagEnabled = nextMcpOAuth;
+    const nextMcpServer = mcpServerEnabled();
+    if (nextMcpServer !== this.mcpServerFlagEnabled) {
+      this.mcpServerFlagEnabled = nextMcpServer;
     }
   };
 
@@ -748,7 +748,7 @@ export class ScionProfileNav extends LitElement {
     this.commandRequestsFlagEnabled = commandRequestsEnabled();
     this.inboxEnabled = isInboxDashboardEnabled();
     this.tokenBudgetsFlagEnabled = tokenBudgetsEnabled();
-    this.mcpOAuthFlagEnabled = mcpOAuthEnabled();
+    this.mcpServerFlagEnabled = mcpServerEnabled();
     this.unsubscribeCurrentUser = onCurrentUserUpdated((u) => {
       if (this.user && this.user.id === u.id) {
         this.user = { ...this.user, name: u.displayName };
@@ -1060,7 +1060,7 @@ export class ScionProfileNav extends LitElement {
                     </li>
                   `
                 )}
-                ${section.title === 'Configuration' && this.mcpOAuthFlagEnabled
+                ${section.title === 'Configuration' && this.mcpServerFlagEnabled
                   ? html`
                       <li class="nav-item" data-connected-mcp-apps-nav-item>
                         <a
