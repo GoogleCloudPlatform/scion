@@ -189,12 +189,14 @@ func exactTokensInternal(s string, harden bool) []string {
 
 // validThousandsSpan finds the maximal contiguous numeric span containing the
 // comma at rs[i] (already known to sit between two digits) and reports its
-// exclusive end index and whether the span is a valid ASCII thousands-grouped
-// numeric literal (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$). Comma runs bounded on
-// both sides by digits (e.g. "1,000,,234", "1,,234,567") belong to the same
-// span so no valid-looking prefix or suffix is stripped. Because adjacent
-// maximal spans are strictly disjoint, caching (end, valid) in the caller
-// validates each span once in O(n) total time.
+// exclusive end index and whether the span is a standalone valid ASCII
+// thousands-grouped numeric literal (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$) not
+// immediately bounded by a Unicode letter (so identifiers like "v1,000" or
+// "1,000x" keep their commas). Comma runs bounded on both sides by digits
+// (e.g. "1,000,,234", "1,,234,567") belong to the same span so no
+// valid-looking prefix or suffix is stripped. Because adjacent maximal spans
+// are strictly disjoint, caching (end, valid) in the caller validates each
+// span once in O(n) total time.
 func validThousandsSpan(rs []rune, i int) (int, bool) {
 	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 	start := i
@@ -244,6 +246,9 @@ doneBack:
 		}
 	}
 doneFwd:
+	if (start > 0 && unicode.IsLetter(rs[start-1])) || (end < len(rs) && unicode.IsLetter(rs[end])) {
+		return end, false
+	}
 	return end, hasValidRawNumericSpan(rs, start, end)
 }
 
