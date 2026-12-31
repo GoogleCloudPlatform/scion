@@ -322,6 +322,9 @@ func requestPathKoanfKey(path []string) string {
 	if len(path) > 0 && path[0] == "federation" {
 		return "server." + strings.Join(path, ".")
 	}
+	if len(path) > 0 && path[0] == opsettings.APIRateLimitsSectionName {
+		return "server.hub." + strings.Join(path, ".")
+	}
 	return strings.Join(path, ".")
 }
 

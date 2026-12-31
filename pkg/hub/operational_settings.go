@@ -177,6 +177,11 @@ type Layer1Snapshot struct {
 	UploadsInDB     bool
 	UploadsFromFile bool
 
+	// APIRateLimits (api_rate_limits section: server.hub.api_rate_limits); zero fields mean unlimited.
+	APIRateLimits         config.HubAPIRateLimitsConfig
+	APIRateLimitsInDB     bool
+	APIRateLimitsFromFile bool
+
 	// Agent secrets
 	AgentSecretsUserScopeOnly *bool
 
@@ -861,6 +866,7 @@ func (o *OperationalSettings) Snapshot() Layer1Snapshot {
 	}
 	_, snap.BrandingInDB = dbSections[opsettings.BrandingSectionName]
 	_, snap.UploadsInDB = dbSections[opsettings.UploadsSectionName]
+	_, snap.APIRateLimitsInDB = dbSections[opsettings.APIRateLimitsSectionName]
 	snap.FromOperationalSettings = true
 	snap.Revision = revision
 	snap.Seq = seq
@@ -1599,6 +1605,23 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 		snap.UploadsSettings.MaxPendingBytesHub = &v
 	}
 
+	// API rate limits (server.hub.api_rate_limits)
+	if k.Exists(config.HubAPIRateLimitsHubRequestsPerMinuteKey) {
+		snap.APIRateLimits.HubRequestsPerMinute = k.Int(config.HubAPIRateLimitsHubRequestsPerMinuteKey)
+	}
+	if k.Exists(config.HubAPIRateLimitsHubBurstKey) {
+		snap.APIRateLimits.HubBurst = k.Int(config.HubAPIRateLimitsHubBurstKey)
+	}
+	if k.Exists(config.HubAPIRateLimitsDefaultProjectRequestsPerMinuteKey) {
+		snap.APIRateLimits.DefaultProjectRequestsPerMinute = k.Int(config.HubAPIRateLimitsDefaultProjectRequestsPerMinuteKey)
+	}
+	if k.Exists(config.HubAPIRateLimitsDefaultProjectBurstKey) {
+		snap.APIRateLimits.DefaultProjectBurst = k.Int(config.HubAPIRateLimitsDefaultProjectBurstKey)
+	}
+	if k.Exists(config.HubAPIRateLimitsMaxProjectRequestsPerMinuteKey) {
+		snap.APIRateLimits.MaxProjectRequestsPerMinute = k.Int(config.HubAPIRateLimitsMaxProjectRequestsPerMinuteKey)
+	}
+
 	// Branding
 	brandSub := k.Cut(config.BrandingSectionKey)
 	if brandSub != nil && len(brandSub.Keys()) > 0 {
@@ -1949,6 +1972,10 @@ func BuildLayer1SnapshotFromFile(gc *config.GlobalConfig) Layer1Snapshot {
 	// Uploads — applied live in file mode too.
 	snap.Uploads = gc.Hub.Uploads
 	snap.UploadsFromFile = true
+
+	// API rate limits — applied live in file mode too.
+	snap.APIRateLimits = gc.Hub.APIRateLimits
+	snap.APIRateLimitsFromFile = true
 
 	// Agent defaults — read from settings.yaml top-level keys
 	snap.DefaultHarnessConfig = gc.DefaultHarnessConfig
@@ -2643,7 +2670,31 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		applied = append(applied, opsettings.UploadsSectionName)
 	}
 
+	// API rate limits (server.hub.api_rate_limits)
+	nextAPIRateLimits := s.config.APIRateLimits
+	switch {
+	case !snap.APIRateLimits.IsZero():
+		nextAPIRateLimits = snap.APIRateLimits
+	case snap.FromOperationalSettings:
+		if snap.APIRateLimitsInDB {
+			nextAPIRateLimits = config.HubAPIRateLimitsConfig{}
+		} else {
+			nextAPIRateLimits = s.startupLayer1.APIRateLimits
+		}
+	case snap.APIRateLimitsFromFile:
+		nextAPIRateLimits = config.HubAPIRateLimitsConfig{}
+	}
+	apiRateLimitsChanged := s.config.APIRateLimits != nextAPIRateLimits
+	if apiRateLimitsChanged {
+		s.config.APIRateLimits = nextAPIRateLimits
+		applied = append(applied, opsettings.APIRateLimitsSectionName)
+	}
+
 	s.mu.Unlock()
+
+	if apiRateLimitsChanged && s.apiRateLimiter != nil {
+		s.apiRateLimiter.UpdateConfig(apiRateLimitConfigFrom(nextAPIRateLimits))
+	}
 
 	if githubAppChanged {
 		s.syncGitHubAppHealthCheckSchedule()

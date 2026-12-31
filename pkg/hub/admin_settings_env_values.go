@@ -167,6 +167,10 @@ func serverConfigResponseFromSettings(vs *config.VersionedSettings) ServerConfig
 	if vs.Server != nil && vs.Server.Federation != nil {
 		resp.Federation = vs.Server.Federation
 	}
+	// Populate top-level api_rate_limits field from server.hub.api_rate_limits.
+	if vs.Server != nil && vs.Server.Hub != nil && vs.Server.Hub.APIRateLimits != nil {
+		resp.APIRateLimits = vs.Server.Hub.APIRateLimits
+	}
 	return resp
 }
 

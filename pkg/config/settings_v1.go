@@ -2143,6 +2143,9 @@ type V1ServerHubConfig struct {
 	Chat *V1ServerHubChatConfig `json:"chat,omitempty" yaml:"chat,omitempty" koanf:"chat"`
 	// Uploads holds web upload limits (server.hub.uploads).
 	Uploads *V1ServerHubUploadsConfig `json:"uploads,omitempty" yaml:"uploads,omitempty" koanf:"uploads"`
+	// APIRateLimits holds Hub-wide and default per-project HTTP API rate limits
+	// (server.hub.api_rate_limits, ptone/scion#302).
+	APIRateLimits *V1ServerHubAPIRateLimitsConfig `json:"api_rate_limits,omitempty" yaml:"api_rate_limits,omitempty" koanf:"api_rate_limits"`
 	// GCPIAMCheckMode controls whether IAM actAs permission is checked when
 	// binding a GCP service account to an agent.
 	// "off" (default) or "enforce".
@@ -3420,6 +3423,16 @@ type V1ServerHubUploadsConfig struct {
 	MaxPendingBytesPerUser *int64 `json:"max_pending_bytes_per_user,omitempty" yaml:"max_pending_bytes_per_user,omitempty" koanf:"max_pending_bytes_per_user"`
 	// MaxPendingBytesHub caps total declared bytes across all sessions holding staging on the hub (default 16 GiB).
 	MaxPendingBytesHub *int64 `json:"max_pending_bytes_hub,omitempty" yaml:"max_pending_bytes_hub,omitempty" koanf:"max_pending_bytes_hub"`
+}
+
+// V1ServerHubAPIRateLimitsConfig holds Hub-wide and default per-project HTTP
+// API rate limits (server.hub.api_rate_limits, ptone/scion#302).
+type V1ServerHubAPIRateLimitsConfig struct {
+	HubRequestsPerMinute            *int `json:"hub_requests_per_minute,omitempty" yaml:"hub_requests_per_minute,omitempty" koanf:"hub_requests_per_minute"`
+	HubBurst                        *int `json:"hub_burst,omitempty" yaml:"hub_burst,omitempty" koanf:"hub_burst"`
+	DefaultProjectRequestsPerMinute *int `json:"default_project_requests_per_minute,omitempty" yaml:"default_project_requests_per_minute,omitempty" koanf:"default_project_requests_per_minute"`
+	DefaultProjectBurst             *int `json:"default_project_burst,omitempty" yaml:"default_project_burst,omitempty" koanf:"default_project_burst"`
+	MaxProjectRequestsPerMinute     *int `json:"max_project_requests_per_minute,omitempty" yaml:"max_project_requests_per_minute,omitempty" koanf:"max_project_requests_per_minute"`
 }
 
 // V1CORSConfig holds CORS settings for server endpoints.
@@ -5771,6 +5784,25 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 			}
 			gc.Hub.Uploads = up
 		}
+		if rl := v1.Hub.APIRateLimits; rl != nil {
+			var cfg HubAPIRateLimitsConfig
+			if rl.HubRequestsPerMinute != nil {
+				cfg.HubRequestsPerMinute = *rl.HubRequestsPerMinute
+			}
+			if rl.HubBurst != nil {
+				cfg.HubBurst = *rl.HubBurst
+			}
+			if rl.DefaultProjectRequestsPerMinute != nil {
+				cfg.DefaultProjectRequestsPerMinute = *rl.DefaultProjectRequestsPerMinute
+			}
+			if rl.DefaultProjectBurst != nil {
+				cfg.DefaultProjectBurst = *rl.DefaultProjectBurst
+			}
+			if rl.MaxProjectRequestsPerMinute != nil {
+				cfg.MaxProjectRequestsPerMinute = *rl.MaxProjectRequestsPerMinute
+			}
+			gc.Hub.APIRateLimits = cfg
+		}
 		if v1.Hub.GCPIAMCheckMode != "" {
 			gc.Hub.GCPIAMCheckMode = v1.Hub.GCPIAMCheckMode
 		}
@@ -6495,6 +6527,30 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 			v1Up.MaxPendingBytesHub = &v
 		}
 		v1Hub.Uploads = v1Up
+	}
+	if rl := gc.Hub.APIRateLimits; !rl.IsZero() {
+		v1RL := &V1ServerHubAPIRateLimitsConfig{}
+		if rl.HubRequestsPerMinute > 0 {
+			v := rl.HubRequestsPerMinute
+			v1RL.HubRequestsPerMinute = &v
+		}
+		if rl.HubBurst > 0 {
+			v := rl.HubBurst
+			v1RL.HubBurst = &v
+		}
+		if rl.DefaultProjectRequestsPerMinute > 0 {
+			v := rl.DefaultProjectRequestsPerMinute
+			v1RL.DefaultProjectRequestsPerMinute = &v
+		}
+		if rl.DefaultProjectBurst > 0 {
+			v := rl.DefaultProjectBurst
+			v1RL.DefaultProjectBurst = &v
+		}
+		if rl.MaxProjectRequestsPerMinute > 0 {
+			v := rl.MaxProjectRequestsPerMinute
+			v1RL.MaxProjectRequestsPerMinute = &v
+		}
+		v1Hub.APIRateLimits = v1RL
 	}
 	if gc.Hub.StalledThreshold > 0 {
 		v1Hub.StalledThreshold = gc.Hub.StalledThreshold.String()

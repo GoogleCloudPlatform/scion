@@ -20,6 +20,7 @@
 
 leaf        agentauthority          # health summary agent_authority section
 leaf        apierr                  # imports internal/principal
+leaf        apiratelimit            # Hub-wide & per-project HTTP API rate limiter (#302); imports apierr, internal/principal
 leaf        auditevent
 leaf        auth
 leaf        authctx

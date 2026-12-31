@@ -773,6 +773,21 @@ const BrandingSectionName = "branding"
 // UploadsSectionName is the Layer-1 opsettings section name for server.hub.uploads.
 const UploadsSectionName = "uploads"
 
+// APIRateLimitsSectionName is the Layer-1 opsettings section name for
+// server.hub.api_rate_limits (ptone/scion#302, ptone/scion#13348).
+const APIRateLimitsSectionName = "api_rate_limits"
+
+// APIRateLimitsSettings holds Layer-1 per-replica HTTP API rate limits
+// (server.hub.api_rate_limits), applied live across replicas via
+// OperationalSettings without a Hub restart.
+type APIRateLimitsSettings struct {
+	HubRequestsPerMinute            *int `json:"hub_requests_per_minute,omitempty"`
+	HubBurst                        *int `json:"hub_burst,omitempty"`
+	DefaultProjectRequestsPerMinute *int `json:"default_project_requests_per_minute,omitempty"`
+	DefaultProjectBurst             *int `json:"default_project_burst,omitempty"`
+	MaxProjectRequestsPerMinute     *int `json:"max_project_requests_per_minute,omitempty"`
+}
+
 // UploadsSettings holds Layer-1 web upload limits and resumable chunked upload
 // settings (server.hub.uploads, ptone/scion#9619 & ptone/scion#8654 §3.11),
 // applied live across replicas via OperationalSettings. Every field is

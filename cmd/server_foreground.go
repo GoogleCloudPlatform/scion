@@ -3675,6 +3675,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		ChatSearchTimeout:             chatSearchTimeout(cfg),
 		ChatSearchMaxConcurrent:       cfg.Hub.Chat.Search.MaxConcurrent,
 		Uploads:                       cfg.Hub.Uploads,
+		APIRateLimits:                 cfg.Hub.APIRateLimits,
 		ProjectBundles:                cfg.Hub.ProjectBundles,
 		DatabaseMaxOpenConns:          cfg.Database.MaxOpenConns,
 		PerfTrace:                     cfg.Hub.PerfTrace,

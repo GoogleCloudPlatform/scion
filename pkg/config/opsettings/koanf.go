@@ -122,6 +122,13 @@ var koanfPathToJSONField = map[string]map[string]string{
 		config.HubUploadsMaxPendingBytesPerUserKey: "max_pending_bytes_per_user",
 		config.HubUploadsMaxPendingBytesHubKey:     "max_pending_bytes_hub",
 	},
+	APIRateLimitsSectionName: {
+		config.HubAPIRateLimitsHubRequestsPerMinuteKey:            "hub_requests_per_minute",
+		config.HubAPIRateLimitsHubBurstKey:                        "hub_burst",
+		config.HubAPIRateLimitsDefaultProjectRequestsPerMinuteKey: "default_project_requests_per_minute",
+		config.HubAPIRateLimitsDefaultProjectBurstKey:             "default_project_burst",
+		config.HubAPIRateLimitsMaxProjectRequestsPerMinuteKey:     "max_project_requests_per_minute",
+	},
 	"agent_secrets": {
 		"agent_secrets.user_scope_only": "user_scope_only",
 	},
@@ -224,6 +231,13 @@ var jsonFieldToKoanfPaths = map[string]map[string]string{
 		"max_sessions_per_user":      config.HubUploadsMaxSessionsPerUserKey,
 		"max_pending_bytes_per_user": config.HubUploadsMaxPendingBytesPerUserKey,
 		"max_pending_bytes_hub":      config.HubUploadsMaxPendingBytesHubKey,
+	},
+	APIRateLimitsSectionName: {
+		"hub_requests_per_minute":             config.HubAPIRateLimitsHubRequestsPerMinuteKey,
+		"hub_burst":                           config.HubAPIRateLimitsHubBurstKey,
+		"default_project_requests_per_minute": config.HubAPIRateLimitsDefaultProjectRequestsPerMinuteKey,
+		"default_project_burst":               config.HubAPIRateLimitsDefaultProjectBurstKey,
+		"max_project_requests_per_minute":     config.HubAPIRateLimitsMaxProjectRequestsPerMinuteKey,
 	},
 	"agent_secrets": {
 		"user_scope_only": "agent_secrets.user_scope_only",

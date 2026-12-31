@@ -31,6 +31,13 @@
     "agent_secrets": [
       "agent_secrets.user_scope_only"
     ],
+    "api_rate_limits": [
+      "server.hub.api_rate_limits.hub_requests_per_minute",
+      "server.hub.api_rate_limits.hub_burst",
+      "server.hub.api_rate_limits.default_project_requests_per_minute",
+      "server.hub.api_rate_limits.default_project_burst",
+      "server.hub.api_rate_limits.max_project_requests_per_minute"
+    ],
     "artifacts": [],
     "auto_expose_ports": [
       "auto_expose_ports.enabled"
