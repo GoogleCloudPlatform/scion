@@ -854,17 +854,13 @@ func runProjectOverridesCeilingsAndInvalidationScenario(t *testing.T, srv *Serve
 	assert.NotContains(t, rec.Body.String(), "apiRateLimitRequestsPerMinute")
 	assert.NotContains(t, rec.Body.String(), "apiRateLimitBurst")
 
-	// Populate cache + bucket for proj3, then delete via deletionService.
+	// Populate cache + bucket for proj3, then delete via HTTP DELETE /api/v1/projects/{id}.
 	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+proj3.ID+"/agents", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	beforeTracked := srv.apiRateLimiter.TrackedProjects()
 	beforeCached := srv.apiRateLimiter.CachedProjectConfigs()
-	_, delDec := srv.deletionService.Delete(ctx, ProjectDeleteRequest{
-		ProjectID: proj3.ID,
-		Actor:     NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "api"),
-		Force:     true,
-	})
-	require.Nil(t, delDec, "delete project failed: %+v", delDec)
+	rec = doRequestAsUser(t, srv, owner, http.MethodDelete, "/api/v1/projects/"+proj3.ID+"?force=true", nil)
+	require.Equal(t, http.StatusNoContent, rec.Code, "DELETE project failed: %s", rec.Body.String())
 	assert.Equal(t, beforeTracked-1, srv.apiRateLimiter.TrackedProjects(), "project delete must evict project token bucket")
 	assert.Equal(t, beforeCached-1, srv.apiRateLimiter.CachedProjectConfigs(), "project delete must evict project config cache")
 }
