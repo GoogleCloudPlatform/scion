@@ -557,7 +557,7 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
     _copy_instructions(ctx.bundle_dir, ctx.home, instructions_file)
     _generate_hooks_json(ctx.home)
     _prestage_onboarding(
-        ctx.home, enterprise=is_enterprise,
+        ctx.home, workspace=ctx.workspace, enterprise=is_enterprise,
         thinking_tier=effective_tier, auth_method=method,
     )
 

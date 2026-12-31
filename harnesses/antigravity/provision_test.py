@@ -2526,3 +2526,60 @@ class VertexQuotaProjectTest(unittest.TestCase):
                 )
         self.assertEqual(env.get("GOOGLE_CLOUD_PROJECT"), "proj-vertex")
         self.assertEqual(env.get("GOOGLE_CLOUD_QUOTA_PROJECT"), "proj-quota-secret")
+
+
+class WorkspaceTrustProvisionTest(unittest.TestCase):
+    """Verify provision() forwards ctx.workspace to onboarding trust and project files."""
+
+    def _run_provision(self, home: str, agent_workspace: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+        bundle = os.path.join(home, ".scion", "harness")
+        os.makedirs(os.path.join(bundle, "inputs"), exist_ok=True)
+        with open(os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8") as f:
+            json.dump({"env_vars": [], "explicit_type": "none"}, f)
+
+        manifest: dict[str, Any] = {
+            "harness_bundle_dir": bundle,
+            "harness_config": {},
+        }
+        if agent_workspace is not None:
+            manifest["agent_workspace"] = agent_workspace
+
+        with temporary_home(home):
+            ctx = scion_harness.ProvisionContext("antigravity", manifest)
+            provision.provision(ctx)
+
+        settings_path = os.path.join(home, ".gemini", "antigravity-cli", "settings.json")
+        with open(settings_path, "r", encoding="utf-8") as f:
+            settings = json.load(f)
+
+        projects_dir = os.path.join(home, ".gemini", "config", "projects")
+        project_files = [f for f in os.listdir(projects_dir) if f.endswith(".json")]
+        self.assertEqual(len(project_files), 1)
+        with open(os.path.join(projects_dir, project_files[0]), "r", encoding="utf-8") as f:
+            project = json.load(f)
+
+        return settings, project
+
+    def test_provision_pretrusts_non_default_agent_workspace(self) -> None:
+        ws = "/repo-root/.scion-worktrees/agent-1"
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, project = self._run_provision(tmp, agent_workspace=ws)
+
+        self.assertEqual(settings["trustedWorkspaces"], [ws])
+        self.assertEqual(project["name"], ws)
+        self.assertEqual(
+            project["projectResources"]["resources"][0]["gitFolder"]["folderUri"],
+            f"file://{ws}",
+        )
+
+    def test_provision_defaults_to_workspace_when_manifest_omits_agent_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, project = self._run_provision(tmp, agent_workspace=None)
+
+        self.assertEqual(settings["trustedWorkspaces"], ["/workspace"])
+        self.assertEqual(project["name"], "/workspace")
+        self.assertEqual(
+            project["projectResources"]["resources"][0]["gitFolder"]["folderUri"],
+            "file:///workspace",
+        )
+
