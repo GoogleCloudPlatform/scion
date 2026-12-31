@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=552   # 544 (prior) + 8 (runtime.gcpServiceAccount guards and render shape).
+EXPECTED_TOTAL=591   # 552 (prior) + 39 (auth.oidcLogin first-class OIDC web login positive/negative guards + oauth mode bugfix).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -3439,6 +3439,166 @@ reject "hub.extraEnv mixed-case session_secret via secretKeyRef refused" \
   --set-json 'hub.extraEnv=[{"name":"session_secret","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
 accept "hub.extraEnv other *_SECRET via secretKeyRef passes" \
   --set-json 'hub.extraEnv=[{"name":"MY_OTHER_SECRET","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]'
+
+echo "== auth.oidcLogin (external OIDC web login) =="
+OIDC_LOGIN_BASE=(--set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true --set-string auth.oidcLogin.issuerUrl=https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0 --set-string auth.oidcLogin.clientId=rg-oidc-client-id)
+
+# Positive paths: OIDC login satisfies auth.mode=oauth without Google/GitHub auth.oauth.web
+accept "oauth with first-class auth.oidcLogin confidential client only (Entra ID)" \
+  "${OIDC_LOGIN_BASE[@]}" --set-string auth.oidcLogin.displayName=Microsoft --set-string auth.oidcLogin.clientSecret=rg-oidc-secret-val --set 'auth.oidcLogin.scopes={openid,email,profile}'
+accept "oauth with first-class auth.oidcLogin public client (no clientSecret/displayName/scopes)" \
+  "${OIDC_LOGIN_BASE[@]}"
+accept "oauth with auth.oidcLogin http://localhost issuerUrl" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true \
+  --set-string auth.oidcLogin.issuerUrl=http://localhost:8080 --set-string auth.oidcLogin.clientId=rg-oidc-local
+accept "oauth with auth.oidcLogin http://127.0.0.1 issuerUrl" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true \
+  --set-string auth.oidcLogin.issuerUrl=http://127.0.0.1:9090/realms/dev --set-string auth.oidcLogin.clientId=rg-oidc-loopback
+accept "oauth with both auth.oidcLogin and auth.oauth.web.google" \
+  "${OIDC_LOGIN_BASE[@]}" --set-string auth.oauth.web.google.clientId=rg-web-google-id --set-string auth.oauth.web.google.clientSecret=rg-web-google-secret
+accept "oauth with config.extra.server.oidc_login only (no auth.oauth.web)" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= \
+  --set config.extra.server.oidc_login.enabled=true \
+  --set-string config.extra.server.oidc_login.issuer_url=https://idp.example.com \
+  --set-string config.extra.server.oidc_login.client_id=rg-extra-oidc-id
+
+# Positive twin: rendered YAML shape for confidential and public OIDC clients
+executed=$((executed + 1))
+_oidc_full="$(render "${OIDC_LOGIN_BASE[@]}" --set-string auth.oidcLogin.displayName=Microsoft --set-string auth.oidcLogin.clientSecret=rg-oidc-secret-val --set 'auth.oidcLogin.scopes={openid,email,profile}')"
+if [ -z "$_oidc_full" ] || ! printf '%s\n' "$_oidc_full" | grep -q '^kind: Secret$'; then
+  echo "FAIL  rendered auth.oidcLogin (full): no Secret in output"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_oidc_full" | grep -qE '^ +(displayName|issuerUrl|clientId|clientSecret):'; then
+  echo "FAIL  rendered auth.oidcLogin (full): chart emitted camelCase keys"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_oidc_full" | grep -q '^      oidc_login:$' \
+  && printf '%s\n' "$_oidc_full" | grep -q '^        enabled: true$' \
+  && printf '%s\n' "$_oidc_full" | grep -q '^        display_name: Microsoft$' \
+  && printf '%s\n' "$_oidc_full" | grep -q '^        issuer_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0$' \
+  && printf '%s\n' "$_oidc_full" | grep -q '^        client_id: rg-oidc-client-id$' \
+  && printf '%s\n' "$_oidc_full" | grep -q '^        client_secret: rg-oidc-secret-val$' \
+  && printf '%s\n' "$_oidc_full" | grep -q '^        scopes:$' \
+  && printf '%s\n' "$_oidc_full" | grep -q '^        - openid$'; then
+  echo "ok    auth.oidcLogin (full) renders snake_case server.oidc_login with all fields"
+else
+  echo "FAIL  rendered auth.oidcLogin (full): missing expected server.oidc_login snake_case keys"
+  failed=$((failed + 1))
+fi
+unset _oidc_full
+
+executed=$((executed + 1))
+_oidc_pub="$(render "${OIDC_LOGIN_BASE[@]}")"
+if [ -z "$_oidc_pub" ] || ! printf '%s\n' "$_oidc_pub" | grep -q '^kind: Secret$'; then
+  echo "FAIL  rendered auth.oidcLogin (public): no Secret in output"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_oidc_pub" | grep -qE '^        (display_name|client_secret|scopes):'; then
+  echo "FAIL  rendered auth.oidcLogin (public): optional empty fields were not omitted"
+  failed=$((failed + 1))
+elif printf '%s\n' "$_oidc_pub" | grep -q '^      oidc_login:$' \
+  && printf '%s\n' "$_oidc_pub" | grep -q '^        enabled: true$' \
+  && printf '%s\n' "$_oidc_pub" | grep -q '^        issuer_url: https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0$' \
+  && printf '%s\n' "$_oidc_pub" | grep -q '^        client_id: rg-oidc-client-id$'; then
+  echo "ok    auth.oidcLogin (public) omits empty display_name, client_secret, and scopes"
+else
+  echo "FAIL  rendered auth.oidcLogin (public): missing required server.oidc_login keys"
+  failed=$((failed + 1))
+fi
+unset _oidc_pub
+
+# Missing required fields (schema layer + template layer) and disabled OIDC under oauth
+reject "auth.oidcLogin enabled without issuerUrl, schema layer" "issuerUrl" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true --set-string auth.oidcLogin.clientId=rg-oidc-id
+reject "auth.oidcLogin enabled without clientId, schema layer" "clientId" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true --set-string auth.oidcLogin.issuerUrl=https://idp.example.com
+reject "auth.oidcLogin enabled without issuerUrl, template layer" "auth.oidcLogin.issuerUrl" \
+  --skip-schema-validation --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true --set-string auth.oidcLogin.clientId=rg-oidc-id
+reject "auth.oidcLogin enabled without clientId, template layer" "auth.oidcLogin.clientId" \
+  --skip-schema-validation --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true --set-string auth.oidcLogin.issuerUrl=https://idp.example.com
+reject "config.extra server.oidc_login enabled without issuer_url" "server.oidc_login.issuer_url" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set config.extra.server.oidc_login.enabled=true --set-string config.extra.server.oidc_login.client_id=rg-extra-id
+reject "config.extra server.oidc_login enabled without client_id" "server.oidc_login.client_id" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set config.extra.server.oidc_login.enabled=true --set-string config.extra.server.oidc_login.issuer_url=https://idp.example.com
+reject "config.extra server.oidc_login disabled does not satisfy oauth mode" "no complete OAuth web client credential is present" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= \
+  --set config.extra.server.oidc_login.enabled=false \
+  --set-string config.extra.server.oidc_login.issuer_url=https://idp.example.com \
+  --set-string config.extra.server.oidc_login.client_id=rg-extra-id
+
+# Issuer URL validation parity with validateOIDCLoginConfig
+reject "auth.oidcLogin non-HTTPS issuerUrl refused" "https://" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true \
+  --set-string auth.oidcLogin.issuerUrl=http://idp.example.com --set-string auth.oidcLogin.clientId=rg-oidc-id
+reject "auth.oidcLogin spoofed localhost issuerUrl refused" "https://" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true \
+  --set-string auth.oidcLogin.issuerUrl=http://localhost.evil.com --set-string auth.oidcLogin.clientId=rg-oidc-id
+reject "auth.oidcLogin issuerUrl with query parameters refused" "query parameters" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true \
+  --set-string 'auth.oidcLogin.issuerUrl=https://idp.example.com?foo=bar' --set-string auth.oidcLogin.clientId=rg-oidc-id
+reject "auth.oidcLogin issuerUrl with fragment refused" "fragment" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true \
+  --set-string 'auth.oidcLogin.issuerUrl=https://idp.example.com#frag' --set-string auth.oidcLogin.clientId=rg-oidc-id
+reject "auth.oidcLogin issuerUrl with embedded credentials refused" "embeds credentials in a URL" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= --set auth.oidcLogin.enabled=true \
+  --set-string auth.oidcLogin.issuerUrl=https://user:pass@idp.example.com --set-string auth.oidcLogin.clientId=rg-oidc-id
+reject "config.extra server.oidc_login non-HTTPS issuer_url refused" "https://" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= \
+  --set config.extra.server.oidc_login.enabled=true \
+  --set-string config.extra.server.oidc_login.issuer_url=http://idp.example.com \
+  --set-string config.extra.server.oidc_login.client_id=rg-extra-id
+reject "config.extra server.oidc_login issuer_url with query parameters refused" "query parameters" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= \
+  --set config.extra.server.oidc_login.enabled=true \
+  --set-string 'config.extra.server.oidc_login.issuer_url=https://idp.example.com?foo=bar' \
+  --set-string config.extra.server.oidc_login.client_id=rg-extra-id
+reject "config.extra server.oidc_login issuer_url with fragment refused" "fragment" \
+  --set auth.mode=oauth --set auth.proxy.iap.audience= \
+  --set config.extra.server.oidc_login.enabled=true \
+  --set-string 'config.extra.server.oidc_login.issuer_url=https://idp.example.com#frag' \
+  --set-string config.extra.server.oidc_login.client_id=rg-extra-id
+
+# Inert values refused when enabled=false or auth.mode=proxy
+reject "auth.oidcLogin.issuerUrl refused when enabled=false" "auth.oidcLogin.enabled is false" \
+  --set auth.mode=oauth "${OAUTH_WEB[@]}" --set-string auth.oidcLogin.issuerUrl=https://idp.example.com
+reject "auth.oidcLogin.clientSecret refused when enabled=false" "auth.oidcLogin.enabled is false" \
+  --set auth.mode=oauth "${OAUTH_WEB[@]}" --set-string auth.oidcLogin.clientSecret=rg-inert-secret
+reject "auth.oidcLogin.scopes refused when enabled=false" "auth.oidcLogin.enabled is false" \
+  --set auth.mode=oauth "${OAUTH_WEB[@]}" --set 'auth.oidcLogin.scopes={openid,email}'
+reject "auth.oidcLogin.enabled=true refused under auth.mode=proxy" 'auth.mode is "proxy"' \
+  --set auth.mode=proxy --set auth.oidcLogin.enabled=true \
+  --set-string auth.oidcLogin.issuerUrl=https://idp.example.com --set-string auth.oidcLogin.clientId=rg-oidc-id
+reject "auth.oidcLogin.displayName refused under auth.mode=proxy" 'auth.mode is "proxy"' \
+  --set auth.mode=proxy --set-string auth.oidcLogin.displayName=Microsoft
+
+# config.existingSecret refusals and duplicate conflict with config.extra
+reject "auth.oidcLogin.enabled with config.existingSecret refused" "inline settings values (auth.oidcLogin.enabled)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set auth.oidcLogin.enabled=true
+reject "auth.oidcLogin.clientSecret with config.existingSecret refused" "inline settings values (auth.oidcLogin.clientSecret)" \
+  --set agents.imageRegistry= --set auth.proxy.iap.audience= --set config.existingSecret=operator-owned \
+  --set-string auth.oidcLogin.clientSecret=rg-es-secret
+reject "auth.oidcLogin.enabled=true conflicts with config.extra.server.oidc_login" "config.extra also sets server.oidc_login" \
+  "${OIDC_LOGIN_BASE[@]}" --set-string config.extra.server.oidc_login.display_name=Duplicate
+
+# camelCase trap guard on config.extra.server.oidc_login (both oauth and proxy modes)
+reject "camelCase server.oidc_login.issuerUrl via config.extra, oauth mode" "server.oidc_login.issuerUrl" \
+  --set auth.mode=oauth "${OAUTH_WEB[@]}" --set-string config.extra.server.oidc_login.issuerUrl=https://idp.example.com
+reject "camelCase server.oidc_login.clientId via config.extra, proxy mode" "server.oidc_login.clientId" \
+  --set auth.mode=proxy --set-string config.extra.server.oidc_login.clientId=rg-camel
+reject "camelCase server.oidc_login.clientSecret via config.extra, proxy mode" "server.oidc_login.clientSecret" \
+  --set auth.mode=proxy --set-string config.extra.server.oidc_login.clientSecret=rg-camel
+reject "camelCase server.oidc_login.displayName via config.extra, proxy mode" "server.oidc_login.displayName" \
+  --set auth.mode=proxy --set-string config.extra.server.oidc_login.displayName=Microsoft
+
+# Type/schema guards on scopes & enabled, and partial auth.oauth.web still refused alongside auth.oidcLogin
+reject "auth.oidcLogin.scopes empty item refused, schema layer" "auth.oidcLogin.scopes.0" \
+  "${OIDC_LOGIN_BASE[@]}" --set-json 'auth.oidcLogin.scopes=[""]'
+reject "auth.oidcLogin.scopes empty item refused, template layer" "non-empty strings" \
+  --skip-schema-validation "${OIDC_LOGIN_BASE[@]}" --set-json 'auth.oidcLogin.scopes=[""]'
+reject "auth.oidcLogin.enabled non-boolean refused, template layer" "must be a boolean" \
+  --skip-schema-validation --set auth.mode=oauth --set auth.proxy.iap.audience= --set-string auth.oidcLogin.enabled=true \
+  --set-string auth.oidcLogin.issuerUrl=https://idp.example.com --set-string auth.oidcLogin.clientId=rg-oidc-id
+reject "partial auth.oauth.web.google still refused even when auth.oidcLogin is enabled" "google (has client_id, missing client_secret)" \
+  "${OIDC_LOGIN_BASE[@]}" --set-string auth.oauth.web.google.clientId=rg-partial-id
 
 echo "---"
 echo "executed=${executed} expected=${EXPECTED_TOTAL} failed=${failed}"

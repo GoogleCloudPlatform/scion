@@ -2775,7 +2775,7 @@ as R4. Order is the order the guard appends them in, so the refusal message and
 this list read the same way.
 */}}
 {{- define "scion-hub.existingSecretRefusals" -}}
-config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, runtime.sharedDirStorageClass, runtime.gcpServiceAccount, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.serverName, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.preStopSleepSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.existingSecret, relay.database.existingSecretKey, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
+config.extra, storage.bucket, storage.region, storage.endpoint, storage.forcePathStyle, agents.imageRegistry, hub.adminEmails, hub.trustedProxies, hub.publicIngress.url, hub.publicIngress.disabledCategories, hub.hubClass, hub.ha, secrets.backend, secrets.gcpsm.projectId, secrets.gcpsm.replicationLocations, database.name, database.user, database.password, auth.oauth.web.github.clientId, auth.oauth.web.github.clientSecret, auth.oauth.web.google.clientId, auth.oauth.web.google.clientSecret, auth.oidcLogin.enabled, auth.oidcLogin.displayName, auth.oidcLogin.issuerUrl, auth.oidcLogin.clientId, auth.oidcLogin.clientSecret, auth.oidcLogin.scopes, auth.proxy.iap.audience, auth.transport.mode, auth.transport.oidcAudience, auth.transport.platformAuthSa, runtime.gke, runtime.sharedDirStorageClass, runtime.gcpServiceAccount, workspaceStorage.nfs.enabled, workspaceStorage.nfs.server, workspaceStorage.nfs.export, workspaceStorage.nfs.mountRoot, workspaceStorage.nfs.shareId, workspaceStorage.nfs.pvName, workspaceStorage.nfs.subpathRoot, workspaceStorage.nfs.homes, workspaceStorage.nfs.homesOptions.leaf, workspaceStorage.nfs.homesOptions.stopGraceSeconds, workspaceStorage.nfs.homesOptions.terminationWaitSeconds, workspaceStorage.nfs.homesOptions.skeletonMaxBytes, conduit.relayMode, conduit.peerAuth, conduit.peerSecret, conduit.internalTls.serverName, relay.enabled, relay.replicaCount, relay.port, relay.publicUrl, relay.hubInternalUrl, relay.trustedProxies, relay.args, relay.extraEnv, relay.resources.requests.cpu, relay.resources.requests.memory, relay.resources.limits.memory, relay.podAnnotations, relay.podLabels, relay.nodeSelector, relay.tolerations, relay.affinity, relay.topologySpreadConstraints, relay.terminationGracePeriodSeconds, relay.preStopSleepSeconds, relay.probes.startup.enabled, relay.probes.startup.periodSeconds, relay.probes.startup.failureThreshold, relay.probes.startup.timeoutSeconds, relay.probes.readiness.periodSeconds, relay.probes.readiness.timeoutSeconds, relay.probes.readiness.failureThreshold, relay.probes.liveness.enabled, relay.probes.liveness.periodSeconds, relay.probes.liveness.failureThreshold, relay.probes.liveness.timeoutSeconds, relay.serviceAccount.create, relay.serviceAccount.name, relay.serviceAccount.gcpServiceAccount, relay.serviceAccount.annotations, relay.pdb.enabled, relay.pdb.minAvailable, relay.pdb.maxUnavailable, relay.database.auth, relay.database.user, relay.database.password, relay.database.existingSecret, relay.database.existingSecretKey, relay.database.maxOpenConns, relay.database.maxIdleConns, relay.database.connMaxLifetime, relay.database.connMaxIdleTime
 {{- end }}
 
 {{/*
@@ -2883,6 +2883,12 @@ companion instead; that pair is explained above.
 {{- if $creds.clientId }}{{- $inline = append $inline (printf "auth.oauth.web.%s.clientId" $provider) }}{{- end }}
 {{- if $creds.clientSecret }}{{- $inline = append $inline (printf "auth.oauth.web.%s.clientSecret" $provider) }}{{- end }}
 {{- end }}
+{{- $oidcLoginInline := $auth.oidcLogin | default (dict) }}
+{{- if $oidcLoginInline.enabled }}{{- $inline = append $inline "auth.oidcLogin.enabled" }}{{- end }}
+{{- range $f := list "displayName" "issuerUrl" "clientId" "clientSecret" }}
+{{- if toString (index $oidcLoginInline $f | default "") }}{{- $inline = append $inline (printf "auth.oidcLogin.%s" $f) }}{{- end }}
+{{- end }}
+{{- if $oidcLoginInline.scopes }}{{- $inline = append $inline "auth.oidcLogin.scopes" }}{{- end }}
 {{- /*
 The IAP audience and the transport values: empty defaults, so a non-empty one
 was typed, and under config.existingSecret it reaches nothing. auth.proxy.provider
@@ -3523,6 +3529,67 @@ Scoped to the rendered document, and therefore not evaluated under
 config.existingSecret - this whole template is skipped there, correctly, because
 the chart renders no auth mode in that shape and the operator's file is theirs.
 */}}
+{{- /*
+External OIDC login (server.oidc_login): camelCase trap guard and startup-parity
+validation matching validateOIDCLoginConfig (pkg/hub/oauth.go).
+
+First, reject camelCase spellings (displayName, issuerUrl, issuerURL, clientId,
+clientID, clientSecret) unconditionally, matching server.oauth and
+server.auth.transport: settings.yaml binds snake_case via V1OIDCLoginConfig
+(pkg/config/settings_v1.go), and yaml.v3 drops camelCase keys silently.
+
+Second, whenever server.oidc_login.enabled is true in the merged document
+(whether from auth.oidcLogin or config.extra.server.oidc_login), mirror
+validateOIDCLoginConfig: require a well-formed issuer_url (https:// or
+http://localhost / http://127.0.0.1, no query parameters or fragment) and a
+non-empty client_id. client_secret is intentionally optional for public OIDC
+clients.
+*/}}
+{{- $oidcLoginDoc := dig "server" "oidc_login" (dict) $doc }}
+{{- $oidcLoginComplete := false }}
+{{- if kindIs "map" $oidcLoginDoc }}
+{{- $oidcCamelMap := dict
+    "displayName" "display_name"
+    "issuerUrl" "issuer_url"
+    "issuerURL" "issuer_url"
+    "clientId" "client_id"
+    "clientID" "client_id"
+    "clientSecret" "client_secret" }}
+{{- range $key, $_ := $oidcLoginDoc }}
+{{- if hasKey $oidcCamelMap $key }}
+{{- fail (printf "rendered settings.yaml sets server.oidc_login.%s. That spelling binds nothing in a settings file and fails silently: settings.yaml reads display_name, issuer_url, client_id, and client_secret (V1OIDCLoginConfig, pkg/config/settings_v1.go), while %s is the environment mapper's spelling. yaml.v3 drops the unknown key with no error. Use auth.oidcLogin.*, which the chart renders in snake_case, or rename the key in config.extra to %s." $key $key (index $oidcCamelMap $key)) }}
+{{- end }}
+{{- end }}
+{{- if and (hasKey $oidcLoginDoc "enabled") (not (kindIs "invalid" (index $oidcLoginDoc "enabled"))) }}
+{{- if not (kindIs "bool" (index $oidcLoginDoc "enabled")) }}
+{{- fail (printf "rendered settings.yaml sets server.oidc_login.enabled to %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" (index $oidcLoginDoc "enabled"))) }}
+{{- end }}
+{{- if index $oidcLoginDoc "enabled" }}
+{{- $docIssuer := trim (toString (dig "issuer_url" "" $oidcLoginDoc)) }}
+{{- $docClientId := trim (toString (dig "client_id" "" $oidcLoginDoc)) }}
+{{- if not $docIssuer }}
+{{- fail "rendered settings.yaml enables server.oidc_login, which requires server.oidc_login.issuer_url (matching validateOIDCLoginConfig, pkg/hub/oauth.go). Set auth.oidcLogin.issuerUrl or config.extra.server.oidc_login.issuer_url." }}
+{{- end }}
+{{- if regexMatch "\\s" $docIssuer }}
+{{- fail (printf "rendered settings.yaml sets server.oidc_login.issuer_url to %s, which contains whitespace." (include "scion-hub.diagValue" $docIssuer)) }}
+{{- end }}
+{{- if contains "?" $docIssuer }}
+{{- fail (printf "rendered settings.yaml sets server.oidc_login.issuer_url to %s: issuer_url must not contain query parameters (matching validateOIDCLoginConfig, pkg/hub/oauth.go)." (include "scion-hub.diagValue" $docIssuer)) }}
+{{- end }}
+{{- if contains "#" $docIssuer }}
+{{- fail (printf "rendered settings.yaml sets server.oidc_login.issuer_url to %s: issuer_url must not contain a fragment (matching validateOIDCLoginConfig, pkg/hub/oauth.go)." (include "scion-hub.diagValue" $docIssuer)) }}
+{{- end }}
+{{- if not (or (regexMatch "^https://[^/?#@\\s]+(/[^?#\\s]*)?$" $docIssuer) (regexMatch "^http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?(/[^?#\\s]*)?$" $docIssuer)) }}
+{{- fail (printf "rendered settings.yaml sets server.oidc_login.issuer_url to %s: issuer_url must use https:// (or http://localhost / http://127.0.0.1 for local dev), matching validateOIDCLoginConfig (pkg/hub/oauth.go)." (include "scion-hub.diagValue" $docIssuer)) }}
+{{- end }}
+{{- if not $docClientId }}
+{{- fail "rendered settings.yaml enables server.oidc_login, which requires server.oidc_login.client_id (matching validateOIDCLoginConfig, pkg/hub/oauth.go). Set auth.oidcLogin.clientId or config.extra.server.oidc_login.client_id." }}
+{{- end }}
+{{- $oidcLoginComplete = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{- if eq (dig "server" "auth" "mode" "" $doc) "oauth" }}
 {{- $web := dig "server" "oauth" "web" (dict) $doc }}
 {{- $complete := list }}
@@ -3539,8 +3606,8 @@ the chart renders no auth mode in that shape and the operator's file is theirs.
 {{- if $partial }}
 {{- fail (printf "rendered settings.yaml has an incomplete OAuth web client credential: %s. A provider needs both halves, and a missing half does not fail loudly. The hub's check requires both the client ID and the client secret (OAuthClientConfig.IsProviderConfigured, pkg/hub/oauth.go), so with either half missing the provider is treated as not configured and is not offered at all, and the half that is set sits in the settings Secret doing nothing. Either way a half-set credential fails later, and less legibly, than this message. Set both auth.oauth.web.<provider>.clientId and .clientSecret, or neither." (join ", " $partial)) }}
 {{- end }}
-{{- if not $complete }}
-{{- fail "settings.yaml renders server.auth.mode: oauth, but no complete OAuth web client credential is present, so nobody would be able to log in to this deployment. Nothing catches this at runtime: the credentials are copied into the server config unvalidated (buildHubServerConfig, cmd/server_foreground.go), so the hub starts, binds and passes /readyz, and every login fails with \"OAuth provider <name> is not configured\" (WebServer.handleOAuthLogin, pkg/hub/web.go) - green in Kubernetes, unusable by humans. Set auth.oauth.web.google.clientId and auth.oauth.web.google.clientSecret (or the github pair), supply server.oauth.web through config.extra, or use auth.mode=proxy. Credentials under server.oauth.cli or server.oauth.device do NOT satisfy this: the hub keys the login check by client type (OAuthService.IsProviderConfiguredForClient, pkg/hub/oauth.go) and a browser login reads the web client only." }}
+{{- if and (not $complete) (not $oidcLoginComplete) }}
+{{- fail "settings.yaml renders server.auth.mode: oauth, but no complete OAuth web client credential is present and server.oidc_login is not enabled, so nobody would be able to log in to this deployment. Nothing catches this at runtime: the credentials are copied into the server config unvalidated (buildHubServerConfig, cmd/server_foreground.go), so the hub starts, binds and passes /readyz, and every login fails with \"OAuth provider <name> is not configured\" (WebServer.handleOAuthLogin, pkg/hub/web.go) - green in Kubernetes, unusable by humans. Set auth.oauth.web.google.clientId and auth.oauth.web.google.clientSecret (or the github pair), enable auth.oidcLogin (with issuerUrl and clientId), supply server.oauth.web or server.oidc_login through config.extra, or use auth.mode=proxy. Credentials under server.oauth.cli or server.oauth.device do NOT satisfy this: the hub keys the login check by client type (OAuthService.IsProviderConfiguredForClient, pkg/hub/oauth.go) and a browser login reads the web client only." }}
 {{- end }}
 {{- end }}
 
@@ -3936,6 +4003,104 @@ margin, clamped to 1s, unless explicitly set in config.extra or hub.extraEnv).
 {{- end }}
 {{- if $oauthWeb }}
 {{- $server = set $server "oauth" (dict "web" $oauthWeb) }}
+{{- end }}
+
+{{- /*
+server.oidc_login: external OIDC web login (Hub as Relying Party: Microsoft
+Entra ID, Okta, Keycloak, etc.), rendered in snake_case (V1OIDCLoginConfig,
+pkg/config/settings_v1.go). Read only under auth.mode: oauth and only when
+auth.oidcLogin.enabled is true; inert values under auth.mode: proxy or
+enabled: false are refused rather than silently discarded. clientSecret,
+displayName, and scopes are optional and omitted when empty.
+*/}}
+{{- $oidcValues := $auth.oidcLogin | default (dict) }}
+{{- $oidcEnabled := false }}
+{{- if and (hasKey $oidcValues "enabled") (not (kindIs "invalid" (index $oidcValues "enabled"))) }}
+{{- if not (kindIs "bool" (index $oidcValues "enabled")) }}
+{{- fail (printf "auth.oidcLogin.enabled is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" (index $oidcValues "enabled"))) }}
+{{- end }}
+{{- $oidcEnabled = index $oidcValues "enabled" }}
+{{- end }}
+{{- $oidcScopesRaw := list }}
+{{- if and (hasKey $oidcValues "scopes") (not (kindIs "invalid" (index $oidcValues "scopes"))) }}
+{{- if not (kindIs "slice" (index $oidcValues "scopes")) }}
+{{- fail (printf "auth.oidcLogin.scopes is %s; it must be a list of non-empty strings." (include "scion-hub.diagValue" (index $oidcValues "scopes"))) }}
+{{- end }}
+{{- $oidcScopesRaw = index $oidcValues "scopes" }}
+{{- end }}
+{{- $oidcDisplayNameRaw := toString ($oidcValues.displayName | default "") }}
+{{- $oidcIssuerUrlRaw := toString ($oidcValues.issuerUrl | default "") }}
+{{- $oidcClientIdRaw := toString ($oidcValues.clientId | default "") }}
+{{- $oidcClientSecret := toString ($oidcValues.clientSecret | default "") }}
+{{- $inertOidc := list }}
+{{- if $oidcEnabled }}{{- $inertOidc = append $inertOidc "auth.oidcLogin.enabled" }}{{- end }}
+{{- if $oidcDisplayNameRaw }}{{- $inertOidc = append $inertOidc "auth.oidcLogin.displayName" }}{{- end }}
+{{- if $oidcIssuerUrlRaw }}{{- $inertOidc = append $inertOidc "auth.oidcLogin.issuerUrl" }}{{- end }}
+{{- if $oidcClientIdRaw }}{{- $inertOidc = append $inertOidc "auth.oidcLogin.clientId" }}{{- end }}
+{{- if $oidcClientSecret }}{{- $inertOidc = append $inertOidc "auth.oidcLogin.clientSecret" }}{{- end }}
+{{- if $oidcScopesRaw }}{{- $inertOidc = append $inertOidc "auth.oidcLogin.scopes" }}{{- end }}
+{{- if ne (toString $auth.mode) "oauth" }}
+{{- if $inertOidc }}
+{{- fail (printf "%s set while auth.mode is %s. The chart renders server.oidc_login only under auth.mode: oauth, so these values would be silently discarded. Set auth.mode: oauth, or remove them." (join ", " $inertOidc) (include "scion-hub.diagValue" $auth.mode)) }}
+{{- end }}
+{{- else if not $oidcEnabled }}
+{{- if $inertOidc }}
+{{- fail (printf "%s set while auth.oidcLogin.enabled is false. The chart renders server.oidc_login only when auth.oidcLogin.enabled is true, so these values would reach nothing. Set auth.oidcLogin.enabled: true, or remove them." (join ", " $inertOidc)) }}
+{{- end }}
+{{- else }}
+{{- $extraServerForOidc := dict }}
+{{- if kindIs "map" $extraRoot }}
+{{- $es := index $extraRoot "server" }}
+{{- if kindIs "map" $es }}
+{{- $extraServerForOidc = $es }}
+{{- end }}
+{{- end }}
+{{- if hasKey $extraServerForOidc "oidc_login" }}
+{{- fail "auth.oidcLogin.enabled is true and config.extra also sets server.oidc_login. Configure external OIDC login in one place: use auth.oidcLogin alone, or leave auth.oidcLogin.enabled false and configure server.oidc_login through config.extra." }}
+{{- end }}
+{{- $oidcDisplayName := trim $oidcDisplayNameRaw }}
+{{- $oidcIssuerUrl := trim $oidcIssuerUrlRaw }}
+{{- $oidcClientId := trim $oidcClientIdRaw }}
+{{- if not $oidcIssuerUrl }}
+{{- fail "auth.oidcLogin.enabled is true, which requires auth.oidcLogin.issuerUrl (for example https://login.microsoftonline.com/<tenant-id>/v2.0 or https://idp.example.com)." }}
+{{- end }}
+{{- include "scion-hub.assertNoCredential" (dict "value" $oidcIssuerUrl "source" "auth.oidcLogin.issuerUrl") }}
+{{- if regexMatch "\\s" $oidcIssuerUrl }}
+{{- fail (printf "auth.oidcLogin.issuerUrl is %s, which contains whitespace." (include "scion-hub.diagValue" $oidcIssuerUrl)) }}
+{{- end }}
+{{- if contains "?" $oidcIssuerUrl }}
+{{- fail (printf "auth.oidcLogin.issuerUrl is %s: issuerUrl must not contain query parameters (matching validateOIDCLoginConfig, pkg/hub/oauth.go)." (include "scion-hub.diagValue" $oidcIssuerUrl)) }}
+{{- end }}
+{{- if contains "#" $oidcIssuerUrl }}
+{{- fail (printf "auth.oidcLogin.issuerUrl is %s: issuerUrl must not contain a fragment (matching validateOIDCLoginConfig, pkg/hub/oauth.go)." (include "scion-hub.diagValue" $oidcIssuerUrl)) }}
+{{- end }}
+{{- if not (or (regexMatch "^https://[^/?#@\\s]+(/[^?#\\s]*)?$" $oidcIssuerUrl) (regexMatch "^http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?(/[^?#\\s]*)?$" $oidcIssuerUrl)) }}
+{{- fail (printf "auth.oidcLogin.issuerUrl is %s: issuerUrl must use https:// (or http://localhost / http://127.0.0.1 for local dev), matching validateOIDCLoginConfig (pkg/hub/oauth.go)." (include "scion-hub.diagValue" $oidcIssuerUrl)) }}
+{{- end }}
+{{- if not $oidcClientId }}
+{{- fail "auth.oidcLogin.enabled is true, which requires auth.oidcLogin.clientId." }}
+{{- end }}
+{{- $oidcLoginOut := dict "enabled" true "issuer_url" $oidcIssuerUrl "client_id" $oidcClientId }}
+{{- if $oidcDisplayName }}
+{{- include "scion-hub.assertNoCredential" (dict "value" $oidcDisplayName "source" "auth.oidcLogin.displayName") }}
+{{- $oidcLoginOut = set $oidcLoginOut "display_name" $oidcDisplayName }}
+{{- end }}
+{{- if $oidcClientSecret }}
+{{- $oidcLoginOut = set $oidcLoginOut "client_secret" $oidcClientSecret }}
+{{- end }}
+{{- if $oidcScopesRaw }}
+{{- $oidcScopes := list }}
+{{- range $sc := $oidcScopesRaw }}
+{{- $scStr := trim (toString $sc) }}
+{{- if not $scStr }}
+{{- fail "auth.oidcLogin.scopes entries must be non-empty strings." }}
+{{- end }}
+{{- include "scion-hub.assertNoCredential" (dict "value" $scStr "source" "auth.oidcLogin.scopes") }}
+{{- $oidcScopes = append $oidcScopes $scStr }}
+{{- end }}
+{{- $oidcLoginOut = set $oidcLoginOut "scopes" $oidcScopes }}
+{{- end }}
+{{- $server = set $server "oidc_login" $oidcLoginOut }}
 {{- end }}
 
 {{- /*
