@@ -668,15 +668,18 @@ export class VoiceProactiveStore {
   private readonly onSseWake: (event: Event) => void;
   private readonly onVisibilityChange: () => void;
   private readonly liveListenersAttached: boolean;
+  private readonly onSilenceLocalPlayback?: (() => void) | undefined;
 
   constructor(options?: {
     storage?: Storage | null;
     channel?: BroadcastChannel | null;
     setSinkIdSupported?: boolean;
     attachLiveListeners?: boolean;
+    onSilenceLocalPlayback?: () => void;
   }) {
     this.tabId = generateInstallationId();
     this.storage = options?.storage !== undefined ? options.storage : safeLocalStorage();
+    this.onSilenceLocalPlayback = options?.onSilenceLocalPlayback;
     const installationId = getOrCreateInstallationId(this.storage);
     const setSinkIdSupported =
       options?.setSinkIdSupported !== undefined
@@ -846,6 +849,10 @@ export class VoiceProactiveStore {
   }
 
   private silenceLocalPlayback(): void {
+    if (this.onSilenceLocalPlayback) {
+      this.onSilenceLocalPlayback();
+      return;
+    }
     getLoadedVoiceControllerModule()?.getVoiceController().stopPlayback('device_muted');
   }
 

@@ -66,7 +66,7 @@ import type {
 } from './voice-hotword-engine.js';
 import { voiceDebugTranscriptEnabled, voiceModeEnabled } from '../utils/feature-flags.js';
 import { VoiceEndpointer, type EndpointerEvent } from './voice-endpointer.js';
-import { getVoiceProactiveStore } from './voice-proactive.js';
+import { getVoiceProactiveStore, type VoiceProactiveStore } from './voice-proactive.js';
 import {
   AUDIO_UNLOCK_FAILED_COPY,
   hasValidManualPlayBinding,
@@ -584,6 +584,8 @@ export interface VoiceControllerOptions {
   readonly hotwordLocks?: HotwordLockManagerLike | null;
   /** Initial hotword sensitivity threshold profile; defaults to 'standard'. */
   readonly hotwordSensitivity?: HotwordSensitivity;
+  /** Optional injected proactive store (primarily for multi-tab unit tests). */
+  readonly proactiveStore?: VoiceProactiveStore;
   /** Optional content-free hotword trace callback (timing & sample counts only). */
   readonly onHotwordTrace?: (event: VoiceHotwordTraceEvent) => void;
 }
@@ -948,6 +950,19 @@ export class VoiceController {
   private unresolvedIntents: UnresolvedIntentSummary[] = [];
   private replayOfferedReplyIds = new Set<string>();
   private nextConnectClaimPlayback = false;
+  /** Whether the currently in-flight connect attempt requested playback ownership. */
+  private connectAttemptClaimPlayback = false;
+  /** Monotonic sequence identifying the latest connect attempt for safe finally cleanup. */
+  private connectAttemptSeq = 0;
+  /** In-flight openConnection promise for single-flight deduping while connecting. */
+  private connectInFlight: Promise<void> | null = null;
+  /** Monotonic counter incremented on every output interruption (tracks interruptions during preflight). */
+  private outputInterruptionSeq = 0;
+  /** Output interruption sequence captured when the current session.hello was sent. */
+  private connectHelloInterruptionSeq: number | null = null;
+  /** Whether the current session.hello advertised audio_ready: true. */
+  private connectHelloSentAudioReady = false;
+  private readonly injectedProactiveStore?: VoiceProactiveStore | undefined;
   private audioReadyValue = false;
   private readinessTimer: ReturnType<typeof setInterval> | null = null;
   /** Set when output was interrupted; cleared only by verified output recovery. */
@@ -981,6 +996,7 @@ export class VoiceController {
     this.hotwordLocks = options.hotwordLocks;
     this.hotwordSensitivity = options.hotwordSensitivity ?? 'standard';
     this.onHotwordTrace = options.onHotwordTrace ?? null;
+    this.injectedProactiveStore = options.proactiveStore;
     this.wsClient = new VoiceWSClient(
       {
         onStateChange: (state) => {
@@ -1008,6 +1024,19 @@ export class VoiceController {
         onReady: (ready) => {
           this.reconnectNeedsPreflight = false;
           this.reconnectHandshakeOpen = false;
+          this.connectInFlight = null;
+          const claimedForConnect = this.connectAttemptClaimPlayback;
+          const helloInterruptionSeq = this.connectHelloInterruptionSeq;
+          const helloSentAudioReady = this.connectHelloSentAudioReady;
+          this.connectAttemptClaimPlayback = false;
+          this.nextConnectClaimPlayback = false;
+          this.connectHelloInterruptionSeq = null;
+          this.connectHelloSentAudioReady = false;
+          const interruptedSinceHello =
+            helloInterruptionSeq !== null && this.outputInterruptionSeq !== helloInterruptionSeq;
+          const visibleNow =
+            typeof document === 'undefined' || document.visibilityState === 'visible';
+          const readinessLostSinceHello = interruptedSinceHello || !visibleNow;
           this.debugWire.resetForNewSession();
           if (!this.wsClient.debugTranscriptGranted) this.debugWire.fence();
           const resumed =
@@ -1027,14 +1056,40 @@ export class VoiceController {
             autoTurnsGranted: ready.auto_turns === true,
             resumed,
           });
-          this.handleContinuityReady(ready);
+          const playbackClaimGranted = this.handleContinuityReady(ready);
+          if (claimedForConnect && playbackClaimGranted && !readinessLostSinceHello) {
+            this.proactiveStore().claimListenHere(false);
+          }
           this.startReadinessRenewal();
+          if (helloSentAudioReady && readinessLostSinceHello) {
+            if (interruptedSinceHello) {
+              this.audioReadyValue = false;
+              this.hubAudioReadySyncNeeded = true;
+              this.outputInterrupted = visibleNow && !this.awayWhileHidden;
+              this.wsClient.sendAppReadiness(visibleNow, false, this.micState);
+            }
+            if (!visibleNow) {
+              this.wsClient.sendActivityUpdate(
+                this.awayWhileHidden ? 'away' : 'background',
+                this.micState,
+                this.currentRoutePath(),
+                {
+                  visible: false,
+                  audio_ready: false,
+                  user_hesitating: false,
+                }
+              );
+              if (!interruptedSinceHello) {
+                this.wsClient.sendAppReadiness(false, false, this.micState);
+              }
+            }
+          }
           if (
             ready.proactive_pending_count !== undefined ||
             ready.device_announcements_allowed !== undefined ||
             ready.device_muted !== undefined
           ) {
-            getVoiceProactiveStore().applySessionReadyProactive({
+            this.proactiveStore().applySessionReadyProactive({
               ...(ready.device_announcements_allowed !== undefined
                 ? { deviceAnnouncementsAllowed: ready.device_announcements_allowed }
                 : {}),
@@ -1048,7 +1103,7 @@ export class VoiceController {
           // is unchanged) so updates missed while SSE was disconnected reconcile.
           // Unmounted sessions already applied ready.proactive_pending_count above.
           this.notifyProactiveUpdateWake(undefined, { hydrateWhenUnmounted: false });
-          const savedSink = getVoiceProactiveStore().getState().selectedOutputSinkId;
+          const savedSink = this.proactiveStore().getState().selectedOutputSinkId;
           if (savedSink) {
             void this.setOutputSink(savedSink);
           }
@@ -1136,15 +1191,22 @@ export class VoiceController {
           (() => {
             const visible =
               typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
-            const claimPlayback = this.nextConnectClaimPlayback;
+            const requestedClaim = this.nextConnectClaimPlayback;
             this.nextConnectClaimPlayback = false;
+            const audioReady = visible && this.audioReady;
+            const claimPlayback = requestedClaim && audioReady;
+            this.connectHelloInterruptionSeq = this.outputInterruptionSeq;
+            this.connectHelloSentAudioReady = audioReady;
+            if (!claimPlayback) {
+              this.connectAttemptClaimPlayback = false;
+            }
             return {
               continuation_id: this.continuityStorage.getContinuationId() ?? undefined,
               device_id: this.continuityStorage.getDeviceId(),
               installation_id: this.continuityStorage.getInstallationId(),
               claim_playback: claimPlayback,
               visible,
-              audio_ready: visible && (this.audioReady || claimPlayback),
+              audio_ready: audioReady,
             };
           }),
       }
@@ -1356,6 +1418,11 @@ export class VoiceController {
 
   /** Clears bounded tab diagnostics on account change / sign-out. */
   clearDiagnosticsForAccountChange(): void {
+    this.connectAttemptSeq++;
+    this.nextConnectClaimPlayback = false;
+    this.connectAttemptClaimPlayback = false;
+    this.connectHelloInterruptionSeq = null;
+    this.connectHelloSentAudioReady = false;
     this.cancelReconnectPreflight();
     notifyVoiceAccountTeardownListeners();
     this.providerHydrationToken++;
@@ -1897,31 +1964,63 @@ export class VoiceController {
     return true;
   }
 
-  private async openConnection(opts: { claimPlayback?: boolean } = {}): Promise<void> {
-    this.nextConnectClaimPlayback = Boolean(opts.claimPlayback);
-    if (opts.claimPlayback) {
+  private proactiveStore(): VoiceProactiveStore {
+    return this.injectedProactiveStore ?? getVoiceProactiveStore();
+  }
+
+  private async openConnection(
+    opts: { claimPlayback?: boolean; skipUnlock?: boolean } = {}
+  ): Promise<void> {
+    if (this.connectionState === 'connecting' && this.connectInFlight) {
+      return this.connectInFlight;
+    }
+    if (this.connectionState === 'connected') {
+      return;
+    }
+    const attemptId = ++this.connectAttemptSeq;
+    const claimPlayback = Boolean(opts.claimPlayback);
+    this.nextConnectClaimPlayback = claimPlayback;
+    this.connectAttemptClaimPlayback = claimPlayback;
+    if (claimPlayback) {
       this.audioReady = true;
-      this.audioEngine.unlockPlayback?.();
+      if (!opts.skipUnlock) {
+        this.audioEngine.unlockPlayback?.();
+      }
     }
     this.error = null;
     this.errorIsTransientPlayback = false;
     this.notify();
     const disconnectEpoch = this.explicitDisconnectEpoch;
-    try {
-      await this.wsClient.connect(this.buildPlaybackCursor());
-    } catch (err) {
-      // An explicit Disconnect while this attempt was pending is not a failure.
-      if (disconnectEpoch !== this.explicitDisconnectEpoch) return;
-      if (!this.error) {
-        this.error = {
-          kind: 'transport',
-          message: err instanceof Error ? err.message : 'Unable to connect to Voice Mode.',
-          recoverable: true,
-        };
-        this.errorIsTransientPlayback = false;
-        this.notify();
+    let attempt: Promise<void> | null = null;
+    attempt = (async () => {
+      try {
+        await this.wsClient.connect(this.buildPlaybackCursor());
+      } catch (err) {
+        // An explicit Disconnect while this attempt was pending is not a failure.
+        if (disconnectEpoch !== this.explicitDisconnectEpoch) return;
+        if (!this.error) {
+          this.error = {
+            kind: 'transport',
+            message: err instanceof Error ? err.message : 'Unable to connect to Voice Mode.',
+            recoverable: true,
+          };
+          this.errorIsTransientPlayback = false;
+          this.notify();
+        }
+      } finally {
+        if (this.connectAttemptSeq === attemptId) {
+          this.nextConnectClaimPlayback = false;
+          this.connectAttemptClaimPlayback = false;
+          this.connectHelloInterruptionSeq = null;
+          this.connectHelloSentAudioReady = false;
+        }
+        if (this.connectInFlight === attempt) {
+          this.connectInFlight = null;
+        }
       }
-    }
+    })();
+    this.connectInFlight = attempt;
+    await attempt;
   }
 
   /** True when the next explicit Reconnect must pass the same-user preflight first. */
@@ -1934,8 +2033,20 @@ export class VoiceController {
    * only on success opens exactly one fresh handshake. Any failure or cancellation opens no
    * socket and shows the same opaque copy. Never starts the microphone or replays anything.
    */
-  async reconnectAfterPreflight(expectedUserId: string | null): Promise<void> {
-    if (this.reconnectPreflightAbort) return; // single flight
+  async reconnectAfterPreflight(
+    expectedUserId: string | null,
+    opts: { claimPlayback?: boolean } = {}
+  ): Promise<void> {
+    if (this.reconnectPreflightAbort || this.reconnectHandshakeOpen || this.connectInFlight) {
+      return; // single flight
+    }
+    const claimPlayback = Boolean(opts.claimPlayback);
+    if (claimPlayback) {
+      // Unlock playback synchronously within the explicit user gesture before
+      // awaiting /auth/me; never opens a socket or broadcasts takeover before authorization.
+      this.audioEngine.unlockPlayback?.();
+    }
+    const interruptionSeqAtGesture = this.outputInterruptionSeq;
     const abort = new AbortController();
     this.reconnectPreflightAbort = abort;
     const epoch = this.explicitDisconnectEpoch;
@@ -1953,7 +2064,9 @@ export class VoiceController {
     } finally {
       if (this.reconnectPreflightAbort === abort) this.reconnectPreflightAbort = null;
     }
-    await this.openConnection();
+    const interruptedDuringPreflight = this.outputInterruptionSeq !== interruptionSeqAtGesture;
+    const effectiveClaimPlayback = claimPlayback && !interruptedDuringPreflight;
+    await this.openConnection({ claimPlayback: effectiveClaimPlayback, skipUnlock: claimPlayback });
   }
 
   private showReconnectPreflightCopy(): void {
@@ -1963,6 +2076,11 @@ export class VoiceController {
   }
 
   private cancelReconnectPreflight(): void {
+    this.connectAttemptSeq++;
+    this.nextConnectClaimPlayback = false;
+    this.connectAttemptClaimPlayback = false;
+    this.connectHelloInterruptionSeq = null;
+    this.connectHelloSentAudioReady = false;
     this.reconnectPreflightAbort?.abort();
     this.reconnectPreflightAbort = null;
     if (this.reconnectHandshakeOpen) {
@@ -1981,6 +2099,12 @@ export class VoiceController {
    */
   disconnect(): void {
     this.explicitDisconnectEpoch++;
+    this.connectAttemptSeq++;
+    this.nextConnectClaimPlayback = false;
+    this.connectAttemptClaimPlayback = false;
+    this.connectHelloInterruptionSeq = null;
+    this.connectHelloSentAudioReady = false;
+    this.connectInFlight = null;
     this.cancelReconnectPreflight();
     this.sessionHelp = null;
     this.endLocalSessionActivity();
@@ -5366,7 +5490,11 @@ export class VoiceController {
       this.playbackLeaseSeq++;
       this.unresolvedIntents = [];
       this.replayOfferedReplyIds.clear();
+      this.connectAttemptSeq++;
       this.nextConnectClaimPlayback = false;
+      this.connectAttemptClaimPlayback = false;
+      this.connectHelloInterruptionSeq = null;
+      this.connectHelloSentAudioReady = false;
       this.audioReady = false;
       this.continuityFetchToken++;
       this.clearReconcileDeadlineTimer();
@@ -5790,7 +5918,7 @@ export class VoiceController {
     if (this.wsClient.connectionState !== 'connected' || !this.wsClient.proactiveGranted) {
       return;
     }
-    getVoiceProactiveStore().notifyLiveUpdateWake(updateId, options);
+    this.proactiveStore().notifyLiveUpdateWake(updateId, options);
   }
 
   private handleControlMessage(msg: ServerVoiceMessage): void {
@@ -5811,7 +5939,7 @@ export class VoiceController {
 
       case 'playback.lease': {
         this.handlePlaybackLease(msg);
-        getVoiceProactiveStore().setPlaybackOwnerElsewhere(!msg.owner);
+        this.proactiveStore().setPlaybackOwnerElsewhere(!this.playbackOwner);
         this.notify();
         break;
       }
@@ -6734,7 +6862,7 @@ export class VoiceController {
       this.wsClient.fencePlaybackGeneration(msg.generation + 1);
       return;
     }
-    if (this.isProactivePlaybackKind(msg.kind) && getVoiceProactiveStore().getState().muted) {
+    if (this.isProactivePlaybackKind(msg.kind) && this.proactiveStore().getState().muted) {
       if (msg.kind === 'proactive_update' || msg.kind === 'proactive_digest') {
         const mutedTargetId =
           Array.isArray(msg.message_ids) && typeof msg.message_ids[0] === 'string'
@@ -6908,7 +7036,7 @@ export class VoiceController {
     if (this.awayWhileHidden) return;
     if (
       this.isProactivePlaybackKind(this.activePlaybackKind) &&
-      getVoiceProactiveStore().getState().muted
+      this.proactiveStore().getState().muted
     ) {
       this.interruptPlayback('device_muted');
       return;
@@ -7950,6 +8078,11 @@ export class VoiceController {
   }
 
   private handleTransportClose(info: VoiceCloseInfo): void {
+    this.nextConnectClaimPlayback = false;
+    this.connectAttemptClaimPlayback = false;
+    this.connectHelloInterruptionSeq = null;
+    this.connectHelloSentAudioReady = false;
+    this.connectInFlight = null;
     notifyDebugSessionLost();
     this.debugWire.onSessionLost();
     const wire = this.debugWire.getState();
@@ -8128,6 +8261,7 @@ export class VoiceController {
    * only after the output context is verifiably running again.
    */
   private invalidateReadinessOnOutputLoss(): void {
+    this.outputInterruptionSeq++;
     // Only an already-armed, renewing tab may auto-rearm after the context
     // recovers; a stale interruption must never arm anything else.
     const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
@@ -8393,15 +8527,18 @@ export class VoiceController {
     }
   }
 
-  private handleContinuityReady(ready: SessionReadyMessage): void {
+  private handleContinuityReady(ready: SessionReadyMessage): boolean {
     if (ready.continuation_id) {
       this.continuityStorage.setContinuationId(ready.continuation_id);
     }
     this.continuationVerified = ready.continuation_verified === true;
     this.continuityDegraded = ready.continuity_degraded === true;
 
+    let playbackClaimGranted = false;
     if (this.wsClient.continuityGranted) {
       this.lastSessionContinuityActive = !this.continuityDegraded;
+      const prevGen = this.playbackLeaseGeneration;
+      const incomingGen = ready.playback_lease_generation;
       this.playbackOwner =
         typeof ready.playback_owner === 'boolean' ? ready.playback_owner : !this.continuityDegraded;
       // session.ready carries no holder evidence: a non-owner is "unknown",
@@ -8411,7 +8548,15 @@ export class VoiceController {
       this.playbackLeaseAnnouncement = '';
       this.playbackMovePending = false;
       this.playbackLeaseSeq++;
-      this.playbackLeaseGeneration = ready.playback_lease_generation ?? 0;
+      this.playbackLeaseGeneration = incomingGen ?? 0;
+      const isCurrentGen =
+        typeof incomingGen === 'number' && incomingGen > 0 && incomingGen >= prevGen;
+      // Require explicit positive ownership evidence from a current, non-degraded
+      // continuity-enabled session before notifying sibling tabs; local compatibility
+      // defaults (absent playback_owner, unnegotiated continuity, or regressed generation)
+      // never trigger sibling takeover.
+      playbackClaimGranted =
+        ready.playback_owner === true && !this.continuityDegraded && isCurrentGen;
     } else {
       this.playbackOwner = true;
       this.playbackActiveElsewhere = false;
@@ -8421,6 +8566,7 @@ export class VoiceController {
     if (Array.isArray(ready.unresolved_intents)) {
       this.applyUnresolvedIntents(ready.unresolved_intents);
     }
+    return playbackClaimGranted;
   }
 
   private handleTurnCommitted(msg: TurnCommittedMessage): void {
