@@ -2,7 +2,7 @@
 
 Clean maintained starter sources, shared deterministic packaging tooling, and normalized portable distribution metadata for the initial five Scion HTML and interactive artifact build packs.
 
-> **Integration status:** `GoogleCloudPlatform/scion#8197` merged upstream at `3f2e12cb3d59dad12b6f5731d3fe9066bcaa2a41`. This directory holds the maintained starter source layout, shared deterministic packager, portable distribution index, and offline 5-pack reproducibility checks (alongside `GoogleCloudPlatform/scion#8203` for the review helper and `GoogleCloudPlatform/scion#8201` for interactive app helpers).
+> **Integration status:** `GoogleCloudPlatform/scion#8197` (build-pack reader/validator), `GoogleCloudPlatform/scion#8203` (official review helper), and `GoogleCloudPlatform/scion#8201` (official interactive app helpers) are all merged upstream on `main`, and official helper parity is complete across all five packs. This directory holds the maintained starter source layout, shared deterministic packager, portable distribution index, and offline 5-pack reproducibility checks.
 
 ## Directory Layout
 
@@ -18,7 +18,8 @@ Clean maintained starter sources, shared deterministic packaging tooling, and no
 │   │   └── interactive-board/  # Interactive boards (kind: app, 10 files)
 │   └── recipes/                # Portable owner-setup recipes & mocked-handler validation receipts
 ├── packaging/
-│   └── pack.py                 # Shared deterministic USTAR .tgz packager & verifier (Python 3 stdlib only)
+│   ├── pack.py                 # Shared deterministic USTAR .tgz packager & verifier (Python 3 stdlib only)
+│   └── test_pack.py            # Offline unit tests for pack.py (no-Git, Git-backed, and strict-verify checks)
 ├── release-index.json          # Portable 5-pack distribution index (zero private paths, zero demo UUIDs)
 └── README.md
 ```
@@ -36,7 +37,7 @@ Clean maintained starter sources, shared deterministic packaging tooling, and no
 - Single-member deterministic gzip via `gzip.GzipFile(filename="", mode="wb", compresslevel=9, mtime=0)` — matches the exact uncompressed USTAR `.tar` produced by GNU `tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0644` and reproduces both interactive recipe `.tgz` SHA-256 pins byte-for-byte
 - Strict `id` (`^[a-z0-9][a-z0-9-]{0,62}$`) and SemVer `version` validation before deriving any output filename
 - Atomic `O_CREAT | O_EXCL` (`O_NOFOLLOW`) archive writes that refuse to overwrite existing files or symlinks
-- Refuses to write `--out` inside any source tree, rejects symlinks/hidden files/disallowed paths/in-tree archives, and checks `git ls-files` when inside a Git checkout to ensure zero generated archives are committed
+- Refuses to write `--out` inside any source tree, rejects symlinks/hidden files/disallowed paths/in-tree archives, and checks `git ls-files` when inside a Git checkout to ensure zero generated archives are committed (emitting a stderr diagnostic and continuing with the filesystem check if `git` is absent from `PATH`)
 - Supports two index verification modes:
   - **Canonical-only (`--verify-index <path>`):** verifies `canonicalDigest` parity against historical inputs (such as Go/Hub-exported `.tar.gz` rehearsal indexes) while reporting filename and archive byte differences.
   - **Strict distribution check (`--verify-index <path> --strict-verify`):** exits non-zero on missing index entries, unpackaged index entries, or any mismatch in `canonicalDigest`, `archiveSha256`, `archiveBytes`, `fileCount`, or `filename` against the actual generated archive bytes.
@@ -86,9 +87,12 @@ Executed `packaging/pack.py --all` across all five maintained roots (`html/{revi
 | `task-list` | `app` | 8 | `task-list-1.0.0.scion-build-pack.tgz` | 17,460 | `8595eaf44d3feecf9c3f08c178f675c1015aa0c9cd971a3f9c2880bdfbce327e` | `339edf3c65c623c079823683431cfe8894b0076fb81d5f1c520acc694a5c1192` | `task-list-1.0.0.scion-build-pack.tgz` (`17,460` B, `8595eaf4...`) | **BYTE-IDENTICAL** + recipe `sha256sum -c` **OK** |
 | `interactive-board` | `app` | 10 | `interactive-board-1.0.0.scion-build-pack.tgz` | 15,745 | `72b4e44724186936021251af1c028228afae5a2d95d80283110286564c8c857d` | `96e325889b8f268a28874f34fcd4f58e870be049507663f88b88943a1166f39e` | `interactive-board-1.0.0.scion-build-pack.tgz` (`15,745` B, `72b4e447...`) | **BYTE-IDENTICAL** + recipe `sha256sum -c` **OK** |
 
-## Next Step (Catalog & CI Validator Wiring)
+## Offline Validator & Integration Status
 
-With `GoogleCloudPlatform/scion#8197` landed on `main` (`3f2e12cb3d59dad12b6f5731d3fe9066bcaa2a41`):
+`GoogleCloudPlatform/scion#8197`, `GoogleCloudPlatform/scion#8203`, and `GoogleCloudPlatform/scion#8201` are all merged upstream on `main`. Official helper parity (`scion-review-helper.js`, `scion-app-helper.js`, and `scion-optimistic-helper.js`) is complete and verified byte-for-byte against the bundled skill fixtures.
 
-1. Wire the CI/offline validator gate to package via `packaging/pack.py --all --out <tmp> --verify-index release-index.json --strict-verify`, run `pkg/artifactpacks.ReadArchive` + validator checks across all 5 packs, and assert zero generated `.tgz`/`.tar.gz` files are tracked in Git.
-2. Complete helper parity alignment once `GoogleCloudPlatform/scion#8203` and `GoogleCloudPlatform/scion#8201` are landed.
+The offline five-pack validator check is wired in `pkg/artifactpacks/maintained_packs_test.go` (run as part of `go test -buildvcs=false ./pkg/artifactpacks/...`):
+
+1. Packages all five maintained packs via `packaging/pack.py --all --out <tmp> --verify-index release-index.json --strict-verify --json` (also asserting zero on-disk or Git-tracked `.tgz`/`.tar.gz` archives).
+2. Runs the production `pkg/artifactpacks.ReadArchive` reader and validator across all five outputs, verifying `id`, `version`, `canonicalDigest`, `kind`, `officialHelperRecognized`, `fileCount`, and `expectedWarnings` against `release-index.json`, and confirming corrupted/truncated archives are rejected.
+3. Runs `packaging/test_pack.py` (`python3 -m unittest test_pack -v`) covering standalone no-Git packaging (`PATH=""`), stray archive rejection, Git tracked-archive rejection, outside-checkout usage, and `--strict-verify` negative index variants.
