@@ -2533,6 +2533,8 @@ declare -A PROBE_MUTATION=(
   [networkPolicy.enabled]='--set|networkPolicy.enabled=true'
   [networkPolicy.allowHttpFrom]='--set|networkPolicy.enabled=true|--set-string|networkPolicy.allowHttpFrom[0].ipBlock.cidr=10.0.0.0/8'
   [networkPolicy.relaySelectorLabels]='--set|networkPolicy.enabled=true|--set-string|networkPolicy.relaySelectorLabels.app=probe-relay'
+  [networkPolicy.egress.enabled]='--set|networkPolicy.enabled=true|--set|networkPolicy.egress.enabled=true'
+  [networkPolicy.egress.rules]='--set|networkPolicy.enabled=true|--set|networkPolicy.egress.enabled=true|--set-string|networkPolicy.egress.rules[0].ports[0].protocol=UDP|--set|networkPolicy.egress.rules[0].ports[0].port=53'
   [conduit.relayMode]="${_PG_IAM_PROBE_PRE}|--set|conduit.internalTls.enabled=true|--set-string|conduit.internalTls.existingSecret=probe-relay|--set|conduit.internalTls.allowUnverifiedImage=true|--set|image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000|--set-string|conduit.existingPeerSecret=probe-peer|--set-string|conduit.relayMode=external"
   [conduit.peerAuth]='--set-string|conduit.peerAuth=hmac'
   [conduit.existingPeerSecret]='--set-string|conduit.existingPeerSecret=probe-peer-secret'

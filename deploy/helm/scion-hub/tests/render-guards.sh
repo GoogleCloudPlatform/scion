@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=552   # 544 (prior) + 8 (runtime.gcpServiceAccount guards and render shape).
+EXPECTED_TOTAL=568   # 552 (prior) + 16 (opt-in networkPolicy.egress: default omits Egress, DNS/CIDR/port-range rules, empty-rules default-deny, inert-flag & template type refusals, schema rejections, credential refusal).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -3378,6 +3378,90 @@ reject "networkPolicy.allowHttpFrom embedding credential rejected" "shape of a c
   --set networkPolicy.enabled=true --set 'networkPolicy.allowHttpFrom[0].ipBlock.cidr=ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
 reject "networkPolicy.relaySelectorLabels embedding credential rejected" "shape of a credential" \
   --set networkPolicy.enabled=true --set 'networkPolicy.relaySelectorLabels.x=ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
+
+# NetworkPolicy egress (opt-in, default false).
+executed=$((executed + 1))
+if _np_eg_off="$(render --set networkPolicy.enabled=true -s templates/networkpolicy.yaml)" \
+  && printf '%s\n' "$_np_eg_off" | grep -qxF '    - Ingress' \
+  && ! printf '%s\n' "$_np_eg_off" | grep -qF 'Egress' \
+  && ! printf '%s\n' "$_np_eg_off" | grep -qF 'egress:'; then
+  echo "ok    networkPolicy.enabled=true with egress.enabled=false omits Egress policyType and egress block"
+else
+  echo "FAIL  networkPolicy with egress.enabled=false unexpectedly emitted Egress or egress:"; failed=$((failed + 1))
+fi
+unset _np_eg_off
+
+executed=$((executed + 1))
+if _np_eg_rules="$(render --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true \
+  --set-json 'networkPolicy.egress.rules=[{"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}],"ports":[{"protocol":"UDP","port":53},{"protocol":"TCP","port":53}]},{"to":[{"ipBlock":{"cidr":"10.0.0.0/8","except":["10.0.1.0/24"]}}],"ports":[{"protocol":"TCP","port":8000,"endPort":8080},{"protocol":"TCP","port":"https"}]}]' \
+  -s templates/networkpolicy.yaml)" \
+  && printf '%s\n' "$_np_eg_rules" | grep -qxF '    - Ingress' \
+  && printf '%s\n' "$_np_eg_rules" | grep -qxF '    - Egress' \
+  && printf '%s\n' "$_np_eg_rules" | grep -qxF '  egress:' \
+  && printf '%s\n' "$_np_eg_rules" | grep -qF 'k8s-app: kube-dns' \
+  && printf '%s\n' "$_np_eg_rules" | grep -qF 'kubernetes.io/metadata.name: kube-system' \
+  && printf '%s\n' "$_np_eg_rules" | grep -qF 'protocol: UDP' \
+  && printf '%s\n' "$_np_eg_rules" | grep -qF 'port: 53' \
+  && printf '%s\n' "$_np_eg_rules" | grep -qF 'cidr: 10.0.0.0/8' \
+  && printf '%s\n' "$_np_eg_rules" | grep -qF '10.0.1.0/24' \
+  && printf '%s\n' "$_np_eg_rules" | grep -qF 'endPort: 8080' \
+  && printf '%s\n' "$_np_eg_rules" | grep -qF 'port: https'; then
+  echo "ok    networkPolicy.egress.enabled=true renders Egress policyType with DNS, CIDR, port-range, and named-port rules"
+else
+  echo "FAIL  networkPolicy.egress.enabled=true with rules did not match expected shape"; failed=$((failed + 1))
+fi
+unset _np_eg_rules
+
+executed=$((executed + 1))
+if _np_eg_deny="$(render --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true -s templates/networkpolicy.yaml)" \
+  && printf '%s\n' "$_np_eg_deny" | grep -qxF '    - Ingress' \
+  && printf '%s\n' "$_np_eg_deny" | grep -qxF '    - Egress' \
+  && printf '%s\n' "$_np_eg_deny" | grep -qxF '  egress: []'; then
+  echo "ok    networkPolicy.egress.enabled=true with empty rules emits explicit default-deny egress: []"
+else
+  echo "FAIL  networkPolicy.egress.enabled=true with empty rules did not emit egress: []"; failed=$((failed + 1))
+fi
+unset _np_eg_deny
+
+reject "networkPolicy.egress.enabled=true without networkPolicy.enabled refused" \
+  "networkPolicy.egress.enabled is true while networkPolicy.enabled is false" \
+  --set networkPolicy.egress.enabled=true
+reject "networkPolicy.egress.rules with networkPolicy.enabled=false and egress.enabled=false refused" \
+  "networkPolicy.egress.rules is set while networkPolicy.egress.enabled is false" \
+  --set-json 'networkPolicy.egress.rules=[{"ports":[{"protocol":"UDP","port":53}]}]'
+reject "networkPolicy.egress.rules with networkPolicy.enabled=true and egress.enabled=false refused" \
+  "networkPolicy.egress.rules is set while networkPolicy.egress.enabled is false" \
+  --set networkPolicy.enabled=true \
+  --set-json 'networkPolicy.egress.rules=[{"ports":[{"protocol":"UDP","port":53}]}]'
+reject "networkPolicy.egress.enabled non-boolean refused by template guard" \
+  'networkPolicy.egress.enabled is "yes"; it must be a boolean' \
+  --skip-schema-validation --set networkPolicy.enabled=true --set-string networkPolicy.egress.enabled=yes
+reject "networkPolicy.egress.rules non-list refused by template guard" \
+  'networkPolicy.egress.rules is "not-a-list"; it must be a list' \
+  --skip-schema-validation --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true --set-string networkPolicy.egress.rules=not-a-list
+reject "networkPolicy.egress unknown key rejected by schema" "Additional property unknownField is not allowed" \
+  --set networkPolicy.enabled=true --set networkPolicy.egress.unknownField=true
+reject "networkPolicy.egress.rules unknown rule key rejected by schema" "Additional property from is not allowed" \
+  --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true \
+  --set-json 'networkPolicy.egress.rules=[{"from":[{"ipBlock":{"cidr":"10.0.0.0/8"}}]}]'
+reject "networkPolicy.egress.rules invalid port protocol rejected by schema" "values don't meet the specifications of the schema" \
+  --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true \
+  --set-json 'networkPolicy.egress.rules=[{"ports":[{"protocol":"ICMP","port":53}]}]'
+reject "networkPolicy.egress.rules out-of-range port rejected by schema" "values don't meet the specifications of the schema" \
+  --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true \
+  --set-json 'networkPolicy.egress.rules=[{"ports":[{"protocol":"TCP","port":65536}]}]'
+reject "networkPolicy.egress.rules endPort with string port rejected by schema" "values don't meet the specifications of the schema" \
+  --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true \
+  --set-json 'networkPolicy.egress.rules=[{"ports":[{"protocol":"TCP","port":"https","endPort":8443}]}]'
+reject "networkPolicy.egress.rules empty peer rejected by schema" "values don't meet the specifications of the schema" \
+  --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true \
+  --set-json 'networkPolicy.egress.rules=[{"to":[{}]}]'
+reject "networkPolicy.egress.rules combining ipBlock and podSelector rejected by schema" "values don't meet the specifications of the schema" \
+  --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true \
+  --set-json 'networkPolicy.egress.rules=[{"to":[{"ipBlock":{"cidr":"10.0.0.0/8"},"podSelector":{"matchLabels":{"app":"db"}}}]}]'
+reject "networkPolicy.egress.rules embedding credential rejected" "shape of a credential" \
+  --set networkPolicy.enabled=true --set networkPolicy.egress.enabled=true \
+  --set 'networkPolicy.egress.rules[0].to[0].ipBlock.cidr=ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
 
 # Canonical SCION_SERVER_OIDCLOGIN_* and mixed-case SCION_SERVER_* guards, plus
 # collapsed credential suffixes (ptone/scion#11887).

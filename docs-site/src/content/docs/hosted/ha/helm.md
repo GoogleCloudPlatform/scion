@@ -621,15 +621,52 @@ separate, unshared SQLite files:
   omitting it at 1 replica so single-replica releases never wedge voluntary
   node drains; set `true` or `false` to override) alongside
   `hub.topologySpreadConstraints` / `relay.topologySpreadConstraints`.
-- **Optional Hub `NetworkPolicy`:** set `networkPolicy.enabled: true`
-  (default `false`) to render an ingress `NetworkPolicy` selecting Hub pods
-  only that permits TCP `hub.webPort` (`8080`, optionally restricted via
-  `networkPolicy.allowHttpFrom`) and, when `conduit.internalTls` is active (or
-  under `config.existingSecret` with `replicaCount > 1`), restricts TCP
-  `conduit.internalTls.port` (`9443`) to Hub and Relay pods in the release
-  namespace (overridable via `networkPolicy.relaySelectorLabels`). Inline Relay
-  pods are not policed by this template; split `scion-relay` releases expose
-  their own `networkPolicy.enabled`.
+- **Optional Hub `NetworkPolicy` (Ingress & Egress):** set
+  `networkPolicy.enabled: true` (default `false`) to render a `NetworkPolicy`
+  selecting Hub pods only that permits TCP `hub.webPort` (`8080`, optionally
+  restricted via `networkPolicy.allowHttpFrom`) and, when `conduit.internalTls`
+  is active (or under `config.existingSecret` with `replicaCount > 1`),
+  restricts TCP `conduit.internalTls.port` (`9443`) to Hub and Relay pods in
+  the release namespace (overridable via `networkPolicy.relaySelectorLabels`).
+  Egress is left unpoliced by default (`policyTypes: [Ingress]`). To enforce
+  egress restrictions as well, set `networkPolicy.egress.enabled: true` and
+  provide Kubernetes `NetworkPolicyEgressRule` entries in
+  `networkPolicy.egress.rules` (leaving `rules: []` with `egress.enabled: true`
+  emits `egress: []`, which acts as an explicit default-deny egress policy):
+
+  ```yaml
+  networkPolicy:
+    enabled: true
+    egress:
+      enabled: true
+      rules:
+        # Cluster DNS (kube-dns / CoreDNS)
+        - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+              podSelector:
+                matchLabels:
+                  k8s-app: kube-dns
+          ports:
+            - protocol: UDP
+              port: 53
+            - protocol: TCP
+              port: 53
+        # External APIs (Cloud SQL Admin, GCS, Secret Manager, OIDC/LLM endpoints)
+        - to:
+            - ipBlock:
+                cidr: 0.0.0.0/0
+                except:
+                  - 169.254.169.254/32
+          ports:
+            - protocol: TCP
+              port: 443
+  ```
+
+  Inline Relay pods are not policed by `scion-hub`'s template; split
+  `scion-relay` releases expose the same `networkPolicy.enabled`,
+  `networkPolicy.egress.enabled`, and `networkPolicy.egress.rules` controls.
 - **First-install and upgrade order:** on a brand-new database with
   `conduit.relayMode: external`, the Hub runs schema migrations, applies any
   `server.database.relay_role` PostgreSQL grants, and seeds `hub.conduit: true`
@@ -774,6 +811,9 @@ refuse to render, with a message naming the value, in cases including:
   `database.driver: sqlite`;
 - `rbac.createServiceAccounts: true` when `rbac.create` is `false` or
   `runtime.listAllNamespaces` is `true`;
+- `networkPolicy.egress.enabled: true` when `networkPolicy.enabled` is `false`,
+  or non-empty `networkPolicy.egress.rules` when `networkPolicy.egress.enabled`
+  is `false`;
 - credential-like literals or case-insensitive credential-like variable names
   (matching a trailing `key`, `pat`, `secret`, `password`, `passwd`, `token`,
   `credential`, or `apikey` segment across hyphen, underscore, dot, colon, or

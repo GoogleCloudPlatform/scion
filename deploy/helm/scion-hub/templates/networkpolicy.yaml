@@ -15,7 +15,41 @@ limitations under the License.
 */}}
 {{- include "scion-hub.assertNoCredentialsInValues" . }}
 {{- $np := .Values.networkPolicy | default (dict) }}
-{{- if $np.enabled }}
+{{- $npEnabled := false }}
+{{- if hasKey $np "enabled" }}
+{{- if not (kindIs "bool" $np.enabled) }}
+{{- fail (printf "networkPolicy.enabled is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" $np.enabled)) }}
+{{- end }}
+{{- $npEnabled = $np.enabled }}
+{{- end }}
+{{- $egress := dict }}
+{{- if and (hasKey $np "egress") (not (kindIs "invalid" $np.egress)) }}
+{{- if not (kindIs "map" $np.egress) }}
+{{- fail (printf "networkPolicy.egress is %s; it must be an object with enabled and rules." (include "scion-hub.diagValue" $np.egress)) }}
+{{- end }}
+{{- $egress = $np.egress }}
+{{- end }}
+{{- $egressEnabled := false }}
+{{- if hasKey $egress "enabled" }}
+{{- if not (kindIs "bool" $egress.enabled) }}
+{{- fail (printf "networkPolicy.egress.enabled is %s; it must be a boolean (true or false)." (include "scion-hub.diagValue" $egress.enabled)) }}
+{{- end }}
+{{- $egressEnabled = $egress.enabled }}
+{{- end }}
+{{- $egressRules := list }}
+{{- if and (hasKey $egress "rules") (not (kindIs "invalid" $egress.rules)) }}
+{{- if not (kindIs "slice" $egress.rules) }}
+{{- fail (printf "networkPolicy.egress.rules is %s; it must be a list of Kubernetes NetworkPolicyEgressRule objects." (include "scion-hub.diagValue" $egress.rules)) }}
+{{- end }}
+{{- $egressRules = $egress.rules }}
+{{- end }}
+{{- if and $egressEnabled (not $npEnabled) }}
+{{- fail "networkPolicy.egress.enabled is true while networkPolicy.enabled is false: the chart renders no NetworkPolicy when networkPolicy.enabled is false, so egress rules would reach nothing. Set networkPolicy.enabled=true, or leave networkPolicy.egress.enabled=false." }}
+{{- end }}
+{{- if and (gt (len $egressRules) 0) (not $egressEnabled) }}
+{{- fail "networkPolicy.egress.rules is set while networkPolicy.egress.enabled is false: egress rules are inert unless networkPolicy.egress.enabled is true (and networkPolicy.enabled is true). Set networkPolicy.egress.enabled=true (with networkPolicy.enabled=true), or remove networkPolicy.egress.rules." }}
+{{- end }}
+{{- if $npEnabled }}
 {{- $conduitCfg := include "scion-hub.conduitConfig" . | fromYaml }}
 {{- $relayTls := include "scion-hub.relayTls" . | fromYaml }}
 {{- $relayOn := eq (include "scion-hub.relayEnabled" .) "true" }}
@@ -35,6 +69,9 @@ limitations under the License.
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" $peer "source" (printf "networkPolicy.allowHttpFrom[%d]" $i)) }}
 {{- end }}
 {{- include "scion-hub.assertNoCredentialTree" (dict "value" $relaySelectors "source" "networkPolicy.relaySelectorLabels") }}
+{{- range $i, $rule := $egressRules }}
+{{- include "scion-hub.assertNoCredentialTree" (dict "value" $rule "source" (printf "networkPolicy.egress.rules[%d]" $i)) }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -48,6 +85,9 @@ spec:
       {{- include "scion-hub.selectorLabels" . | nindent 6 }}
   policyTypes:
     - Ingress
+    {{- if $egressEnabled }}
+    - Egress
+    {{- end }}
   ingress:
     {{- if $allowHttpFrom }}
     - from:
@@ -87,4 +127,12 @@ spec:
         - protocol: TCP
           port: {{ $relayPort }}
     {{- end }}
+  {{- if $egressEnabled }}
+  {{- if $egressRules }}
+  egress:
+    {{- toYaml $egressRules | nindent 4 }}
+  {{- else }}
+  egress: []
+  {{- end }}
+  {{- end }}
 {{- end }}

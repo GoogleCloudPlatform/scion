@@ -3,6 +3,151 @@
   "title": "scion-relay Helm chart values",
   "type": "object",
   "additionalProperties": false,
+  "$defs": {
+    "labelSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "operator"],
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "operator": {
+                "type": "string",
+                "enum": ["In", "NotIn", "Exists", "DoesNotExist"]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "networkPolicyPeer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ipBlock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cidr"],
+          "properties": {
+            "cidr": {
+              "type": "string",
+              "minLength": 1
+            },
+            "except": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "podSelector": {
+          "$ref": "#/$defs/labelSelector"
+        },
+        "namespaceSelector": {
+          "$ref": "#/$defs/labelSelector"
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["ipBlock"],
+          "not": {
+            "anyOf": [
+              {"required": ["podSelector"]},
+              {"required": ["namespaceSelector"]}
+            ]
+          }
+        },
+        {
+          "not": {"required": ["ipBlock"]},
+          "anyOf": [
+            {"required": ["podSelector"]},
+            {"required": ["namespaceSelector"]}
+          ]
+        }
+      ]
+    },
+    "networkPolicyPort": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "enum": ["TCP", "UDP", "SCTP"]
+        },
+        "port": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "endPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      },
+      "if": {
+        "required": ["endPort"]
+      },
+      "then": {
+        "required": ["port"],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      }
+    },
+    "networkPolicyEgressRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "to": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/networkPolicyPeer"
+          }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/networkPolicyPort"
+          }
+        }
+      }
+    }
+  },
   "properties": {
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" },
@@ -191,6 +336,19 @@
         "hubSelectorLabels": {
           "type": "object",
           "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "egress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "rules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/networkPolicyEgressRule"
+              }
+            }
+          }
         }
       }
     },
