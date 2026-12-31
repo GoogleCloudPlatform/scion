@@ -643,14 +643,20 @@ func TestBuildCommonRunArgs_StripsSpoofedGitSSHStagingDirLabel(t *testing.T) {
 	})
 
 	t.Run("dir_staged_emits_only_runtime_path", func(t *testing.T) {
-		stagedDir := filepath.Join(t.TempDir(), "scion-ssh-stage-real")
+		tmpDir := t.TempDir()
+		resolvedTmpDir, err := filepath.EvalSymlinks(tmpDir)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(%q): %v", tmpDir, err)
+		}
+		stagedDir := filepath.Join(tmpDir, "scion-ssh-stage-real")
+		wantDir := filepath.Join(resolvedTmpDir, "scion-ssh-stage-real")
 		args, err := buildCommonRunArgs(baseCfg(stagedDir))
 		if err != nil {
 			t.Fatalf("buildCommonRunArgs: %v", err)
 		}
 		got := extractStagingLabels(args)
-		if len(got) != 1 || got[0] != stagedDir {
-			t.Fatalf("expected exactly one %s label %q, got %v", labelGitSSHStagingDir, stagedDir, got)
+		if len(got) != 1 || got[0] != wantDir {
+			t.Fatalf("expected exactly one %s label %q, got %v", labelGitSSHStagingDir, wantDir, got)
 		}
 	})
 }
