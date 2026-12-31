@@ -1068,6 +1068,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		recaller.withMemory(memDeps, rec.Session.MemoryNegotiated, h.cfg.Clock)
 	}
 	rec.Session.SetRecall(recaller, recallNegotiated)
+	rec.Session.SetRecallPlaybackCheckTimeout(h.cfg.RecallPlaybackCheckTimeout)
 	rec.Session.SetReadKinds(readKinds)
 	rec.Session.SetBrowserTimeZone(helloMsg.TimeZone)
 	rec.Session.SetAutoTurnsAllowed(h.deps.AutoTurnsEnabled())
@@ -1208,6 +1209,24 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 	var monitorWG sync.WaitGroup
 	var workerWG sync.WaitGroup
+	// revalidateRecallPlayback starts a re-authorization check of a playing
+	// cited recall answer off the read and monitor loops, so a slow check
+	// never delays Stop, input or disconnect handling. While it is pending the
+	// Session holds back credit; the result is flushed when it arrives.
+	revalidateRecallPlayback := func(rec *SessionRecord, minInterval time.Duration) {
+		run, _ := rec.Session.BeginRecallPlaybackRevalidation(minInterval)
+		if run == nil {
+			return
+		}
+		workerWG.Add(1)
+		go func() {
+			defer workerWG.Done()
+			switch run(connCtx) {
+			case voiceproto.RecallPlaybackAllowed, voiceproto.RecallPlaybackInterrupted:
+				_ = flushOutbound(rec)
+			}
+		}()
+	}
 	cleanClose := false
 	defer func() {
 		unregisterOutbound()
@@ -1798,6 +1817,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						_ = flushOutbound(rec)
 					}
 				}
+				revalidateRecallPlayback(rec, 0)
 			case <-idleTicker.C:
 				if rec.Session.SweepExpiredDrafts() > 0 {
 					_ = flushOutbound(rec)
@@ -2034,6 +2054,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				utterance.Reset()
 
 			case voiceproto.PlaybackAckMessage:
+				// Re-authorize a playing recall answer at most once per
+				// RecallPlaybackRevalidateInterval. Once a check is pending,
+				// this ack still records its sequence, but its credit waits
+				// for a completed affirmative result.
+				if m.Status == voiceproto.PlaybackAckProgress {
+					revalidateRecallPlayback(rec, h.cfg.RecallPlaybackRevalidateInterval)
+				}
 				if err := rec.Session.HandlePlaybackAck(connCtx, m); err == nil {
 					if m.Status == voiceproto.PlaybackAckInterrupted && leaseCtrl != nil && leaseCtrl.Enabled() {
 						leaseCtrl.FinishAttemptForPlayback(connCtx, m.PlaybackID, m.Generation, store.VoicePlaybackAttemptInterrupted)
@@ -2043,6 +2070,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					proactiveSched.FlushAcks(connCtx)
 				}
 				flushReplyAcks(rec)
+
+			case voiceproto.RecapPresentedMessage:
+				if !extNegotiated || !rec.Session.RecapPresentAckNegotiated() {
+					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "recap.presented requires recap_present_ack_v1 capability", websocket.CloseProtocolError, CloseReasonProtocolError)
+					return
+				}
+				if res := h.recheckStanding(connCtx, snap); res != StandingAllowed {
+					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
+					return
+				}
+				_ = rec.Session.HandleRecapPresented(m)
+				_ = flushOutbound(rec)
 
 			case voiceproto.DebugPlaybackStatusMessage:
 				if !rec.Session.DebugTranscriptNegotiated() {

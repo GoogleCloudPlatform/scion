@@ -85,10 +85,14 @@ func (s *Session) currentFocusLocked() *focusedAnswer {
 }
 
 // setFocusLocked replaces the focus ledger for the current epoch. Any fresh
-// focus or presentation ends a refused-explicit-focus state. Caller holds s.mu.
+// focus or presentation ends a refused-explicit-focus or incomplete-recap
+// state and supersedes any uncommitted active catch-up recap so a late
+// recap.presented or EOF cannot overwrite this newer choice. Caller holds s.mu.
 func (s *Session) setFocusLocked(utteranceID string, sources []focusedSourceRef) {
 	s.recall.focus = &focusedAnswer{UtteranceID: utteranceID, Epoch: s.epoch, Sources: sources}
 	s.recall.focusRefusedEpoch = 0
+	s.recall.incompleteRecapEpoch = 0
+	s.supersedeActiveRecapLocked()
 }
 
 // noteFocusRefusedLocked records that an explicit focus selection was refused
@@ -96,10 +100,21 @@ func (s *Session) setFocusLocked(utteranceID string, sources []focusedSourceRef)
 // unqualified follow-up never binds another item. Caller holds s.mu.
 func (s *Session) noteFocusRefusedLocked() {
 	s.recall.focusRefusedEpoch = s.epoch
+	s.supersedeActiveRecapLocked()
 }
 
 func (s *Session) focusRefusedLocked() bool {
 	return s.recall.focusRefusedEpoch != 0 && s.recall.focusRefusedEpoch == s.epoch
+}
+
+func (s *Session) incompleteRecapLocked() bool {
+	return s.recall.incompleteRecapEpoch != 0 && s.recall.incompleteRecapEpoch == s.epoch
+}
+
+func (s *Session) supersedeActiveRecapLocked() {
+	if s.activePlayback != nil && s.activePlayback.Kind == PlaybackKindCatchupRecap {
+		s.activePlayback.RecapSuperseded = true
+	}
 }
 
 // SetRecallFallbackObserver installs an optional content-free callback invoked
@@ -136,6 +151,8 @@ func (s *Session) ClearFocus() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.recall.focus = nil
+	s.recall.incompleteRecapEpoch = 0
+	s.supersedeActiveRecapLocked()
 }
 
 // FocusUnavailableMessage is the non-enumerating recoverable error copy
@@ -167,6 +184,8 @@ func (s *Session) HandleFocusCardAction(ctx context.Context, msg CardActionMessa
 	}
 	if msg.Action == CardActionClearFocus {
 		s.recall.focus = nil
+		s.recall.incompleteRecapEpoch = 0
+		s.supersedeActiveRecapLocked()
 		s.mu.Unlock()
 		return nil
 	}
@@ -317,6 +336,13 @@ func (s *Session) recordFocusedSourcesLocked(utteranceID string, cites []recall.
 func (s *Session) bindSpokenPresentedToFocusLocked(sources []focusedSourceRef) {
 	entries := make([]spokenEntry, 0, len(sources))
 	for _, src := range sources {
+		if src.Unavailable {
+			if len(entries) >= maxCatchupRecapItems {
+				break
+			}
+			entries = append(entries, spokenEntry{})
+			continue
+		}
 		if src.Kind != recall.FactReply {
 			continue
 		}
@@ -480,6 +506,23 @@ func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool, utte
 		}
 		if projectHint != "" && !utteranceMentionsHint(utterance, projectHint) {
 			projectHint = ""
+		}
+	}
+
+	// After an unconfirmed interrupted catch-up recap (focus is nil and
+	// incompleteRecapEpoch == s.epoch), clarify aloud with zero source reads
+	// for any ordinal follow-up (even when carrying a speaker/project hint)
+	// and for any un-hinted detail/exact/pronoun follow-up, while allowing
+	// independent explicit non-ordinal requests.
+	if focus == nil && s.incompleteRecapLocked() {
+		_, ordinal := focusOrdinal(utterance, maxCatchupRecapItems)
+		if ordinal || (targetHint == "" && projectHint == "" && isUnqualifiedFollowUp(utterance, exact)) {
+			f := recall.Facts{
+				Status: recall.StatusNeedsTarget,
+				Reason: IncompleteRecapClarifyReason,
+				AsOf:   now,
+			}
+			return q, &f, recall.FallbackReasonAmbiguousSource, nil
 		}
 	}
 

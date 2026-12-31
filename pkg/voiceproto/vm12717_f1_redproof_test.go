@@ -104,11 +104,14 @@ func newF1Env(t *testing.T) *probeEnv {
 	for id, q := range f1Quotes {
 		f := e.rec.byMsgID[id]
 		f.QuotedText = q
-		f.Speaker = "Ann"
-		if strings.HasPrefix(id, "B") {
-			f.Speaker = "Bob"
-		}
-		if id == "D" {
+		switch id {
+		case "A1":
+			f.Speaker, f.AgentID = "Ann", "agent_ann"
+		case "A2":
+			f.Speaker, f.AgentID = "Cam", "agent_cam"
+		case "B1":
+			f.Speaker, f.AgentID = "Bob", "agent_bob"
+		case "D":
 			f.Speaker, f.AgentID = "Dee", "agent_dee"
 		}
 		e.rec.byMsgID[id] = f
@@ -197,7 +200,8 @@ func (e *probeEnv) f1Reconnect() {
 	ready, err := e.s.HandleHello(context.Background(), SessionHelloMessage{
 		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
 		SessionID:    "vs_probe",
-		Capabilities: []string{CapabilityOfferStatusV1, CapabilityCatchupRecapV1},
+		Visible:      true,
+		Capabilities: []string{CapabilityOfferStatusV1, CapabilityCatchupRecapV1, CapabilityRecapPresentAckV1},
 	})
 	if err != nil {
 		e.t.Fatal(err)
@@ -234,29 +238,45 @@ func (e *probeEnv) f1CardAction(action CardActionKind, id string) f1Turn {
 	return r
 }
 
-// f1WithLiveRecap delivers the backlog and leaves the grouped recap playing.
+// f1WithLiveRecap delivers the 1-item-per-group backlog, confirms foreground
+// presentation via recap.presented ACK, and leaves the recap audio playing.
 func (e *probeEnv) f1WithLiveRecap() PlaybackStartMessage {
 	e.t.Helper()
 	if err := e.s.DeliverInitialBacklog(context.Background(), []IncomingReply{
 		probeIncoming("A1", "Ann", "agent_ann", "Basil.", 3),
-		probeIncoming("B1", "Bob", "agent_bob", "Mint.", 2),
-		probeIncoming("A2", "Ann", "agent_ann", "Thyme.", 1),
+		probeIncoming("A2", "Cam", "agent_cam", "Thyme.", 2),
+		probeIncoming("B1", "Bob", "agent_bob", "Mint.", 1),
 	}); err != nil {
 		e.t.Fatal(err)
 	}
 	var ps PlaybackStartMessage
+	var recapID string
 	frames := 0
 	for _, it := range e.s.DrainOutboundOrdered() {
 		if it.Frame != nil {
 			frames++
 		}
-		if m, ok := it.Message.(PlaybackStartMessage); ok && m.Kind == PlaybackKindCatchupRecap {
-			ps = m
+		switch m := it.Message.(type) {
+		case CaptionUpdateMessage:
+			if m.RecapID != "" {
+				recapID = m.RecapID
+			}
+		case PlaybackStartMessage:
+			if m.Kind == PlaybackKindCatchupRecap {
+				ps = m
+			}
 		}
 	}
-	if ps.PlaybackID == "" {
-		e.t.Fatal("recap did not start")
+	if ps.PlaybackID == "" || recapID == "" {
+		e.t.Fatalf("recap did not start (pb=%q recapID=%q)", ps.PlaybackID, recapID)
 	}
+	if err := e.s.HandleRecapPresented(RecapPresentedMessage{
+		V: ProtocolVersion, Type: TypeRecapPresented, Epoch: e.epoch,
+		RecapID: recapID, PlaybackID: ps.PlaybackID, Generation: ps.Generation,
+	}); err != nil {
+		e.t.Fatalf("HandleRecapPresented: %v", err)
+	}
+	e.s.DrainOutboundOrdered()
 	e.t.Logf("live recap: playback=%s total_frames=%d frames_emitted=%d ledger=[%s]", ps.PlaybackID, ps.TotalFrames, frames, e.f1Focus())
 	return ps
 }
@@ -366,16 +386,17 @@ func TestVM12717F1_NC3_ReconnectStaleFocus(t *testing.T) {
 		e.noSends()
 	})
 	t.Run("fresh_list_then_detail_binds_list_order", func(t *testing.T) {
-		// recap A1,A2,B1 (epoch N) -> reconnect -> explicit list A1,B1,A2 (epoch N+1)
-		// -> "tell me more about the second one" must follow the fresh list (B1).
+		// recap A1,A2,B1 (epoch N) -> reconnect -> dismiss A1 -> explicit list A2,B1 (epoch N+1)
+		// -> "tell me more about the second one" must follow the fresh list (B1), not stale slot 2 (A2).
 		e := newF1Env(t)
 		e.withRecap()
 		e.f1Reconnect()
+		e.f1CardAction(CardActionDismissed, "A1")
 		lc, _ := e.turn("transcript", "any replies", &SpokenPlayIntent{Kind: SpokenPlayList})
 		t.Logf("fresh list caption=%q presented=[%s] focus=[%s]", lc, e.presentedIDs(), e.f1Focus())
 		r := e.f1Say("tell me more about the second one")
 		if got := r.boundTo(); len(got) != 1 || got[0] != "B1" {
-			t.Errorf("RED: detail after fresh list bound %v, want B1 (fresh list order A1,B1,A2); stale recap order gives A2", got)
+			t.Errorf("RED: detail after fresh list bound %v, want B1 (fresh list order A2,B1); stale recap order gives A2", got)
 		}
 		if r.captionHas(f1Quotes["A2"]) {
 			t.Errorf("RED: quoted A2 from prior-epoch recap order while user heard B1 second")
@@ -405,20 +426,20 @@ func TestVM12717F1_NC1_DetailRevokeExact(t *testing.T) {
 	if got := d.boundTo(); len(got) != 1 || got[0] != "A2" || !d.verified() {
 		t.Fatalf("setup detail: %s", d)
 	}
-	e.f1Revoke("agent_ann")
+	e.f1Revoke("agent_cam")
 	x := e.f1Say("what exactly did it say")
 	for _, b := range x.boundTo() {
 		if b != "A2" {
 			t.Errorf("RED: exact rebound to %s after revoking A2's sender", b)
 		}
 	}
-	if x.verified() || x.captionHas(f1Quotes["A2"]) || x.captionHas(f1Quotes["B1"]) || x.captionHas("Ann") {
+	if x.verified() || x.captionHas(f1Quotes["A2"]) || x.captionHas(f1Quotes["B1"]) || x.captionHas("Cam") {
 		t.Errorf("RED: exact leaked or substituted after revocation: %s", x)
 	}
 	if !x.captionHas(RecallOriginalUnavailableText) && !x.captionHas(RecallAccessChangedText) {
 		t.Errorf("want unavailable/access-changed caption, got %s", x)
 	}
-	if strings.Contains(x.focusAfter, "agent_ann") {
+	if strings.Contains(x.focusAfter, "agent_cam") {
 		t.Errorf("RED: focus retains revoked sender: [%s]", x.focusAfter)
 	}
 	e.noSends()
@@ -430,7 +451,7 @@ func TestVM12717F1_NC4_RevokeBetweenRecapAndDetail(t *testing.T) {
 		t.Run(strings.ReplaceAll(utt, " ", "_"), func(t *testing.T) {
 			e := newF1Env(t)
 			e.withRecap()
-			e.f1Revoke("agent_ann")
+			e.f1Revoke("agent_cam")
 			r := e.f1Say(utt)
 			for _, b := range r.boundTo() {
 				if b != "A2" {
@@ -443,7 +464,7 @@ func TestVM12717F1_NC4_RevokeBetweenRecapAndDetail(t *testing.T) {
 			if len(r.captions) == 0 {
 				t.Errorf("no clarification")
 			}
-			if strings.Contains(r.focusAfter, "agent_ann") {
+			if strings.Contains(r.focusAfter, "agent_cam") {
 				t.Errorf("RED: focus retains revoked sender: [%s]", r.focusAfter)
 			}
 			e.noSends()
@@ -456,8 +477,8 @@ func TestVM12717F1_NC6_MidRecapAccessLossPrunesFocus(t *testing.T) {
 	setup := func(t *testing.T) *probeEnv {
 		e := newF1Env(t)
 		e.f1WithLiveRecap()
-		e.f1Revoke("agent_ann")
-		e.s.InterruptRecapOnAccessLoss("agent_ann")
+		e.f1Revoke("agent_cam")
+		e.s.InterruptRecapOnAccessLoss("agent_cam")
 		var r f1Turn
 		e.f1Drain(&r)
 		t.Logf("after InterruptRecapOnAccessLoss: %s ledger=[%s] presented=[%s]", r, e.f1Focus(), e.presentedIDs())
@@ -465,7 +486,7 @@ func TestVM12717F1_NC6_MidRecapAccessLossPrunesFocus(t *testing.T) {
 	}
 	t.Run("ledger_pruned", func(t *testing.T) {
 		e := setup(t)
-		if got := e.f1Focus(); strings.Contains(got, "agent_ann") {
+		if got := e.f1Focus(); strings.Contains(got, "agent_cam") {
 			t.Errorf("RED: focus ledger still holds revoked sender after mid-recap access loss: [%s]", got)
 		}
 	})
@@ -525,6 +546,7 @@ func TestVM12717F1_CardFocus(t *testing.T) {
 		e := newF1Env(t)
 		e.withRecap()
 		e.f1Revoke("agent_ann")
+		e.f1Revoke("agent_cam")
 		fr := e.f1CardAction(CardActionFocus, "A2")
 		if len(fr.errors) == 0 || fr.errors[0].Code != ErrCodeFocusUnavailable {
 			t.Errorf("want focus_unavailable, got %s", fr)

@@ -23,6 +23,7 @@ package voiceproto
 // ignored and non-positional confirmed hints keep their existing path.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -108,14 +109,14 @@ func TestVM12717F1R3_HintedOrdinal(t *testing.T) {
 		if exact {
 			route = "exact"
 		}
-		// Ledger after withRecap: A1@Ann, A2@Ann, B1@Bob, all project yard.
+		// Ledger after withRecap: A1@Ann, A2@Cam, B1@Bob, all project yard.
 		binds := []struct {
 			name, target, project, pos, qual, want string
 		}{
 			{"speaker_third_bob", "Bob", "", "third", "from Bob", "B1"},
 			{"speaker_last_bob", "Bob", "", "last", "from Bob", "B1"},
-			{"duplicate_speaker_first_ann", "Ann", "", "first", "from Ann", "A1"},
-			{"duplicate_speaker_second_ann", "Ann", "", "second", "from Ann", "A2"},
+			{"speaker_first_ann", "Ann", "", "first", "from Ann", "A1"},
+			{"speaker_second_cam", "Cam", "", "second", "from Cam", "A2"},
 			{"project_only_second_yard", "", "yard", "second", "in yard", "A2"},
 			{"speaker_and_project_third", "Bob", "yard", "third", "from Bob in yard", "B1"},
 		}
@@ -128,6 +129,48 @@ func TestVM12717F1R3_HintedOrdinal(t *testing.T) {
 				e.noSends()
 			})
 		}
+		// Duplicate-speaker ledger established via production explicit-list
+		// presentation ("any replies" -> A1@Ann, B1@Bob, A2@Ann) after a
+		// grouped same-sender recap that leaves ordinals unbound.
+		withDupAnnList := func(t *testing.T) *probeEnv {
+			e := newF1Env(t)
+			f := e.rec.byMsgID["A2"]
+			f.Speaker, f.AgentID = "Ann", "agent_ann"
+			e.rec.byMsgID["A2"] = f
+			e.prov.recapTranscript = "Ann picked basil for the window and thyme for the border. Bob picked mint for the patio."
+			if err := e.s.DeliverInitialBacklog(context.Background(), []IncomingReply{
+				probeIncoming("A1", "Ann", "agent_ann", "Basil.", 3),
+				probeIncoming("B1", "Bob", "agent_bob", "Mint.", 2),
+				probeIncoming("A2", "Ann", "agent_ann", "Thyme.", 1),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var recap f1Turn
+			e.f1Drain(&recap)
+			if got := e.s.FocusedAnswerSources(); len(got) != 0 {
+				t.Fatalf("grouped same-sender recap must stay unbound, got %+v", got)
+			}
+			e.turn("transcript", "any replies", &SpokenPlayIntent{Kind: SpokenPlayList})
+			return e
+		}
+		for _, c := range []struct{ name, pos, want string }{
+			{"duplicate_speaker_first_ann", "first", "A1"},
+			{"duplicate_speaker_third_ann", "third", "A2"},
+		} {
+			t.Run("binds/"+c.name+"/"+route, func(t *testing.T) {
+				e := withDupAnnList(t)
+				f1r3Hint(e, "Ann", "")
+				f1r3AssertBinds(t, e.f1Say(f1r3Utt(exact, c.pos, "from Ann")), c.want)
+				e.noSends()
+			})
+		}
+		t.Run("terminal/duplicate_speaker_second_ann/"+route, func(t *testing.T) {
+			e := withDupAnnList(t)
+			f1r3Hint(e, "Ann", "")
+			before := strings.Join(e.f1LedgerSlots(), ",")
+			f1r3AssertTerminal(t, e, e.f1Say(f1r3Utt(exact, "second", "from Ann")), exact, before)
+			e.noSends()
+		})
 		terminal := []struct {
 			name, target, project, pos, qual string
 		}{
@@ -135,7 +178,7 @@ func TestVM12717F1R3_HintedOrdinal(t *testing.T) {
 			// substitute the hinted speaker's other slot.
 			{"mismatch_second_bob", "Bob", "", "second", "from Bob"},
 			{"mismatch_first_bob", "Bob", "", "first", "from Bob"},
-			{"duplicate_speaker_third_ann", "Ann", "", "third", "from Ann"},
+			{"mismatch_third_ann", "Ann", "", "third", "from Ann"},
 			{"out_of_range_fourth_bob", "Bob", "", "fourth", "from Bob"},
 			{"out_of_range_fourth_ann", "Ann", "", "fourth", "from Ann"},
 			{"project_only_mismatch_garden", "", "garden", "second", "in garden"},
@@ -163,15 +206,15 @@ func TestVM12717F1R3_HintedOrdinal(t *testing.T) {
 			f1r3AssertTerminal(t, e, e.f1Say(f1r3Utt(exact, "second", "from Ann")), exact, "")
 			e.noSends()
 		})
-		// Mid-recap access loss leaves [x,x,B1]: positions hold.
+		// Mid-recap access loss on confirmed recap leaves [A1,x,B1]: positions hold.
 		pruned := func(t *testing.T) *probeEnv {
 			e := newF1Env(t)
 			e.f1WithLiveRecap()
-			e.f1Revoke("agent_ann")
-			e.s.InterruptRecapOnAccessLoss("agent_ann")
+			e.f1Revoke("agent_cam")
+			e.s.InterruptRecapOnAccessLoss("agent_cam")
 			var d f1Turn
 			e.f1Drain(&d)
-			want := "|||,|||,B1|agent_bob|Bob|yard"
+			want := "A1|agent_ann|Ann|yard,|||,B1|agent_bob|Bob|yard"
 			if got := strings.Join(e.f1LedgerSlots(), ","); got != want {
 				t.Fatalf("pruned slots %q, want %q", got, want)
 			}
@@ -183,7 +226,7 @@ func TestVM12717F1R3_HintedOrdinal(t *testing.T) {
 			f1r3AssertBinds(t, e.f1Say(f1r3Utt(exact, "third", "from Bob")), "B1")
 		})
 		for _, c := range []struct{ name, target, pos, qual string }{
-			{"first_ann_unavailable_slot", "Ann", "first", "from Ann"},
+			{"second_cam_unavailable_slot", "Cam", "second", "from Cam"},
 			{"second_bob_unavailable_slot", "Bob", "second", "from Bob"},
 			{"fourth_bob_out_of_range", "Bob", "fourth", "from Bob"},
 		} {
@@ -195,13 +238,14 @@ func TestVM12717F1R3_HintedOrdinal(t *testing.T) {
 				e.noSends()
 			})
 		}
-		// After a refused explicit focus (Ann revoked, focus A2 refused), an
-		// explicit position whose hint agrees recovers; one whose hint
+		// After a refused explicit focus (Ann & Cam revoked, focus A2 refused),
+		// an explicit position whose hint agrees recovers; one whose hint
 		// disagrees stays terminal and does not block a later agreeing turn.
 		refused := func(t *testing.T) *probeEnv {
 			e := newF1Env(t)
 			e.withRecap()
 			e.f1Revoke("agent_ann")
+			e.f1Revoke("agent_cam")
 			if fr := e.f1CardAction(CardActionFocus, "A2"); len(fr.errors) == 0 || fr.errors[0].Code != ErrCodeFocusUnavailable {
 				t.Fatalf("want focus_unavailable, got %s", fr)
 			}
@@ -229,11 +273,11 @@ func TestVM12717F1R3_HintedOrdinal(t *testing.T) {
 			e.noSends()
 		})
 		t.Run("refused_focus/matching_revoked_slot_not_quoted/"+route, func(t *testing.T) {
-			// Position and hint agree on A2, but Ann lost access: the bound
+			// Position and hint agree on A2, but Cam lost access: the bound
 			// read is re-authorized and nothing is quoted or verified.
 			e := refused(t)
-			f1r3Hint(e, "Ann", "")
-			r := e.f1Say(f1r3Utt(exact, "second", "from Ann"))
+			f1r3Hint(e, "Cam", "")
+			r := e.f1Say(f1r3Utt(exact, "second", "from Cam"))
 			if got := r.boundTo(); len(got) > 1 || (len(got) == 1 && got[0] != "A2") {
 				t.Errorf("RED: bound %v, want at most A2: %s", got, r)
 			}
@@ -269,7 +313,11 @@ func TestVM12717F1R3_HintedOrdinal(t *testing.T) {
 	})
 	t.Run("non_positional/exact_ann_duplicate_clarifies", func(t *testing.T) {
 		e := newF1Env(t)
-		e.withRecap()
+		f := e.rec.byMsgID["A2"]
+		f.Speaker, f.AgentID = "Ann", "agent_ann"
+		e.rec.byMsgID["A2"] = f
+		e.withAwayArrivals()
+		e.turn("transcript", "any replies", &SpokenPlayIntent{Kind: SpokenPlayList})
 		f1r3Hint(e, "Ann", "")
 		r := e.f1Say("what exactly did Ann say")
 		if len(r.boundTo()) != 0 || r.verified() {

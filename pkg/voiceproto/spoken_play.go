@@ -437,7 +437,11 @@ func (s *Session) handleSpokenPlayLocked(turnCtx context.Context, provider Provi
 
 	if s.spokenPresented.Epoch == s.epoch && s.spokenPresented.Fenced &&
 		(intent.Kind == SpokenPlayIt || intent.Kind == SpokenPlayOrdinal) {
-		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification, spokenCompetingSourcesClarifyCopy)
+		copyText := spokenCompetingSourcesClarifyCopy
+		if s.incompleteRecapLocked() {
+			copyText = RecallIncompleteRecapText
+		}
+		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification, copyText)
 	}
 
 	entries := s.presentedEntriesLocked()

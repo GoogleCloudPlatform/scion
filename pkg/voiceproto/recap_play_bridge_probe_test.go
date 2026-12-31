@@ -70,19 +70,21 @@ func probeIncoming(id, sender, agent, body string, minsAgo int) IncomingReply {
 
 func newProbeEnv(t *testing.T) *probeEnv {
 	t.Helper()
-	prov := &intentProvider{fakeRecapProvider: newFakeRecapProvider("Ann picked basil for the window and thyme for the border. Bob picked mint for the patio.")}
+	prov := &intentProvider{fakeRecapProvider: newFakeRecapProvider("Ann picked basil for the window. Cam picked thyme for the border. Bob picked mint for the patio.")}
 	disp := NewSimDispatcher(nil)
 	rec := &s5TestRecaller{byMsgID: map[string]recall.Fact{}}
-	for _, id := range []string{"A1", "B1", "A2", "D"} {
-		ag := "agent_ann"
-		if strings.HasPrefix(id, "B") {
-			ag = "agent_bob"
-		}
-		rec.byMsgID[id] = recall.Fact{Ref: "f-" + id, Kind: recall.FactReply, Speaker: "x", Project: "yard", QuotedText: "text " + id,
-			Verified: true, MessageID: id, AgentID: ag, RecordedAt: time.Date(2026, 12, 23, 11, 0, 0, 0, time.UTC)}
+	for _, spec := range []struct{ id, ag, sp string }{
+		{"A1", "agent_ann", "Ann"},
+		{"A2", "agent_cam", "Cam"},
+		{"B1", "agent_bob", "Bob"},
+		{"D", "agent_dee", "Dee"},
+	} {
+		rec.byMsgID[spec.id] = recall.Fact{Ref: "f-" + spec.id, Kind: recall.FactReply, Speaker: spec.sp, Project: "yard", QuotedText: "text " + spec.id,
+			Verified: true, MessageID: spec.id, AgentID: spec.ag, RecordedAt: time.Date(2026, 12, 23, 11, 0, 0, 0, time.UTC)}
 	}
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	s := NewSession(prov, disp, SessionConfig{SessionID: "vs_probe", IdleTimeout: time.Minute, Clock: func() time.Time { return now }, FeedCorrelation: true})
+	s.SetExtSubprotocol(true)
 	s.SetReplyRenderer(prov.renderer(), "probe-user", true)
 	s.SetRecall(rec, true)
 	s.SetRecallTuning(time.Second, time.Minute, 20)
@@ -90,7 +92,8 @@ func newProbeEnv(t *testing.T) *probeEnv {
 	s.BeginTransportConnect()
 	ready, err := s.HandleHello(context.Background(), SessionHelloMessage{
 		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
-		Capabilities: []string{CapabilityOfferStatusV1, CapabilityCatchupRecapV1},
+		Visible:      true,
+		Capabilities: []string{CapabilityOfferStatusV1, CapabilityCatchupRecapV1, CapabilityRecapPresentAckV1},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -99,29 +102,51 @@ func newProbeEnv(t *testing.T) *probeEnv {
 	return &probeEnv{t: t, s: s, prov: prov, disp: disp, rec: rec, epoch: ready.Epoch}
 }
 
-// withRecap delivers A1,B1,A2 as backlog, lets the grouped recap start, then
-// cancels it so all three stay pending. Spoken order is A1,A2,B1.
+// withRecap delivers A1(Ann), A2(Cam), B1(Bob) as a valid 1-item-per-group
+// backlog, confirms foreground presentation via recap.presented ACK, then
+// cancels audio playback so all three stay pending with committed focus order
+// A1,A2,B1.
 func (e *probeEnv) withRecap() {
 	e.t.Helper()
 	if err := e.s.DeliverInitialBacklog(context.Background(), []IncomingReply{
 		probeIncoming("A1", "Ann", "agent_ann", "Basil.", 3),
-		probeIncoming("B1", "Bob", "agent_bob", "Mint.", 2),
-		probeIncoming("A2", "Ann", "agent_ann", "Thyme.", 1),
+		probeIncoming("A2", "Cam", "agent_cam", "Thyme.", 2),
+		probeIncoming("B1", "Bob", "agent_bob", "Mint.", 1),
 	}); err != nil {
 		e.t.Fatal(err)
 	}
-	started := false
+	var ps *PlaybackStartMessage
+	var recapID string
 	for _, it := range e.s.DrainOutboundOrdered() {
-		if ps, ok := it.Message.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindCatchupRecap {
-			started = true
-			_ = e.s.HandleSessionCancel(SessionCancelMessage{V: ProtocolVersion, Type: TypeSessionCancel, Epoch: e.epoch,
-				Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "probe"})
+		switch m := it.Message.(type) {
+		case CaptionUpdateMessage:
+			if m.RecapID != "" {
+				recapID = m.RecapID
+			}
+		case PlaybackStartMessage:
+			if m.Kind == PlaybackKindCatchupRecap {
+				cp := m
+				ps = &cp
+			}
 		}
 	}
-	e.s.DrainOutboundOrdered()
-	if !started {
-		e.t.Fatal("recap did not start")
+	if ps == nil || recapID == "" {
+		e.t.Fatalf("recap did not start (ps=%v recapID=%q)", ps != nil, recapID)
 	}
+	if got := e.s.FocusedAnswerSources(); len(got) != 0 {
+		e.t.Fatalf("focus must stay empty before recap.presented, got %+v", got)
+	}
+	if err := e.s.HandleRecapPresented(RecapPresentedMessage{
+		V: ProtocolVersion, Type: TypeRecapPresented, Epoch: e.epoch,
+		RecapID: recapID, PlaybackID: ps.PlaybackID, Generation: ps.Generation,
+	}); err != nil {
+		e.t.Fatalf("HandleRecapPresented: %v", err)
+	}
+	if err := e.s.HandleSessionCancel(SessionCancelMessage{V: ProtocolVersion, Type: TypeSessionCancel, Epoch: e.epoch,
+		Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "probe"}); err != nil {
+		e.t.Fatalf("HandleSessionCancel: %v", err)
+	}
+	e.s.DrainOutboundOrdered()
 	var ids []string
 	for _, f := range e.s.FocusedAnswerSources() {
 		ids = append(ids, f.MessageID)
@@ -232,11 +257,67 @@ func TestProbe_Check2b_ExplicitListAfterRecapSupersedes(t *testing.T) {
 	for _, mode := range probeModes {
 		t.Run(mode, func(t *testing.T) {
 			e := newProbeEnv(t)
-			e.withRecap()
+			e.withRecap() // recap order A1, A2, B1
+			// Dismiss A1 so the explicit pending list becomes [A2, B1];
+			// "play the second one" must then follow the explicit list (B1)
+			// rather than the prior recap slot 2 (A2).
+			if err := e.s.HandleCardAction(context.Background(), CardActionMessage{
+				V: ProtocolVersion, Type: TypeCardAction, Epoch: e.epoch, MessageID: "A1", Action: CardActionDismissed,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			e.s.DrainOutboundOrdered()
 			e.turn(mode, "any replies", &SpokenPlayIntent{Kind: SpokenPlayList})
 			_, played := e.turn(mode, "play the second one", probeIntent(SpokenPlayOrdinal, 2))
 			if played != "B1" {
-				t.Fatalf("played %q, want B1 (explicit list order A1,B1,A2)", played)
+				t.Fatalf("played %q, want B1 (explicit list order A2,B1)", played)
+			}
+			e.noSends()
+		})
+	}
+}
+
+// Grouped same-sender multi-item recap must remain unbound and clarify aloud
+// with zero source reads for ordinal play/recall follow-ups, even at EOF.
+func TestProbe_GroupedSameSenderRecapClarifiesAtEOF(t *testing.T) {
+	for _, mode := range probeModes {
+		t.Run(mode, func(t *testing.T) {
+			e := newProbeEnv(t)
+			e.prov.recapTranscript = "Ann picked basil for the window and thyme for the border. Bob picked mint for the patio."
+			if err := e.s.DeliverInitialBacklog(context.Background(), []IncomingReply{
+				probeIncoming("A1", "Ann", "agent_ann", "Basil.", 3),
+				probeIncoming("B1", "Bob", "agent_bob", "Mint.", 2),
+				probeIncoming("A2", "Ann", "agent_ann", "Thyme.", 1),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var ps *PlaybackStartMessage
+			for _, it := range e.s.DrainOutboundOrdered() {
+				if m, ok := it.Message.(PlaybackStartMessage); ok && m.Kind == PlaybackKindCatchupRecap {
+					cp := m
+					ps = &cp
+				}
+			}
+			if ps == nil {
+				t.Fatal("recap did not start")
+			}
+			if err := e.s.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+				V: ProtocolVersion, Type: TypePlaybackAck, Epoch: e.epoch,
+				PlaybackID: ps.PlaybackID, Generation: ps.Generation,
+				Seq: int64(ps.TotalFrames - 1), Status: PlaybackAckCompleted,
+			}); err != nil {
+				t.Fatalf("HandlePlaybackAck EOF: %v", err)
+			}
+			e.s.DrainOutboundOrdered()
+			if got := e.s.FocusedAnswerSources(); len(got) != 0 {
+				t.Fatalf("grouped same-sender recap must stay unbound at EOF, got %+v", got)
+			}
+			cap, played := e.turn(mode, "play the second one", probeIntent(SpokenPlayOrdinal, 2))
+			if played != "" || !strings.Contains(cap, RecallIncompleteRecapText) {
+				t.Fatalf("grouped same-sender recap at EOF must clarify aloud, got played=%q cap=%q", played, cap)
+			}
+			if len(e.rec.queries) != 0 {
+				t.Fatalf("expected 0 recall reads, got %+v", e.rec.queries)
 			}
 			e.noSends()
 		})
@@ -325,7 +406,7 @@ func TestProbe_Check4_UnavailableClarifiesWithoutSubstitution(t *testing.T) {
 						}
 						e.s.DrainOutboundOrdered()
 					case "revoked":
-						ag := "agent_ann"
+						ag := "agent_cam"
 						if target == "B1" {
 							ag = "agent_bob"
 						}

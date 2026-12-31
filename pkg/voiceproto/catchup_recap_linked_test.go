@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 )
 
@@ -289,9 +290,13 @@ func TestLinkedRecap_TrustedProvenanceSensitivityAndBinding(t *testing.T) {
 			t.Fatalf("expected playback MessageIDs=[msg_window msg_patio], got %v", recapStart.MessageIDs)
 		}
 
-		focused := s.FocusedAnswerSources()
-		if len(focused) != 2 || focused[0].MessageID != "msg_window" || focused[1].MessageID != "msg_patio" {
-			t.Fatalf("expected FocusedAnswerSources bound to [msg_window msg_patio], got %+v", focused)
+		focusedAtStart := s.FocusedAnswerSources()
+		if len(focusedAtStart) != 0 {
+			t.Fatalf("expected FocusedAnswerSources empty at playback.start before confirmation, got %+v", focusedAtStart)
+		}
+		provList := s.LastLinkedRecapProvenance()
+		if len(provList) != 2 || provList[0].MessageID != "msg_window" || provList[1].MessageID != "msg_patio" {
+			t.Fatalf("expected provenance bound to [msg_window msg_patio], got %+v", provList)
 		}
 
 		if err := s.HandlePlaybackAck(ctx, PlaybackAckMessage{
@@ -313,6 +318,108 @@ func TestLinkedRecap_TrustedProvenanceSensitivityAndBinding(t *testing.T) {
 		rBorder, _ := s.Reply("msg_border")
 		if rBorder.Recapped {
 			t.Fatalf("excluded 3rd reply msg_border must not be settled as recapped")
+		}
+
+		// Grouped same-sender multi-item recap (both msg_window and msg_patio
+		// from garden-planner) must not commit ordinal focus even at EOF, and
+		// ordinal follow-ups clarify aloud with zero source reads.
+		if focusedAtEOF := s.FocusedAnswerSources(); len(focusedAtEOF) != 0 {
+			t.Fatalf("grouped same-sender bound subset must stay unbound at EOF, got %+v", focusedAtEOF)
+		}
+		rec := &s5TestRecaller{}
+		s.SetRecall(rec, true)
+		s.SetRecallTuning(time.Second, time.Minute, 20)
+		prov.RegisterReadRoute("tell me more", ReadScript{
+			Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1}}},
+			Answer: func(recall.Facts) (SpokenResponse, error) {
+				return SpokenResponse{Text: "unexpected answer", FrameCount: 2}, nil
+			},
+		})
+		s.DrainOutboundOrdered()
+		_, caps := s5CommitTurn(t, s, s.Epoch(), 1, "tell me more about the second one")
+		if len(rec.queries) != 0 {
+			t.Fatalf("grouped same-sender bound subset must clarify with 0 source reads at EOF, got %+v", rec.queries)
+		}
+		if len(caps) == 0 || !strings.Contains(caps[0].Text, RecallIncompleteRecapText) {
+			t.Fatalf("expected incomplete-recap clarification at EOF, got %+v", caps)
+		}
+	})
+
+	t.Run("bound_subset_partial_distinct_senders_clarifies_at_eof", func(t *testing.T) {
+		approved := "Ann picked basil for the window. Bob picked mint for the patio."
+		gen := &replyrender.FakeGenerator{Response: approved}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+		prov := newLinkedRecapTestProvider()
+		s := newLinkedRecapSession(t, prov, renderer)
+
+		batch := linkedGardenBacklog(base)
+		batch[0].Sender, batch[0].SenderAgentID = "Ann", "agent_ann"
+		batch[1].Sender, batch[1].SenderAgentID = "Bob", "agent_bob"
+		batch[2].Sender, batch[2].SenderAgentID = "Cam", "agent_cam"
+		batch[2].Summary = strings.Repeat("word ", 120)
+
+		ctx := context.Background()
+		if err := s.DeliverInitialBacklog(ctx, batch); err != nil {
+			t.Fatalf("DeliverInitialBacklog: %v", err)
+		}
+
+		var recapStart *PlaybackStartMessage
+		for _, it := range s.DrainOutboundOrdered() {
+			if pb, ok := it.Message.(PlaybackStartMessage); ok && pb.Kind == PlaybackKindCatchupRecap {
+				cp := pb
+				recapStart = &cp
+			}
+		}
+		if recapStart == nil {
+			t.Fatalf("expected PlaybackKindCatchupRecap for surviving 2 items")
+		}
+		if len(recapStart.MessageIDs) != 2 || recapStart.MessageIDs[0] != "msg_window" || recapStart.MessageIDs[1] != "msg_patio" {
+			t.Fatalf("expected playback MessageIDs=[msg_window msg_patio], got %v", recapStart.MessageIDs)
+		}
+		if focused := s.FocusedAnswerSources(); len(focused) != 0 {
+			t.Fatalf("focus must stay empty at playback.start before EOF, got %+v", focused)
+		}
+		if err := s.HandlePlaybackAck(ctx, PlaybackAckMessage{
+			V:          ProtocolVersion,
+			Type:       TypePlaybackAck,
+			Epoch:      s.Epoch(),
+			PlaybackID: recapStart.PlaybackID,
+			Generation: recapStart.Generation,
+			Seq:        int64(recapStart.TotalFrames - 1),
+			Status:     PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("HandlePlaybackAck: %v", err)
+		}
+		// Partial recap (1 of 3 eligible backlog items excluded by body rune
+		// limit) keeps bound-subset playback, provenance, and settlement,
+		// while remaining unbound at EOF and clarifying aloud with 0 reads.
+		if focused := s.FocusedAnswerSources(); len(focused) != 0 {
+			t.Fatalf("partial bound subset must stay unbound at EOF, got %+v", focused)
+		}
+		recapAcks := s.DrainReplyRecapAcks()
+		if len(recapAcks) != 1 || len(recapAcks[0].MessageIDs) != 2 || recapAcks[0].MessageIDs[0] != "msg_window" || recapAcks[0].MessageIDs[1] != "msg_patio" {
+			t.Fatalf("expected settlement bound to [msg_window msg_patio], got %+v", recapAcks)
+		}
+		rBorder, _ := s.Reply("msg_border")
+		if rBorder.Recapped {
+			t.Fatalf("excluded 3rd reply msg_border must not be settled as recapped")
+		}
+		rec := &s5TestRecaller{}
+		s.SetRecall(rec, true)
+		s.SetRecallTuning(time.Second, time.Minute, 20)
+		prov.RegisterReadRoute("tell me more", ReadScript{
+			Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1}}},
+			Answer: func(recall.Facts) (SpokenResponse, error) {
+				return SpokenResponse{Text: "unexpected answer", FrameCount: 2}, nil
+			},
+		})
+		s.DrainOutboundOrdered()
+		_, caps := s5CommitTurn(t, s, s.Epoch(), 1, "tell me more about the second one")
+		if len(rec.queries) != 0 {
+			t.Fatalf("partial bound subset must clarify with 0 source reads at EOF, got %+v", rec.queries)
+		}
+		if len(caps) == 0 || !strings.Contains(caps[0].Text, RecallIncompleteRecapText) {
+			t.Fatalf("expected incomplete-recap clarification at EOF, got %+v", caps)
 		}
 	})
 

@@ -355,6 +355,15 @@ type Config struct {
 	// input.end(commit) for speech turns when pre-send grounding drafts speech
 	// turns instead of dispatching directly (ptone/scion#12555 Amendment 1).
 	DeferSpeechCommitIntent bool
+	// RecallPlaybackRevalidateInterval bounds how often a client ack may
+	// re-authorize the cited sources of a playing recall answer before the
+	// Hub sends more frames: at most one check per interval per session.
+	// Zero means DefaultRecallPlaybackRevalidateInterval.
+	RecallPlaybackRevalidateInterval time.Duration
+	// RecallPlaybackCheckTimeout bounds one re-authorization check of a
+	// playing recall answer; a check that does not finish in time cancels the
+	// playback. Zero means voiceproto.DefaultRecallPlaybackCheckTimeout.
+	RecallPlaybackCheckTimeout time.Duration
 
 	// Stage 2 proactive speech scheduling configuration (ptone/scion#12549).
 	ProactiveStore              ProactiveStore
@@ -366,6 +375,10 @@ type Config struct {
 	ProactiveCatchUpWindow      time.Duration
 	ProactivePollInterval       time.Duration
 }
+
+// DefaultRecallPlaybackRevalidateInterval is the default minimum spacing of
+// ack-driven re-authorization checks during recall answer playback.
+const DefaultRecallPlaybackRevalidateInterval = time.Second
 
 // DefaultConfig returns the locked Phase 1 production bounds.
 // ProviderMode defaults to ProviderModeUnconfigured (fail-closed) until
@@ -433,6 +446,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.RecheckInterval <= 0 {
 		c.RecheckInterval = d.RecheckInterval
+	}
+	if c.RecallPlaybackRevalidateInterval <= 0 {
+		c.RecallPlaybackRevalidateInterval = DefaultRecallPlaybackRevalidateInterval
 	}
 	if c.MaxConcurrentConnsPerUser <= 0 {
 		c.MaxConcurrentConnsPerUser = d.MaxConcurrentConnsPerUser

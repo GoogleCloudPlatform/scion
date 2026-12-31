@@ -55,8 +55,9 @@ func TestVM12717F1R2_OutOfRangeOrdinal(t *testing.T) {
 	for _, c := range f1r2OutOfRange {
 		t.Run("refused_focus/"+c.name, func(t *testing.T) {
 			e := newF1Env(t)
-			e.withRecap() // A1, A2, B1
+			e.withRecap() // A1(Ann), A2(Cam), B1(Bob)
 			e.f1Revoke("agent_ann")
+			e.f1Revoke("agent_cam")
 			if fr := e.f1CardAction(CardActionFocus, "A2"); len(fr.errors) == 0 || fr.errors[0].Code != ErrCodeFocusUnavailable {
 				t.Fatalf("want focus_unavailable, got %s", fr)
 			}
@@ -69,6 +70,7 @@ func TestVM12717F1R2_OutOfRangeOrdinal(t *testing.T) {
 			e := newF1Env(t)
 			e.withRecap()
 			e.f1Revoke("agent_ann")
+			e.f1Revoke("agent_cam")
 			f1r2AssertTerminal(t, e.f1Say(c.utt), c.caption)
 			e.noSends()
 		})
@@ -95,7 +97,7 @@ func TestVM12717F1R2_OutOfRangeOrdinal(t *testing.T) {
 			if r := e.f1Say("what exactly did it say"); len(r.boundTo()) != 0 || r.verified() {
 				t.Fatalf("setup ambiguous recheck: %s", r)
 			}
-			want := "A1|agent_ann|Ann|yard,A2|agent_ann|Ann|yard,|||"
+			want := "A1|agent_ann|Ann|yard,A2|agent_cam|Cam|yard,|||"
 			if got := strings.Join(e.f1LedgerSlots(), ","); got != want {
 				t.Fatalf("pruned slots %q, want %q", got, want)
 			}
@@ -105,11 +107,11 @@ func TestVM12717F1R2_OutOfRangeOrdinal(t *testing.T) {
 		t.Run("already_pruned_slots_mid_recap/"+c.name, func(t *testing.T) {
 			e := newF1Env(t)
 			e.f1WithLiveRecap()
-			e.f1Revoke("agent_ann")
-			e.s.InterruptRecapOnAccessLoss("agent_ann")
+			e.f1Revoke("agent_cam")
+			e.s.InterruptRecapOnAccessLoss("agent_cam")
 			var d f1Turn
 			e.f1Drain(&d)
-			want := "|||,|||,B1|agent_bob|Bob|yard"
+			want := "A1|agent_ann|Ann|yard,|||,B1|agent_bob|Bob|yard"
 			if got := strings.Join(e.f1LedgerSlots(), ","); got != want {
 				t.Fatalf("pruned slots %q, want %q", got, want)
 			}
@@ -133,6 +135,7 @@ func TestVM12717F1R2_OutOfRangeOrdinal(t *testing.T) {
 			e := newF1Env(t)
 			e.withRecap()
 			e.f1Revoke("agent_ann")
+			e.f1Revoke("agent_cam")
 			e.f1CardAction(CardActionFocus, "A2")
 			third(t, e, utt)
 		})
@@ -140,13 +143,14 @@ func TestVM12717F1R2_OutOfRangeOrdinal(t *testing.T) {
 			e := newF1Env(t)
 			e.withRecap()
 			e.f1Revoke("agent_ann")
+			e.f1Revoke("agent_cam")
 			third(t, e, utt)
 		})
 		t.Run("positive/pruned_slots/"+name, func(t *testing.T) {
 			e := newF1Env(t)
 			e.f1WithLiveRecap()
-			e.f1Revoke("agent_ann")
-			e.s.InterruptRecapOnAccessLoss("agent_ann")
+			e.f1Revoke("agent_cam")
+			e.s.InterruptRecapOnAccessLoss("agent_cam")
 			var d f1Turn
 			e.f1Drain(&d)
 			third(t, e, utt)
@@ -156,6 +160,7 @@ func TestVM12717F1R2_OutOfRangeOrdinal(t *testing.T) {
 		e := newF1Env(t)
 		e.withRecap()
 		e.f1Revoke("agent_ann")
+		e.f1Revoke("agent_cam")
 		r := e.f1Say("tell me more")
 		if got := r.boundTo(); len(got) != 1 || got[0] != "B1" || !r.verified() {
 			t.Errorf("unqualified detail without refusal should keep the survivor rule (B1): %s", r)

@@ -43,11 +43,12 @@ func TestVM12717F1R2_BothScriptedAdapters(t *testing.T) {
 	}{
 		{"refused_focus", func(t *testing.T, e *f1rEnv) {
 			e.rec.revoked["ag_gp"] = true
+			e.rec.revoked["ag_cam"] = true
 			if errs := e.card(voiceproto.CardActionFocus, "A2"); len(errs) == 0 || errs[0].Code != voiceproto.ErrCodeFocusUnavailable {
 				t.Fatalf("want focus_unavailable, got %+v", errs)
 			}
 		}},
-		{"no_refusal_one_survivor", func(t *testing.T, e *f1rEnv) { e.rec.revoked["ag_gp"] = true }},
+		{"no_refusal_one_survivor", func(t *testing.T, e *f1rEnv) { e.rec.revoked["ag_gp"] = true; e.rec.revoked["ag_cam"] = true }},
 		{"missing_ledger_after_reconnect", func(t *testing.T, e *f1rEnv) {
 			e.s.Disconnect()
 			e.s.BeginTransportConnect()
@@ -101,6 +102,7 @@ func TestVM12717F1R2_BothScriptedAdapters(t *testing.T) {
 			t.Run(adapter+"/positive_third/"+route, func(t *testing.T) {
 				e := newF1rEnv(t, adapter)
 				e.rec.revoked["ag_gp"] = true
+				e.rec.revoked["ag_cam"] = true
 				r, _, calls := e.sayCounted(utt)
 				if route == "exact" {
 					e.requireExactCacheMiss(r, calls, "B1")

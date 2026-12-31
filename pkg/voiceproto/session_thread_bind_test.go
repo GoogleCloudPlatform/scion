@@ -125,35 +125,42 @@ const (
 )
 
 // newThreadRecapSession builds a recall + catch-up recap session (scripted
-// SimProvider; no live model) with three synthetic backlog items A/B/C.
+// SimProvider; no live model) with three synthetic 1-item-per-group backlog
+// items A/B/C.
 func newThreadRecapSession(t *testing.T) (*Session, *fakeRecapProvider, *SimDispatcher, *s5TestRecaller, uint64) {
 	t.Helper()
-	prov := newFakeRecapProvider("The garden planner picked basil for the window, mint for the patio, and thyme for the border.")
+	prov := newFakeRecapProvider("Ann picked basil for the window. Bob picked mint for the patio. Cam picked thyme for the border.")
 	disp := NewSimDispatcher(nil)
-	mk := func(id, text string) recall.Fact {
-		return recall.Fact{Ref: "f-" + id, Kind: recall.FactReply, Speaker: "garden-planner", Project: "yard", QuotedText: text,
-			Verified: true, MessageID: id, AgentID: "agent_gp", RecordedAt: time.Date(2026, 12, 23, 11, 0, 0, 0, time.UTC)}
+	mk := func(id, speaker, agentID, text string) recall.Fact {
+		return recall.Fact{Ref: "f-" + id, Kind: recall.FactReply, Speaker: speaker, Project: "yard", QuotedText: text,
+			Verified: true, MessageID: id, AgentID: agentID, RecordedAt: time.Date(2026, 12, 23, 11, 0, 0, 0, time.UTC)}
 	}
 	rec := &s5TestRecaller{byMsgID: map[string]recall.Fact{
-		"msg_window": mk("msg_window", threadMsgA),
-		"msg_patio":  mk("msg_patio", threadMsgB),
-		"msg_border": mk("msg_border", threadMsgC),
+		"msg_window": mk("msg_window", "Ann", "agent_ann", threadMsgA),
+		"msg_patio":  mk("msg_patio", "Bob", "agent_bob", threadMsgB),
+		"msg_border": mk("msg_border", "Cam", "agent_cam", threadMsgC),
 	}}
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	s := NewSession(prov, disp, SessionConfig{SessionID: "vs_thread_bind", IdleTimeout: time.Minute, Clock: func() time.Time { return now }, FeedCorrelation: true})
+	s.SetExtSubprotocol(true)
 	s.SetReplyRenderer(prov.renderer(), "tb-user", true)
 	s.SetRecall(rec, true)
 	s.SetRecallTuning(time.Second, time.Minute, 20)
 	s.BeginTransportConnect()
 	ready, err := s.HandleHello(context.Background(), SessionHelloMessage{
 		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
-		Capabilities: []string{CapabilityOfferStatusV1, CapabilityCatchupRecapV1},
+		Visible:      true,
+		Capabilities: []string{CapabilityOfferStatusV1, CapabilityCatchupRecapV1, CapabilityRecapPresentAckV1},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.DrainOutboundOrdered()
-	if err := s.DeliverInitialBacklog(context.Background(), gardenBacklogReplies(now)); err != nil {
+	batch := gardenBacklogReplies(now)
+	batch[0].Sender, batch[0].SenderAgentID = "Ann", "agent_ann"
+	batch[1].Sender, batch[1].SenderAgentID = "Bob", "agent_bob"
+	batch[2].Sender, batch[2].SenderAgentID = "Cam", "agent_cam"
+	if err := s.DeliverInitialBacklog(context.Background(), batch); err != nil {
 		t.Fatal(err)
 	}
 	return s, prov, disp, rec, ready.Epoch
@@ -161,25 +168,44 @@ func newThreadRecapSession(t *testing.T) (*Session, *fakeRecapProvider, *SimDisp
 
 // TestThreadBind_ZeroClickRecapDetailExactStaysOnSelectedItem is the offline
 // (scripted SimProvider routes, no live model) three-turn scenario:
-// recap -> "tell me more about the second one" -> intervening arrival D ->
-// exact quote of B. No manual card selection, zero extra summarizer calls and
-// zero sends.
+// recap (confirmed via recap.presented) -> "tell me more about the second one"
+// -> intervening arrival D -> exact quote of B. No manual card selection, zero
+// extra summarizer calls and zero sends.
 func TestThreadBind_ZeroClickRecapDetailExactStaysOnSelectedItem(t *testing.T) {
 	s, prov, disp, rec, epoch := newThreadRecapSession(t)
 
-	// Turn 1: the recap itself (spoken zero-click) establishes the ordered ledger.
+	// Turn 1: the recap itself (confirmed via foreground recap.presented)
+	// establishes the ordered ledger.
 	items := s.DrainOutboundOrdered()
-	var recapStarted bool
+	var ps *PlaybackStartMessage
+	var recapID string
 	for _, it := range items {
-		if ps, ok := it.Message.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindCatchupRecap {
-			recapStarted = true
-			_ = s.HandleSessionCancel(SessionCancelMessage{V: ProtocolVersion, Type: TypeSessionCancel, Epoch: epoch,
-				Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "test_done"})
+		switch m := it.Message.(type) {
+		case CaptionUpdateMessage:
+			if m.RecapID != "" {
+				recapID = m.RecapID
+			}
+		case PlaybackStartMessage:
+			if m.Kind == PlaybackKindCatchupRecap {
+				cp := m
+				ps = &cp
+			}
 		}
 	}
-	if !recapStarted || prov.recapCalls != 1 {
-		t.Fatalf("recap started=%v calls=%d", recapStarted, prov.recapCalls)
+	if ps == nil || recapID == "" || prov.recapCalls != 1 {
+		t.Fatalf("recap started=%v recapID=%q calls=%d", ps != nil, recapID, prov.recapCalls)
 	}
+	if got := s.FocusedAnswerSources(); len(got) != 0 {
+		t.Fatalf("focus must stay empty before recap.presented, got %+v", got)
+	}
+	if err := s.HandleRecapPresented(RecapPresentedMessage{
+		V: ProtocolVersion, Type: TypeRecapPresented, Epoch: epoch,
+		RecapID: recapID, PlaybackID: ps.PlaybackID, Generation: ps.Generation,
+	}); err != nil {
+		t.Fatalf("HandleRecapPresented: %v", err)
+	}
+	_ = s.HandleSessionCancel(SessionCancelMessage{V: ProtocolVersion, Type: TypeSessionCancel, Epoch: epoch,
+		Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "test_done"})
 	s.DrainOutbound()
 	got := s.FocusedAnswerSources()
 	if len(got) != 3 || got[0].MessageID != "msg_window" || got[1].MessageID != "msg_patio" || got[2].MessageID != "msg_border" {
@@ -198,7 +224,7 @@ func TestThreadBind_ZeroClickRecapDetailExactStaysOnSelectedItem(t *testing.T) {
 	prov.RegisterReadRoute("tell me more about the second one", ReadScript{
 		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1}}},
 		Answer: func(f recall.Facts) (SpokenResponse, error) {
-			return SpokenResponse{Text: "garden-planner said " + threadMsgB, FrameCount: 2}, nil
+			return SpokenResponse{Text: "Bob said " + threadMsgB, FrameCount: 2}, nil
 		},
 	})
 	srcs, _ := s5CommitTurn(t, s, epoch, 1, "Tell me more about the second one.")
@@ -213,7 +239,7 @@ func TestThreadBind_ZeroClickRecapDetailExactStaysOnSelectedItem(t *testing.T) {
 	prov.RegisterReadRoute("what exactly did she say", ReadScript{
 		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}}},
 		Answer: func(f recall.Facts) (SpokenResponse, error) {
-			return SpokenResponse{Text: "garden-planner said " + threadMsgB, FrameCount: 2}, nil
+			return SpokenResponse{Text: "Bob said " + threadMsgB, FrameCount: 2}, nil
 		},
 	})
 	srcs, caps := s5CommitTurn(t, s, epoch, 2, "What exactly did she say?")
@@ -268,48 +294,121 @@ func TestThreadBind_RecapClaimLostSpeaksExplicitLimitation(t *testing.T) {
 	}
 }
 
-// TestThreadBind_InterleavedSendersLedgerFollowsSpokenOrder pins that the recap
-// ledger follows the order the recap is spoken (grouped by sender), not
-// arrival order: arrival A1, B1, A2 is spoken A1, A2, B1.
+// TestThreadBind_InterleavedSendersLedgerFollowsSpokenOrder preserves the
+// grouped same-sender interleaved backlog [A1(Ann), B1(Bob), A2(Ann)] as a
+// zero-read clarification control (including at validated EOF) under #13330
+// addendum e54f686c, while separately verifying that a 1-item-per-group recap
+// binds ordinals in spoken order once confirmed at validated EOF.
 func TestThreadBind_InterleavedSendersLedgerFollowsSpokenOrder(t *testing.T) {
-	prov := newFakeRecapProvider("Ann picked basil for the window and thyme for the border. Bob picked mint for the patio.")
-	s := newRecapTestSession(t, prov)
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	mk := func(id, sender, agent, body, label string, minsAgo int) IncomingReply {
 		return IncomingReply{MessageID: id, SourceKey: "message:" + id, ReplyToMessageID: "req_" + id, Sender: sender, SenderAgentID: agent, Project: "yard",
 			ProjectID: "proj_yard", Summary: body, ParentVerified: true, ParentLabel: label, SensitivityChecked: true, CreatedAt: now.Add(-time.Duration(minsAgo) * time.Minute)}
 	}
-	if err := s.DeliverInitialBacklog(context.Background(), []IncomingReply{
-		mk("A1", "Ann", "agent_ann", "Basil for the window.", "window", 3),
-		mk("B1", "Bob", "agent_bob", "Mint for the patio.", "patio", 2),
-		mk("A2", "Ann", "agent_ann", "Thyme for the border.", "border", 1),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var started bool
-	for _, it := range s.DrainOutboundOrdered() {
-		if ps, ok := it.Message.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindCatchupRecap {
-			started = true
+
+	t.Run("grouped_same_sender_clarifies_at_eof_zero_reads", func(t *testing.T) {
+		prov := newFakeRecapProvider("Ann picked basil for the window and thyme for the border. Bob picked mint for the patio.")
+		s := newRecapTestSession(t, prov)
+		rec := &s5TestRecaller{}
+		s.SetRecall(rec, true)
+		s.SetRecallTuning(time.Second, time.Minute, 20)
+		prov.RegisterReadRoute("tell me more", ReadScript{
+			Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1}}},
+			Answer: func(recall.Facts) (SpokenResponse, error) {
+				return SpokenResponse{Text: "unexpected answer", FrameCount: 2}, nil
+			},
+		})
+		if err := s.DeliverInitialBacklog(context.Background(), []IncomingReply{
+			mk("A1", "Ann", "agent_ann", "Basil for the window.", "window", 3),
+			mk("B1", "Bob", "agent_bob", "Mint for the patio.", "patio", 2),
+			mk("A2", "Ann", "agent_ann", "Thyme for the border.", "border", 1),
+		}); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !started {
-		t.Fatal("recap did not start")
-	}
-	got := s.FocusedAnswerSources()
-	if len(got) != 3 || got[0].MessageID != "A1" || got[1].MessageID != "A2" || got[2].MessageID != "B1" {
-		t.Fatalf("ledger = %+v, want spoken order A1,A2,B1", got)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	call := &recall.ReadCall{Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies}}}}
-	for _, tc := range []struct{ utt, want string }{
-		{"tell me more about the first one", "A1"},
-		{"tell me more about the second one", "A2"},
-		{"tell me more about the third one", "B1"},
-	} {
-		q, _, _, _ := s.buildRecallQueryLocked(call, false, tc.utt)
-		if q.SourceRef == nil || q.SourceRef.MessageID != tc.want {
-			t.Fatalf("%q bound %+v, want %s", tc.utt, q.SourceRef, tc.want)
+		var ps *PlaybackStartMessage
+		for _, it := range s.DrainOutboundOrdered() {
+			if m, ok := it.Message.(PlaybackStartMessage); ok && m.Kind == PlaybackKindCatchupRecap {
+				cp := m
+				ps = &cp
+			}
 		}
-	}
+		if ps == nil {
+			t.Fatal("recap did not start")
+		}
+		if err := s.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: s.Epoch(),
+			PlaybackID: ps.PlaybackID, Generation: ps.Generation,
+			Seq: int64(ps.TotalFrames - 1), Status: PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("HandlePlaybackAck EOF: %v", err)
+		}
+		s.DrainOutboundOrdered()
+		if got := s.FocusedAnswerSources(); len(got) != 0 {
+			t.Fatalf("grouped same-sender recap must stay unbound at EOF, got %+v", got)
+		}
+		for i, utt := range []string{
+			"tell me more about the first one",
+			"tell me more about the second one",
+			"tell me more about the third one",
+		} {
+			_, caps := s5CommitTurn(t, s, s.Epoch(), i+1, utt)
+			if len(rec.queries) != 0 {
+				t.Fatalf("%q performed %d reads, want 0", utt, len(rec.queries))
+			}
+			if len(caps) == 0 || !strings.Contains(caps[0].Text, RecallIncompleteRecapText) {
+				t.Fatalf("%q expected incomplete-recap clarification, got %+v", utt, caps)
+			}
+			s.InterruptActivePlayback("test_next")
+			s.DrainOutboundOrdered()
+		}
+	})
+
+	t.Run("one_item_per_group_commits_spoken_order_at_eof", func(t *testing.T) {
+		prov := newFakeRecapProvider("Ann picked basil for the window. Cam picked thyme for the border. Bob picked mint for the patio.")
+		s := newRecapTestSession(t, prov)
+		if err := s.DeliverInitialBacklog(context.Background(), []IncomingReply{
+			mk("A1", "Ann", "agent_ann", "Basil for the window.", "window", 3),
+			mk("A2", "Cam", "agent_cam", "Thyme for the border.", "border", 2),
+			mk("B1", "Bob", "agent_bob", "Mint for the patio.", "patio", 1),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var ps *PlaybackStartMessage
+		for _, it := range s.DrainOutboundOrdered() {
+			if m, ok := it.Message.(PlaybackStartMessage); ok && m.Kind == PlaybackKindCatchupRecap {
+				cp := m
+				ps = &cp
+			}
+		}
+		if ps == nil {
+			t.Fatal("recap did not start")
+		}
+		if got := s.FocusedAnswerSources(); len(got) != 0 {
+			t.Fatalf("focus must stay empty before EOF, got %+v", got)
+		}
+		if err := s.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+			V: ProtocolVersion, Type: TypePlaybackAck, Epoch: s.Epoch(),
+			PlaybackID: ps.PlaybackID, Generation: ps.Generation,
+			Seq: int64(ps.TotalFrames - 1), Status: PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("HandlePlaybackAck EOF: %v", err)
+		}
+		got := s.FocusedAnswerSources()
+		if len(got) != 3 || got[0].MessageID != "A1" || got[1].MessageID != "A2" || got[2].MessageID != "B1" {
+			t.Fatalf("ledger = %+v, want spoken order A1,A2,B1", got)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		call := &recall.ReadCall{Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies}}}}
+		for _, tc := range []struct{ utt, want string }{
+			{"tell me more about the first one", "A1"},
+			{"tell me more about the second one", "A2"},
+			{"tell me more about the third one", "B1"},
+		} {
+			q, _, _, _ := s.buildRecallQueryLocked(call, false, tc.utt)
+			if q.SourceRef == nil || q.SourceRef.MessageID != tc.want {
+				t.Fatalf("%q bound %+v, want %s", tc.utt, q.SourceRef, tc.want)
+			}
+		}
+	})
 }

@@ -358,6 +358,21 @@ type activePlaybackState struct {
 	CaptionSpanID string
 	CaptionCorr   captionCorrelation
 	RecapID       string
+	// RecapPresented is true once this grouped catch-up recap's presentation
+	// order has been committed via foreground recap.presented or validated
+	// playback.ack(completed) at EOF.
+	RecapPresented bool
+	// RecapSuperseded is true if an explicit focus choice, clear, refusal, or
+	// newer recall answer superseded this uncommitted recap during playback.
+	RecapSuperseded bool
+	// RecapSources freezes the presented order of a grouped catch-up recap at
+	// playback start so removing/dismissing an entry before commit keeps its
+	// unavailable position instead of shifting later ordinals.
+	RecapSources []focusedSourceRef
+	// OrderedSlotsUnambiguous is true only when the Hub verified a complete
+	// caption for the presented set with exactly one item per group in matching
+	// bound order and provenance, and no dropped or merged slots.
+	OrderedSlotsUnambiguous bool
 	// StartedAt is when this playback began, used to bound the idle grace and
 	// Phase 1 pre-generated watchdog window.
 	StartedAt time.Time
@@ -370,6 +385,9 @@ type activePlaybackState struct {
 	// SpokenReadback marks a spoken-confirmation readback stream whose
 	// emission and acknowledgements feed the playback fence.
 	SpokenReadback bool
+	// RecallAccess is set only on a receipt playback of a recall answer with
+	// cited sources; RevalidateRecallPlayback re-authorizes those sources.
+	RecallAccess *recallPlaybackAccess
 }
 
 // PlaybackFrameCounters is a content-free, Session-local snapshot of Hub-side
@@ -460,19 +478,20 @@ type Session struct {
 	debugPlaybackGen          map[string]uint64
 
 	// Committed-turn queue (see turn_queue.go). Owned by s.mu.
-	turnQueue        []*CommittedTurn
-	queuedBytes      int64
-	admittedKeys     []turnKey
-	turnNotify       chan struct{}
-	maxQueuedTurns   int
-	maxQueuedBytes   int64
-	autoTurns        bool
-	autoTurnsAllowed bool
-	offerStatusV1    bool
-	catchupRecapV1   bool
-	replyStateV1     bool
-	draftAllowed     bool
-	draftNegotiated  bool
+	turnQueue         []*CommittedTurn
+	queuedBytes       int64
+	admittedKeys      []turnKey
+	turnNotify        chan struct{}
+	maxQueuedTurns    int
+	maxQueuedBytes    int64
+	autoTurns         bool
+	autoTurnsAllowed  bool
+	offerStatusV1     bool
+	catchupRecapV1    bool
+	recapPresentAckV1 bool
+	replyStateV1      bool
+	draftAllowed      bool
+	draftNegotiated   bool
 	// spokenNegotiated records that the client advertised
 	// CapabilitySpokenConfirmV1 and this Hub runs spoken confirmation.
 	spokenNegotiated bool
@@ -557,6 +576,15 @@ type Session struct {
 
 	// Single playback owner and reconnect retention.
 	activePlayback *activePlaybackState
+	// recallAccessCancelled fences the playback last cancelled on recall
+	// access loss so its late client acks are consumed quietly.
+	recallAccessCancelled recallPlaybackFence
+	// recallCheckSeq numbers recall playback re-authorization checks so a
+	// result applies only to the check it belongs to.
+	recallCheckSeq uint64
+	// recallCheckTimeout bounds one recall playback re-authorization check;
+	// zero means DefaultRecallPlaybackCheckTimeout.
+	recallCheckTimeout time.Duration
 	// unackedPlayback retains an active playback across transport disconnect
 	// until the client reconciles or completes it.
 	unackedPlayback *activePlaybackState
@@ -1215,12 +1243,14 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	// them: a new epoch starts with no focus and no refused selection.
 	s.recall.focus = nil
 	s.recall.focusRefusedEpoch = 0
+	s.recall.incompleteRecapEpoch = 0
 	s.clearActiveDraftsOnReconnectLocked()
 	s.autoTurns = s.autoTurnsAllowed && hello.HasCapability(CapabilityAutoTurns)
 	s.offerStatusV1 = hello.HasCapability(CapabilityOfferStatusV1)
 	s.diagV1 = hello.HasCapability(CapabilityDiagnosticsV1)
 	s.playRetryV1 = hello.HasCapability(CapabilityPlayRetryV1)
 	s.catchupRecapV1 = hello.HasCapability(CapabilityCatchupRecapV1)
+	s.recapPresentAckV1 = s.extSubprotocol && s.catchupRecapV1 && hello.HasCapability(CapabilityRecapPresentAckV1)
 	s.replyStateV1 = hello.HasCapability(CapabilityReplyStateV1)
 	// Align negotiated draft capability with runtime EnforcePreSendGround:
 	// never promise draft/confirmation flows on a Hub that is not enforcing,
@@ -1414,6 +1444,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		if s.catchupRecapV1 {
 			granted = append(granted, CapabilityCatchupRecapV1)
 		}
+		if s.recapPresentAckV1 {
+			granted = append(granted, CapabilityRecapPresentAckV1)
+		}
 		if s.replyStateV1 {
 			granted = append(granted, CapabilityReplyStateV1)
 		}
@@ -1557,6 +1590,62 @@ func (s *Session) HandleAppReadiness(msg AppReadinessMessage) error {
 	if msg.Positive() && s.visible && s.audioReady && s.userPresent && !s.inBackground {
 		s.lastReadiness = s.clock()
 	}
+	return nil
+}
+
+// RecapPresentAckNegotiated reports whether the current connection epoch
+// negotiated recap_present_ack_v1 (requires SubprotocolV1Ext and
+// catchup_recap_v1).
+func (s *Session) RecapPresentAckNegotiated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recapPresentAckV1
+}
+
+// HandleRecapPresented processes a client-to-Hub recap.presented confirmation
+// for the currently active grouped catch-up recap. It commits the frozen
+// presentation order at most once from a valid foreground signal matching
+// (epoch, recap_id, playback_id, generation), never accepts client-supplied
+// source IDs, and rejects stale, hidden, duplicate, or superseded signals
+// without side effects.
+func (s *Session) HandleRecapPresented(msg RecapPresentedMessage) error {
+	if err := msg.Validate(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
+		return err
+	}
+	if !s.recapPresentAckV1 {
+		return ErrRecapPresentAckNotNegotiated
+	}
+	pb := s.activePlayback
+	if pb == nil || pb.Kind != PlaybackKindCatchupRecap ||
+		pb.RecapID != msg.RecapID || pb.PlaybackID != msg.PlaybackID || pb.Generation != msg.Generation {
+		s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, "", msg.PlaybackID, "stale_recap_presented")
+		return nil
+	}
+	if !s.visible || s.inBackground {
+		s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, firstID(pb.MessageIDs), msg.PlaybackID, "hidden_recap_presented")
+		return nil
+	}
+	if pb.RecapSuperseded {
+		s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, firstID(pb.MessageIDs), msg.PlaybackID, "superseded_recap_presented")
+		return nil
+	}
+	if !pb.OrderedSlotsUnambiguous {
+		s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, firstID(pb.MessageIDs), msg.PlaybackID, "recap_slots_ambiguous")
+		return nil
+	}
+	if pb.RecapPresented {
+		return nil
+	}
+	pb.RecapPresented = true
+	s.recall.incompleteRecapEpoch = 0
+	s.commitRecapSourcesLocked(pb.RecapSources)
 	return nil
 }
 
@@ -2742,6 +2831,9 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 	if s.consumeCueAckLocked(ack) {
 		return nil
 	}
+	if s.consumeRecallAccessCancelledAckLocked(ack) {
+		return nil
+	}
 
 	pb := s.activePlayback
 	if pb == nil {
@@ -2804,6 +2896,10 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		finishedMsgIDs := pb.MessageIDs
 		finishedRecapID := pb.RecapID
 		finishedCaptionText := pb.CaptionText
+		finishedRecapPresented := pb.RecapPresented
+		finishedRecapSuperseded := pb.RecapSuperseded
+		finishedRecapSources := pb.RecapSources
+		finishedOrderedSlotsUnambiguous := pb.OrderedSlotsUnambiguous
 		s.activePlayback = nil
 
 		if finishedKind == PlaybackKindReceipt || finishedKind == PlaybackKindClarification {
@@ -2828,6 +2924,10 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			}
 			s.pruneRetainedRepliesLocked()
 		} else if finishedKind == PlaybackKindCatchupRecap {
+			if !finishedRecapPresented && !finishedRecapSuperseded && finishedOrderedSlotsUnambiguous {
+				s.recall.incompleteRecapEpoch = 0
+				s.commitRecapSourcesLocked(finishedRecapSources)
+			}
 			liveIDs := make([]string, 0, len(finishedMsgIDs))
 			for _, mid := range finishedMsgIDs {
 				if rec, ok := s.replies[mid]; ok && !rec.Completed && !rec.Dismissed {
@@ -3069,6 +3169,10 @@ var ErrAppReadinessNotNegotiated = errors.New("app_readiness_v1 not negotiated")
 // ErrAppReadinessAckNotNegotiated reports a sequenced app.readiness frame
 // (seq > 0) on a session that was not granted CapabilityAppReadinessAckV1.
 var ErrAppReadinessAckNotNegotiated = errors.New("app_readiness_ack_v1 not negotiated")
+
+// ErrRecapPresentAckNotNegotiated reports a recap.presented frame on a session
+// that was not granted CapabilityRecapPresentAckV1.
+var ErrRecapPresentAckNotNegotiated = errors.New("recap_present_ack_v1 not negotiated")
 
 func (s *Session) requireEpochAndReconciledLocked(epoch uint64) error {
 	if !s.connected || !s.reconciled {
@@ -4289,6 +4393,11 @@ func pcm16HasNonzeroSample(payload []byte) bool {
 func (s *Session) pumpPlaybackFramesLocked() {
 	pb := s.activePlayback
 	if pb == nil || !s.canEmitAudioLocked() {
+		return
+	}
+	if recallRefillHeldLocked(pb) {
+		// Cited sources are being re-authorized: credit waits for a
+		// completed affirmative result.
 		return
 	}
 	if pb.Kind != PlaybackKindCue &&
