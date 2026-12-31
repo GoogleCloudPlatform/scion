@@ -2187,4 +2187,265 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       expect(asOfNodes[0]!.textContent).toContain('Checked');
     });
   });
+
+  describe('Recall focus clearing on access_changed', () => {
+    const ACCESS_CHANGED_TEXT = 'That source is no longer available to you.';
+    const EXACT_TEXT = 'Mint for the patio. Keep it in the pot so it does not spread.';
+
+    async function mountFocusedCard(): Promise<{
+      el: ScionPageVoice;
+      ctrl: VoiceController;
+      sock: StubRecallSocket;
+    }> {
+      const { el, ctrl, sock } = await mount(undefined, ['recall', 'recall_focus_v1']);
+      sock.receive({
+        type: 'reply.card',
+        message_id: 'msg_p',
+        sender: 'garden-planner',
+        project: 'yard',
+        summary: EXACT_TEXT,
+        arrival_seq: 1,
+        playback_state: 'pending',
+      });
+      await el.updateComplete;
+      const discuss = el.shadowRoot!.querySelector<HTMLButtonElement>('[data-discuss="msg_p"]');
+      expect(discuss).not.toBeNull();
+      discuss!.click();
+      await el.updateComplete;
+      expect(ctrl.getState().focusedMessageId).toBe('msg_p');
+      expect(el.shadowRoot!.querySelector('[data-focus-bar]')?.textContent).toContain(
+        'Using this reply'
+      );
+      expect(discuss!.getAttribute('aria-pressed')).toBe('true');
+      return { el, ctrl, sock };
+    }
+
+    it('clears focus bar and aria-pressed on first-terminal access_changed without sources, shows one withdrawal message, sends nothing, and allows reselection', async () => {
+      const { el, ctrl, sock } = await mountFocusedCard();
+      const sentBefore = sock.sent.length;
+
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'user',
+        span_id: 'sp_u_ac1',
+        seq: 1,
+        text: 'What exactly did it say?',
+        final: true,
+        utterance_id: 'utt_ac_first',
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_ac_first',
+        request_id: 'r_ac_first',
+        state: 'checking',
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_ac_first',
+        request_id: 'r_ac_first',
+        state: 'access_changed',
+        answer_kind: 'recall',
+        as_of: '2026-12-22T22:41:00Z',
+      });
+      // Withdrawal itself emits zero outbound frames.
+      expect(sock.sent).toHaveLength(sentBefore);
+      sock.receive({
+        type: 'playback.start',
+        playback_id: 'pb_ac_first',
+        stream_id: 2,
+        generation: 2,
+        kind: 'receipt',
+        audio: defaultAudioFormat(),
+        total_frames: 0,
+        start_seq: 0,
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_ac1',
+        seq: 2,
+        text: ACCESS_CHANGED_TEXT,
+        final: true,
+        playback_id: 'pb_ac_first',
+        generation: 2,
+        request_id: 'r_ac_first',
+        utterance_id: 'utt_ac_first',
+      });
+      sock.receive({
+        type: 'playback.end',
+        playback_id: 'pb_ac_first',
+        generation: 2,
+        reason: 'generated',
+        last_sent_seq: -1,
+      });
+      await el.updateComplete;
+
+      const root = el.shadowRoot!;
+      expect(ctrl.getState().focusedMessageId).toBeNull();
+      expect(ctrl.getState().focusNotice).toBeNull();
+      expect(root.querySelector('[data-focus-bar]')).toBeNull();
+      expect(root.querySelector('[data-in-focus]')).toBeNull();
+      expect(root.querySelector('[data-discuss="msg_p"]')?.getAttribute('aria-pressed')).toBe(
+        'false'
+      );
+
+      // Exactly one withdrawal message shown in the turn; no second notice in focus bar.
+      const turn = root.querySelector<HTMLElement>('[data-utterance-id="utt_ac_first"]')!;
+      expect(turn.querySelector('[data-answer-copy]')?.textContent?.trim()).toBe(
+        ACCESS_CHANGED_TEXT
+      );
+      expect(turn.textContent!.split(ACCESS_CHANGED_TEXT).length - 1).toBe(1);
+      expect(root.querySelectorAll('[data-answer-copy]')).toHaveLength(1);
+      // Only playback.ack (from receipt playback.end) may be emitted; zero card.action or other frames.
+      const extraSent = sock.sent
+        .slice(sentBefore)
+        .map((raw) => JSON.parse(raw) as { type: string })
+        .filter((m) => m.type !== 'playback.ack');
+      expect(extraSent).toEqual([]);
+
+      // Explicit reselection after withdrawal works normally.
+      root.querySelector<HTMLButtonElement>('[data-discuss="msg_p"]')!.click();
+      await el.updateComplete;
+      expect(ctrl.getState().focusedMessageId).toBe('msg_p');
+      expect(root.querySelector('[data-focus-bar]')?.textContent).toContain('Using this reply');
+      expect(root.querySelector('[data-discuss="msg_p"]')?.getAttribute('aria-pressed')).toBe(
+        'true'
+      );
+      expect(sock.cardActions().at(-1)).toMatchObject({
+        type: 'card.action',
+        action: 'focus',
+        message_id: 'msg_p',
+      });
+    });
+
+    it('clears focus bar and aria-pressed on mid-playback access_changed with one withdrawal message and zero outbound sends', async () => {
+      const { el, ctrl, sock } = await mountFocusedCard();
+
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'user',
+        span_id: 'sp_u_ac2',
+        seq: 1,
+        text: 'What exactly did it say?',
+        final: true,
+        utterance_id: 'utt_ac_mid',
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_ac_mid',
+        request_id: 'r_ac_mid',
+        state: 'verified',
+        answer_kind: 'recall',
+        as_of: '2026-12-22T22:41:00Z',
+        sources: [
+          {
+            ref: 's_msg_p',
+            kind: 'reply',
+            label: 'garden-planner · yard',
+            agent: 'garden-planner',
+            project: 'yard',
+            recorded_at: '2026-12-22T22:10:00Z',
+            heard: 'unheard',
+            card_ref: { message_id: 'msg_p', kind: 'reply' },
+          },
+        ],
+      });
+      sock.receive({
+        type: 'playback.start',
+        playback_id: 'pb_ac_mid',
+        stream_id: 2,
+        generation: 2,
+        kind: 'receipt',
+        audio: defaultAudioFormat(),
+        total_frames: 0,
+        start_seq: 0,
+      });
+      sock.receive({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'sp_a_ac2',
+        seq: 2,
+        text: EXACT_TEXT,
+        final: true,
+        playback_id: 'pb_ac_mid',
+        generation: 2,
+        request_id: 'r_ac_mid',
+        utterance_id: 'utt_ac_mid',
+      });
+      await el.updateComplete;
+      expect(ctrl.getState().focusedMessageId).toBe('msg_p');
+
+      const sentBefore = sock.sent.length;
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_ac_mid',
+        request_id: 'r_ac_mid',
+        state: 'access_changed',
+        answer_kind: 'recall',
+        as_of: '2026-12-22T22:41:05Z',
+      });
+      sock.receive({
+        type: 'playback.end',
+        playback_id: 'pb_ac_mid',
+        generation: 2,
+        reason: 'cancelled',
+        last_sent_seq: -1,
+      });
+      await el.updateComplete;
+
+      const root = el.shadowRoot!;
+      expect(ctrl.getState().focusedMessageId).toBeNull();
+      expect(ctrl.getState().focusNotice).toBeNull();
+      expect(root.querySelector('[data-focus-bar]')).toBeNull();
+      expect(root.querySelector('[data-in-focus]')).toBeNull();
+      expect(root.querySelector('[data-discuss="msg_p"]')?.getAttribute('aria-pressed')).toBe(
+        'false'
+      );
+      const turn = root.querySelector<HTMLElement>('[data-utterance-id="utt_ac_mid"]')!;
+      expect(turn.querySelector('[data-answer-copy]')?.textContent?.trim()).toBe(
+        ACCESS_CHANGED_TEXT
+      );
+      expect(turn.textContent!.split(ACCESS_CHANGED_TEXT).length - 1).toBe(1);
+      expect(root.querySelectorAll('[data-answer-copy]')).toHaveLength(1);
+      expect(turn.querySelector('[data-full-read-indicator]')).toBeNull();
+      expect(sock.sent).toHaveLength(sentBefore);
+    });
+
+    it('keeps focus bar and aria-pressed intact across ordinary verified and unverified_fallback recall turns', async () => {
+      const { el, ctrl, sock } = await mountFocusedCard();
+
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_v_keep',
+        state: 'verified',
+        answer_kind: 'recall',
+        as_of: '2026-12-22T22:41:00Z',
+        sources: [
+          {
+            ref: 's_msg_p',
+            kind: 'reply',
+            label: 'garden-planner · yard',
+            recorded_at: '2026-12-22T22:10:00Z',
+            card_ref: { message_id: 'msg_p', kind: 'reply' },
+          },
+        ],
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_fb_keep',
+        state: 'unverified_fallback',
+        answer_kind: 'recall',
+        as_of: '2026-12-22T22:42:00Z',
+        sources: [],
+      });
+      await el.updateComplete;
+
+      const root = el.shadowRoot!;
+      expect(ctrl.getState().focusedMessageId).toBe('msg_p');
+      expect(root.querySelector('[data-focus-bar]')?.textContent).toContain('Using this reply');
+      expect(root.querySelector('[data-discuss="msg_p"]')?.getAttribute('aria-pressed')).toBe(
+        'true'
+      );
+    });
+  });
 });

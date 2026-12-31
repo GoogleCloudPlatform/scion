@@ -616,6 +616,150 @@ describe('VoiceController recall behaviour', () => {
     });
   });
 
+  describe('focus clears on accepted access_changed', () => {
+    const readyAgain = (s: MockSocket, epoch: number, capabilities: string[]) =>
+      s.receive({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_1',
+        epoch,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['spoken_confirm_v1', ...capabilities],
+      });
+
+    it('clears focusedMessageId and focusNotice on first-terminal access_changed without sources and emits no frame', async () => {
+      const c = harness();
+      const s = await connect(c, ['recall_focus_v1']);
+      c.focusCard('m1');
+      expect(c.getState().focusedMessageId).toBe('m1');
+
+      const sentBefore = s.sent.length;
+      s.receive(answer('checking', { utterance_id: 'u_first' }));
+      s.receive(answer('access_changed', { utterance_id: 'u_first', answer_kind: 'recall' }));
+
+      expect(c.getState().focusedMessageId).toBeNull();
+      expect(c.getState().focusNotice).toBeNull();
+      expect(s.sent).toHaveLength(sentBefore);
+
+      // Also clears an existing focusNotice without adding a second notice or emitting frames.
+      c.focusCard('m1');
+      s.receive({
+        v: 1,
+        type: 'session.error',
+        code: 'focus_unavailable',
+        message: 'refused',
+        recoverable: true,
+      });
+      expect(c.getState().focusNotice).toBe("Couldn't use this reply.");
+      const sentBeforeNoticeClear = s.sent.length;
+      s.receive(answer('access_changed', { utterance_id: 'u_notice', answer_kind: 'recall' }));
+      expect(c.getState().focusedMessageId).toBeNull();
+      expect(c.getState().focusNotice).toBeNull();
+      expect(s.sent).toHaveLength(sentBeforeNoticeClear);
+    });
+
+    it('clears focusedMessageId and focusNotice on mid-playback access_changed replacing verified without emitting frames', async () => {
+      const c = harness();
+      const s = await connect(c, ['recall_focus_v1']);
+      c.focusCard('m1');
+      s.receive(
+        answer('verified', {
+          utterance_id: 'u_mid',
+          answer_kind: 'recall',
+          sources: [
+            {
+              ref: 's1',
+              kind: 'reply',
+              label: 'Designer · Alpha',
+              recorded_at: '2026-12-22T22:10:00Z',
+              card_ref: { message_id: 'm1', kind: 'reply' },
+            },
+          ],
+        })
+      );
+      expect(c.getState().focusedMessageId).toBe('m1');
+
+      const sentBefore = s.sent.length;
+      s.receive(answer('access_changed', { utterance_id: 'u_mid', answer_kind: 'recall' }));
+
+      expect(c.getState().focusedMessageId).toBeNull();
+      expect(c.getState().focusNotice).toBeNull();
+      expect(s.sent).toHaveLength(sentBefore);
+    });
+
+    it('does not clear a fresh selection on stale-epoch, superseded, or duplicate access_changed', async () => {
+      const c = harness();
+      const s = await connect(c, ['recall_focus_v1']);
+
+      // 1. Superseded checking lookup: user stops checking, selects m1, then late access_changed arrives.
+      s.receive(answer('checking', { utterance_id: 'u_superseded', answer_kind: 'recall' }));
+      c.stopAllCardAndCheckingActivity('user_stop');
+      c.focusCard('m1');
+      expect(c.getState().focusedMessageId).toBe('m1');
+      s.receive(answer('access_changed', { utterance_id: 'u_superseded', answer_kind: 'recall' }));
+      expect(c.getState().focusedMessageId).toBe('m1');
+
+      // 2. Duplicate access_changed: first clears m1, user explicitly reselects m2, duplicate for same utterance cannot clear m2.
+      s.receive(answer('access_changed', { utterance_id: 'u_dup', answer_kind: 'recall' }));
+      expect(c.getState().focusedMessageId).toBeNull();
+      const actionsBeforeReselect = s.actions().length;
+      c.focusCard('m2');
+      expect(c.getState().focusedMessageId).toBe('m2');
+      expect(s.actions()).toHaveLength(actionsBeforeReselect + 1);
+      expect(s.actions().at(-1)).toMatchObject({ action: 'focus', message_id: 'm2' });
+
+      const sentBeforeDup = s.sent.length;
+      s.receive(answer('access_changed', { utterance_id: 'u_dup', answer_kind: 'recall' }));
+      expect(c.getState().focusedMessageId).toBe('m2');
+      expect(s.sent).toHaveLength(sentBeforeDup);
+
+      // 3. Stale-epoch access_changed: advance to epoch 2, select m3, then epoch-1 access_changed arrives.
+      readyAgain(s, 2, ['recall_focus_v1']);
+      c.focusCard('m3');
+      expect(c.getState().focusedMessageId).toBe('m3');
+      s.receive(
+        answer('access_changed', { utterance_id: 'u_stale_e1', epoch: 1, answer_kind: 'recall' })
+      );
+      expect(c.getState().focusedMessageId).toBe('m3');
+    });
+
+    it('keeps focus intact on ordinary verified and unverified_fallback answers', async () => {
+      const c = harness();
+      const s = await connect(c, ['recall_focus_v1']);
+      c.focusCard('m1');
+      s.receive(
+        answer('verified', {
+          utterance_id: 'u_v',
+          answer_kind: 'recall',
+          sources: [
+            {
+              ref: 's1',
+              kind: 'reply',
+              label: 'Designer · Alpha',
+              recorded_at: '2026-12-22T22:10:00Z',
+              card_ref: { message_id: 'm1', kind: 'reply' },
+            },
+          ],
+        })
+      );
+      expect(c.getState().focusedMessageId).toBe('m1');
+
+      s.receive(
+        answer('unverified_fallback', {
+          utterance_id: 'u_fb',
+          answer_kind: 'recall',
+          sources: [],
+        })
+      );
+      expect(c.getState().focusedMessageId).toBe('m1');
+      expect(c.getState().focusNotice).toBeNull();
+    });
+  });
+
   it('stopAllCardAndCheckingActivity cancels pending checking lookups without starting capture while stopPlayback remains audio-only', async () => {
     const c = harness();
     const s = await connect(c);
