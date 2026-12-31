@@ -430,10 +430,8 @@ func TestAuthRefreshWatcher_SymlinkRefusedAndErrorBackoff(t *testing.T) {
 	if fc.calls.Load() != 1 {
 		t.Fatalf("during backoff calls=%d, want 1", fc.calls.Load())
 	}
-	// After 1m backoff expires -> retries once (and backs off to 2m).
+	// After 1m backoff expires -> retries once without any file rewrite (and backs off to 2m).
 	now = now.Add(31 * time.Second)
-	// Touch mtime so stat change isn't skipped.
-	_ = os.WriteFile(target, []byte(`{"tokens":{"access_token":"v2b"}}`), 0600)
 	w.CheckOnce(context.Background())
 	if fc.calls.Load() != 2 {
 		t.Fatalf("after backoff calls=%d, want 2", fc.calls.Load())

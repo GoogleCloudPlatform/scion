@@ -264,16 +264,20 @@ func (w *authRefreshWatcher) CheckOnce(ctx context.Context) {
 		if t.hasStat && info.ModTime().Equal(t.lastModTime) && info.Size() == t.lastSize {
 			continue
 		}
-		t.hasStat = true
-		t.lastModTime = info.ModTime()
-		t.lastSize = info.Size()
+		recordStat := func() {
+			t.hasStat = true
+			t.lastModTime = info.ModTime()
+			t.lastSize = info.Size()
+		}
 
 		sum := sha256.Sum256(data)
 		shaHex := hex.EncodeToString(sum[:])
 		if shaHex == t.LastSHA256 {
+			recordStat()
 			continue
 		}
 		if !isValidJSONObject(data) {
+			recordStat()
 			log.Warn("Auth-refresh watcher: skipping non-JSON credential file (key=%s)", t.Key)
 			continue
 		}
@@ -288,6 +292,7 @@ func (w *authRefreshWatcher) CheckOnce(ctx context.Context) {
 			continue
 		}
 		if res.Conflict {
+			recordStat()
 			t.Paused = true
 			t.backoff = 0
 			t.nextRetryAt = time.Time{}
@@ -296,6 +301,7 @@ func (w *authRefreshWatcher) CheckOnce(ctx context.Context) {
 			continue
 		}
 
+		recordStat()
 		t.BaseVersion = res.Version
 		t.LastSHA256 = shaHex
 		t.backoff = 0
