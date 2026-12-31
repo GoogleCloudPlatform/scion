@@ -68,6 +68,7 @@ async function selectOverflowItem(page: Page, itemSelector: string): Promise<voi
   await trigger.click();
   await expect(dropdown).toHaveAttribute('open', '');
   await expect(item).toBeVisible();
+  await expect(item).not.toHaveAttribute('disabled', '');
   await item.click();
   await expect(dropdown).not.toHaveAttribute('open', '');
 }
@@ -1282,9 +1283,7 @@ test.describe('version menu on phone widths', () => {
       await expect(editor(page)).toBeFocused();
       await settleAfterFocus(page);
       await page.keyboard.type('X');
-      const saveBtn = toolbar(page).locator('.g-review-actions sl-button.save-draft-btn');
-      await expect(saveBtn).not.toHaveAttribute('disabled', '');
-      await saveBtn.click();
+      await selectOverflowItem(page, 'sl-menu-item.save-draft-menu-item');
       await expect(toolbar(page).locator('.draft-status-icon')).toBeVisible();
 
       // Reopen the artifact detail view (outside review mode) so the header
