@@ -281,6 +281,114 @@ func TestFilterResolvedSecretsForResolvedAuth(t *testing.T) {
 	}
 }
 
+func TestFilterResolvedSecretsForResolvedAuth_AntigravityOAuthToken(t *testing.T) {
+	configKeys := map[string]struct{}{
+		"GEMINI_API_KEY":        {},
+		"GOOGLE_API_KEY":        {},
+		"GOOGLE_CLOUD_PROJECT":  {},
+		"GOOGLE_CLOUD_LOCATION": {},
+		"GOOGLE_CLOUD_REGION":   {},
+	}
+
+	baseSecrets := []api.ResolvedSecret{
+		{
+			Name:   "AGY_TOKEN",
+			Type:   "file",
+			Target: "~/.gemini/antigravity-cli/antigravity-oauth-token",
+			Value:  `{"refresh_token":"placeholder-refresh-token"}`,
+		},
+		{
+			Name:   "CUSTOM_AGY_FILE",
+			Type:   "file",
+			Target: "/home/scion/.gemini/antigravity-cli/antigravity-oauth-token",
+			Value:  `{"refresh_token":"placeholder-refresh-token"}`,
+		},
+		{
+			Name:   "GEMINI_API_KEY",
+			Type:   "environment",
+			Target: "GEMINI_API_KEY",
+			Value:  "placeholder-api-key",
+		},
+		{
+			Name:   "gcloud-adc",
+			Type:   "file",
+			Target: "/home/scion/.config/gcloud/application_default_credentials.json",
+			Value:  `{"type":"authorized_user"}`,
+		},
+		{
+			Name:   "NON_AUTH_FILE",
+			Type:   "file",
+			Target: "~/.config/app/settings.json",
+			Value:  "{}",
+		},
+	}
+
+	tests := []struct {
+		name     string
+		resolved *api.ResolvedAuth
+		wantKept []string
+		wantDrop []string
+	}{
+		{
+			name: "oauth-token keeps AGY_TOKEN and drops unused auth secrets",
+			resolved: &api.ResolvedAuth{
+				Method: "container-script",
+				Files: []api.FileMapping{
+					{ContainerPath: "~/.gemini/antigravity-cli/antigravity-oauth-token"},
+				},
+			},
+			wantKept: []string{"AGY_TOKEN", "CUSTOM_AGY_FILE", "NON_AUTH_FILE"},
+			wantDrop: []string{"GEMINI_API_KEY", "gcloud-adc"},
+		},
+		{
+			name: "api-key drops AGY_TOKEN and keeps GEMINI_API_KEY",
+			resolved: &api.ResolvedAuth{
+				Method: "container-script",
+				EnvVars: map[string]string{
+					"GEMINI_API_KEY": "placeholder-api-key",
+				},
+			},
+			wantKept: []string{"GEMINI_API_KEY", "NON_AUTH_FILE"},
+			wantDrop: []string{"AGY_TOKEN", "CUSTOM_AGY_FILE", "gcloud-adc"},
+		},
+		{
+			name: "vertex-ai drops AGY_TOKEN and keeps gcloud-adc",
+			resolved: &api.ResolvedAuth{
+				Method: "container-script",
+				EnvVars: map[string]string{
+					"GOOGLE_CLOUD_PROJECT":  "my-project",
+					"GOOGLE_CLOUD_LOCATION": "us-central1",
+				},
+				Files: []api.FileMapping{
+					{ContainerPath: "~/.config/gcloud/application_default_credentials.json"},
+				},
+			},
+			wantKept: []string{"gcloud-adc", "NON_AUTH_FILE"},
+			wantDrop: []string{"AGY_TOKEN", "CUSTOM_AGY_FILE", "GEMINI_API_KEY"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			filtered := filterResolvedSecretsForResolvedAuth(baseSecrets, tc.resolved, configKeys)
+			got := make(map[string]struct{}, len(filtered))
+			for _, s := range filtered {
+				got[s.Name] = struct{}{}
+			}
+			for _, name := range tc.wantKept {
+				if _, ok := got[name]; !ok {
+					t.Errorf("expected secret %q to be kept; got %v", name, got)
+				}
+			}
+			for _, name := range tc.wantDrop {
+				if _, ok := got[name]; ok {
+					t.Errorf("expected secret %q to be dropped; got %v", name, got)
+				}
+			}
+		})
+	}
+}
+
 func TestIsAuthEnvKey_GCPSharedKeys(t *testing.T) {
 	// GCP shared fields are always auth-related regardless of config
 	gcpKeys := []string{

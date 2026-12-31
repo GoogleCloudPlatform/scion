@@ -809,6 +809,17 @@ func TestOverlayFileSecrets(t *testing.T) {
 			},
 		},
 		{
+			name: "Antigravity OAuth token by target suffix",
+			secrets: []api.ResolvedSecret{
+				{Name: "my-agy-token", Type: "file", Target: "/home/agent/.gemini/antigravity-cli/antigravity-oauth-token"},
+			},
+			check: func(t *testing.T, auth api.AuthConfig) {
+				if auth.Files == nil || auth.Files["AntigravityAuthFile"] != "/home/agent/.gemini/antigravity-cli/antigravity-oauth-token" {
+					t.Errorf("Files[AntigravityAuthFile] = %q, want antigravity token path", auth.Files["AntigravityAuthFile"])
+				}
+			},
+		},
+		{
 			name: "non-file secrets are skipped",
 			secrets: []api.ResolvedSecret{
 				{Name: "gcloud-adc", Type: "environment", Target: "gcloud-adc", Value: "/some/path"},

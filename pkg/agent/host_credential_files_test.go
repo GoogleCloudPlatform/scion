@@ -328,4 +328,91 @@ func TestInjectHostCredentialFiles_AntigravityOAuthToken(t *testing.T) {
 			t.Fatalf("expected nothing injected, got %v / %+v", injected, opts.ResolvedSecrets)
 		}
 	})
+
+	t.Run("explicit api-key and vertex-ai drop injected host AGY_TOKEN while oauth-token keeps it", func(t *testing.T) {
+		data, err := fs.ReadFile(harnessesEmbed.FS, "antigravity/config.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := config.ParseHarnessConfigYAML(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := harness.NewContainerScriptHarness(t.TempDir(), entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		configKeys := configAuthEnvKeySet(meta)
+
+		cases := []struct {
+			name         string
+			harnessAuth  string
+			extraEnv     map[string]string
+			extraSecrets []api.ResolvedSecret
+			wantAGYToken bool
+		}{
+			{
+				name:         "oauth-token keeps injected AGY_TOKEN",
+				harnessAuth:  "oauth-token",
+				wantAGYToken: true,
+			},
+			{
+				name:        "api-key drops injected AGY_TOKEN",
+				harnessAuth: "api-key",
+				extraEnv:    map[string]string{"GEMINI_API_KEY": "placeholder-api-key"},
+				extraSecrets: []api.ResolvedSecret{
+					{Name: "GEMINI_API_KEY", Type: "environment", Target: "GEMINI_API_KEY", Value: "placeholder-api-key"},
+				},
+				wantAGYToken: false,
+			},
+			{
+				name:        "vertex-ai drops injected AGY_TOKEN",
+				harnessAuth: "vertex-ai",
+				extraEnv: map[string]string{
+					"GOOGLE_CLOUD_PROJECT":  "test-project",
+					"GOOGLE_CLOUD_LOCATION": "us-central1",
+				},
+				extraSecrets: []api.ResolvedSecret{
+					{
+						Name:   "gcloud-adc",
+						Type:   "file",
+						Target: "~/.config/gcloud/application_default_credentials.json",
+						Value:  `{"type":"authorized_user"}`,
+					},
+				},
+				wantAGYToken: false,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				opts := &api.StartOptions{
+					BrokerMode:          true,
+					HostCredentialFiles: true,
+					HarnessAuth:         tc.harnessAuth,
+					ResolvedSecrets:     append([]api.ResolvedSecret(nil), tc.extraSecrets...),
+				}
+				injectHostCredentialFiles(opts, meta, home)
+
+				auth := harness.GatherAuthWithEnv(tc.extraEnv, false, meta)
+				harness.OverlayFileSecrets(&auth, opts.ResolvedSecrets, meta)
+				auth.SelectedType = tc.harnessAuth
+
+				resolved, err := h.ResolveAuth(auth)
+				if err != nil {
+					t.Fatalf("ResolveAuth(%s): %v", tc.harnessAuth, err)
+				}
+				filtered := filterResolvedSecretsForResolvedAuth(opts.ResolvedSecrets, resolved, configKeys)
+				hasAGY := false
+				for _, s := range filtered {
+					if s.Name == "AGY_TOKEN" {
+						hasAGY = true
+					}
+				}
+				if hasAGY != tc.wantAGYToken {
+					t.Fatalf("AGY_TOKEN present after filtering for %s = %t, want %t (filtered=%+v)", tc.harnessAuth, hasAGY, tc.wantAGYToken, filtered)
+				}
+			})
+		}
+	})
 }

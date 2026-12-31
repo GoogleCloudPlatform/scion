@@ -497,6 +497,9 @@ func hasCompetingFallbackAuth(key string, cfg RunConfig, prePlaceholderEnv map[s
 		if hasStagedOrMapped("GEMINI_OAUTH_CREDS", "/.gemini/oauth_creds.json") {
 			return true
 		}
+		if hasStagedOrMapped("AGY_TOKEN", "/.gemini/antigravity-cli/antigravity-oauth-token") {
+			return true
+		}
 	}
 	return false
 }
