@@ -117,7 +117,6 @@ import { stateManager } from '../../client/state.js';
 import {
   buildUnifiedInteractions,
   isSpokenTextMateriallyDifferent,
-  resolveAuthorizedParentHref,
   type UnifiedInteractionItem,
   type UnifiedProactiveInteraction,
   type UnifiedReplyInteraction,
@@ -5596,19 +5595,11 @@ export class ScionPageVoice extends LitElement {
               `
             : nothing}
           ${(() => {
-            const parentId =
-              entry.linkedQuestion?.messageId?.trim() || card.reply_to_message_id?.trim() || '';
-            const parentHref = resolveAuthorizedParentHref({
-              ownMessageId: card.message_id,
-              parentMessageId: parentId,
-              safeLink,
-            });
-            const genericThreadHref =
-              !parentHref && safeLink
-                ? safeLink
-                : !parentHref && coalescedUpdate
-                  ? buildUpdateThreadHref(coalescedUpdate, '/voice')
-                  : null;
+            const genericThreadHref = safeLink
+              ? safeLink
+              : coalescedUpdate
+                ? buildUpdateThreadHref(coalescedUpdate, '/voice')
+                : null;
             return html`
               ${coalescedUpdate?.decision_id
                 ? html`<a
@@ -5616,20 +5607,6 @@ export class ScionPageVoice extends LitElement {
                     href=${buildUpdateDecisionHref(coalescedUpdate, '/voice')}
                     data-review-decision=${coalescedUpdate.id}
                     >Review decision</a
-                  >`
-                : nothing}
-              ${parentHref
-                ? html`<a
-                    class="card-link"
-                    href=${parentHref}
-                    data-in-reply-to=${card.message_id}
-                    @click=${(e: MouseEvent): void =>
-                      this.handleSourceChatLinkClick(
-                        e,
-                        parentHref,
-                        `[data-in-reply-to="${CSS.escape(card.message_id)}"]`
-                      )}
-                    >In reply to</a
                   >`
                 : nothing}
               ${!isPlayed ||

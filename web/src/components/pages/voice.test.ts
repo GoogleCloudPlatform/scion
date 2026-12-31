@@ -3554,4 +3554,149 @@ describe('<scion-page-voice>', () => {
       expect(hint).not.toMatch(/reading your message back|sends only by voice/i);
     });
   });
+
+  describe('In reply to suppression before Hub sourceRef authorization', () => {
+    it('suppresses inferred [data-in-reply-to] on non-self reply_to_message_id with /chat/ safeLink and preserves Open conversation in More', async () => {
+      const { el, controller, sockets } = await mountPage();
+      await controller.connect();
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.card',
+          epoch: 1,
+          message_id: 'msg-reply-nonself',
+          reply_to_message_id: 'msg-parent-other',
+          sender: 'Aspen',
+          project: 'Orchard',
+          summary: 'Non-self reply with chat link.',
+          link: '/chat/conv-orchard',
+          arrival_seq: 1,
+          playback_state: 'pending',
+        })
+      );
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.querySelector('[data-reply-card="msg-reply-nonself"]')).not.toBeNull();
+      expect(root.querySelectorAll('[data-in-reply-to]')).toHaveLength(0);
+      const openThread = root.querySelector<HTMLAnchorElement>(
+        '[data-open-thread="msg-reply-nonself"]'
+      );
+      expect(openThread).not.toBeNull();
+      expect(openThread!.getAttribute('href')).toBe('/chat/conv-orchard');
+      expect(openThread!.textContent!.trim()).toBe('Open conversation');
+    });
+
+    it('suppresses inferred [data-in-reply-to] on a linkedQuestion reply with /chat/ safeLink and preserves Open conversation in More', async () => {
+      const { el, controller, sockets } = await mountPage();
+      await controller.connect();
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req-linked-1',
+          outcome: 'accepted',
+          message_id: 'msg-disp-linked',
+          recipient: 'Aspen',
+          project: 'Orchard',
+        })
+      );
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.card',
+          epoch: 1,
+          message_id: 'msg-reply-linked',
+          reply_to_message_id: 'msg-disp-linked',
+          sender: 'Aspen',
+          project: 'Orchard',
+          summary: 'Correlated reply with linkedQuestion.',
+          link: '/chat/conv-orchard',
+          arrival_seq: 1,
+          playback_state: 'pending',
+        })
+      );
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.querySelector('[data-linked-question="msg-disp-linked"]')).not.toBeNull();
+      expect(root.querySelectorAll('[data-in-reply-to]')).toHaveLength(0);
+      const openThread = root.querySelector<HTMLAnchorElement>(
+        '[data-open-thread="msg-reply-linked"]'
+      );
+      expect(openThread).not.toBeNull();
+      expect(openThread!.getAttribute('href')).toBe('/chat/conv-orchard');
+    });
+
+    it('suppresses inferred [data-in-reply-to] after REST hydration for both reply_to_message_id and linkedQuestion rows', async () => {
+      repliesResponder = () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              delegateId: 'del-synth-1',
+              revision: 2,
+              total_pending_count: 2,
+              replies: [
+                {
+                  id: 'rep-hyd-1',
+                  messageId: 'msg-hyd-linked',
+                  replyToMessageId: 'msg-hyd-disp',
+                  senderAgentSlug: 'Aspen',
+                  projectSlug: 'Orchard',
+                  body: 'Hydrated reply with linked dispatch.',
+                  link: '/chat/conv-orchard',
+                  state: 'pending',
+                  createdAt: '2026-12-31T08:01:00Z',
+                  created_revision: 1,
+                  updated_revision: 1,
+                },
+                {
+                  id: 'rep-hyd-2',
+                  messageId: 'msg-hyd-nonself',
+                  replyToMessageId: 'msg-hyd-parent-other',
+                  senderAgentSlug: 'Birch',
+                  projectSlug: 'Orchard',
+                  body: 'Hydrated reply with non-self parent ID.',
+                  link: '/chat/conv-orchard',
+                  state: 'pending',
+                  createdAt: '2026-12-31T08:00:00Z',
+                  created_revision: 1,
+                  updated_revision: 1,
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      interactionsResponder = () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              delegateId: 'del-synth-1',
+              revision: 2,
+              dispatches: [
+                {
+                  messageId: 'msg-hyd-disp',
+                  accepted: true,
+                  recipientSlug: 'Aspen',
+                  projectSlug: 'Orchard',
+                  dispatchedAt: '2026-12-31T08:00:30Z',
+                },
+              ],
+              completedReplies: [],
+            }),
+            { status: 200 }
+          )
+        );
+
+      const { el } = await mountPage();
+      await vi.waitFor(() => {
+        expect(el.shadowRoot!.querySelector('[data-reply-card="msg-hyd-linked"]')).not.toBeNull();
+        expect(el.shadowRoot!.querySelector('[data-reply-card="msg-hyd-nonself"]')).not.toBeNull();
+      });
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.querySelector('[data-linked-question="msg-hyd-disp"]')).not.toBeNull();
+      expect(root.querySelectorAll('[data-in-reply-to]')).toHaveLength(0);
+    });
+  });
 });

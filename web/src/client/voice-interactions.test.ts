@@ -21,7 +21,6 @@ import {
   isProactiveUpdatePending,
   isProactiveUpdateUnread,
   isSpokenTextMateriallyDifferent,
-  resolveAuthorizedParentHref,
 } from './voice-interactions.js';
 import type { VoiceProactiveUpdate } from './voice-proactive.js';
 
@@ -391,53 +390,6 @@ describe('buildUnifiedInteractions', () => {
     ]);
     expect(proj.items[1].kind).toBe('sent');
     expect(proj.pendingCount).toBe(0);
-  });
-
-  it('resolves "In reply to" ONLY for an authorized parent differing from own ID and suppresses unlinked/removed/self cases', () => {
-    expect(
-      resolveAuthorizedParentHref({
-        ownMessageId: 'msg-reply-2',
-        parentMessageId: 'msg-parent-1',
-        safeLink: '/chat/conv-orchard',
-      })
-    ).toBe('/chat/conv-orchard?messageId=msg-parent-1&returnTo=%2Fvoice#msg-msg-parent-1');
-
-    // No parent -> suppressed.
-    expect(
-      resolveAuthorizedParentHref({
-        ownMessageId: 'msg-reply-2',
-        parentMessageId: null,
-        safeLink: '/chat/conv-orchard',
-      })
-    ).toBeNull();
-
-    // Parent equals own ID -> suppressed (not a parent).
-    expect(
-      resolveAuthorizedParentHref({
-        ownMessageId: 'msg-same',
-        parentMessageId: 'msg-same',
-        safeLink: '/chat/conv-orchard',
-      })
-    ).toBeNull();
-
-    // Removed/revoked parent -> suppressed.
-    expect(
-      resolveAuthorizedParentHref({
-        ownMessageId: 'msg-reply-2',
-        parentMessageId: 'msg-parent-1',
-        parentRemovedOrRevoked: true,
-        safeLink: '/chat/conv-orchard',
-      })
-    ).toBeNull();
-
-    // Non-chat link -> suppressed.
-    expect(
-      resolveAuthorizedParentHref({
-        ownMessageId: 'msg-reply-2',
-        parentMessageId: 'msg-parent-1',
-        safeLink: '/projects/123',
-      })
-    ).toBeNull();
   });
 
   it('detects materially different spoken text vs punctuation/case-only differences', () => {

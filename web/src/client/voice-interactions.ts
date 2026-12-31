@@ -162,33 +162,6 @@ export function isSpokenTextMateriallyDifferent(body: string, spoken: string): b
   return normBody !== normSpoken;
 }
 
-export interface AuthorizedParentLinkInput {
-  readonly ownMessageId: string;
-  readonly parentMessageId?: string | null;
-  readonly parentRemovedOrRevoked?: boolean;
-  readonly safeLink?: string | null;
-  readonly conversationPath?: string | null;
-}
-
-/**
- * Resolves the exact authorized "In reply to" permalink ONLY when a proven
- * parent message ID exists, differs from the item's own message ID, and is not
- * removed or revoked. Never falls back to a generic DM or unlinked thread.
- */
-export function resolveAuthorizedParentHref(input: AuthorizedParentLinkInput): string | null {
-  if (input.parentRemovedOrRevoked) return null;
-  const parentId = input.parentMessageId?.trim() || '';
-  const ownId = input.ownMessageId?.trim() || '';
-  if (!parentId || parentId === ownId) return null;
-  const base = input.conversationPath?.trim() || input.safeLink?.trim() || '';
-  if (!base || !base.startsWith('/chat/')) return null;
-  const [pathOnly, existingQuery] = base.split('#')[0].split('?');
-  const params = new URLSearchParams(existingQuery ?? '');
-  params.set('messageId', parentId);
-  params.set('returnTo', '/voice');
-  return `${pathOnly}?${params.toString()}#msg-${encodeURIComponent(parentId)}`;
-}
-
 /**
  * Builds the unified newest-first chronological Interactions projection from
  * delegate reply lists and legacy proactive agent updates.
