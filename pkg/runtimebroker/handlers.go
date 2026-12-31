@@ -6960,11 +6960,17 @@ const scionTokenDirScript = `{ d="$(getent passwd scion 2>/dev/null | cut -d: -f
 	`TOKEN_DIR="$d/.scion"; }`
 
 // scionTokenWriteCmd returns the in-container command that writes the agent
-// token (read from stdin) to the scion user's token file via temp+rename.
+// token (read from stdin) to the scion user's token file via temp+rename,
+// created mode 0600. It removes any leftover temp file first: one owned by
+// root cannot be opened for writing by the scion user, but the scion user
+// owns the directory and so can unlink it. The temp name stays fixed because
+// sciontool's stale-file cleanup and the home copy excludes know it by name.
 func scionTokenWriteCmd() []string {
 	return []string{"sh", "-c",
-		scionTokenDirScript + " && " +
+		"umask 077 && " +
+			scionTokenDirScript + " && " +
 			"mkdir -p \"$TOKEN_DIR\" && " +
+			"rm -f \"$TOKEN_DIR/scion-token.tmp\" && " +
 			"cat > \"$TOKEN_DIR/scion-token.tmp\" && " +
 			"mv \"$TOKEN_DIR/scion-token.tmp\" \"$TOKEN_DIR/scion-token\"",
 	}
@@ -6972,12 +6978,14 @@ func scionTokenWriteCmd() []string {
 
 // transportTokenWriteCmd returns the in-container command that writes the
 // transport token (read from stdin) to the scion user's transport token
-// file via temp+rename, created mode 0600.
+// file via temp+rename, created mode 0600. Like scionTokenWriteCmd, it removes
+// any leftover temp file first.
 func transportTokenWriteCmd() []string {
 	return []string{"sh", "-c",
 		"umask 077 && " +
 			scionTokenDirScript + " && " +
 			"mkdir -p \"$TOKEN_DIR\" && " +
+			"rm -f \"$TOKEN_DIR/transport-token.tmp\" && " +
 			"cat > \"$TOKEN_DIR/transport-token.tmp\" && " +
 			"mv \"$TOKEN_DIR/transport-token.tmp\" \"$TOKEN_DIR/transport-token\"",
 	}

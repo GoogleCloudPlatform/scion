@@ -101,6 +101,9 @@ func TestResetAuth_WritesTransportTokenWhenProvided(t *testing.T) {
 	if app.stdin != "app-value" || !strings.Contains(app.cmd, "scion-token") {
 		t.Errorf("first write = %+v, want agent token to scion-token", app)
 	}
+	if !strings.Contains(app.cmd, "umask 077") {
+		t.Errorf("agent token write must create the file 0600: %q", app.cmd)
+	}
 	if tr.stdin != "transport-value" || !strings.Contains(tr.cmd, "/transport-token\"") {
 		t.Errorf("second write = %+v, want transport token to transport-token", tr)
 	}
@@ -191,6 +194,91 @@ func TestScionTokenDirScript(t *testing.T) {
 	for _, c := range [][]string{scionTokenWriteCmd(), transportTokenWriteCmd()} {
 		if !strings.Contains(c[2], scionTokenDirScript) {
 			t.Errorf("write command does not use the shared TOKEN_DIR prelude: %q", c[2])
+		}
+	}
+}
+
+// TestTokenWriteCmds runs both reset-auth write commands with sh: the token
+// file must end up mode 0600 with the content from stdin, also when an earlier
+// write left a temp file that cannot be opened for writing.
+func TestTokenWriteCmds(t *testing.T) {
+	shPath, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not available")
+	}
+	for _, tc := range []struct {
+		file string
+		cmd  []string
+	}{
+		{"scion-token", scionTokenWriteCmd()},
+		{"transport-token", transportTokenWriteCmd()},
+	} {
+		for _, stale := range []bool{false, true} {
+			name := tc.file
+			if stale {
+				name += "/stale temp file"
+			}
+			t.Run(name, func(t *testing.T) {
+				home, bin := t.TempDir(), t.TempDir()
+				getent := "#!" + shPath + "\necho 'scion:x:1000:1000::" + home + ":/bin/sh'\n"
+				if err := os.WriteFile(filepath.Join(bin, "getent"), []byte(getent), 0755); err != nil {
+					t.Fatal(err)
+				}
+				dir := filepath.Join(home, ".scion")
+				tmp := filepath.Join(dir, tc.file+".tmp")
+				staleLink := filepath.Join(home, "stale")
+				if stale {
+					// Mode 0400 stands in for a root-owned 0600 file. Root can
+					// open it anyway, so a second link to the same file shows
+					// whether the command reused it.
+					if err := os.MkdirAll(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(tmp, []byte("stale"), 0400); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Link(tmp, staleLink); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				// Start from umask 022, whatever the test process has.
+				args := append([]string{"-c", `umask 022; exec "$@"`, "sh"}, tc.cmd...)
+				cmd := exec.Command(shPath, args...)
+				cmd.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+				cmd.Stdin = strings.NewReader("fresh-value")
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("write command failed: %v: %s", err, out)
+				}
+
+				path := filepath.Join(dir, tc.file)
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != "fresh-value" {
+					t.Errorf("token file = %q, want %q", got, "fresh-value")
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if perm := info.Mode().Perm(); perm != 0600 {
+					t.Errorf("token file mode = %o, want 600", perm)
+				}
+				if _, err := os.Lstat(tmp); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("temp file left behind: %v", err)
+				}
+				if stale {
+					old, err := os.ReadFile(staleLink)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(old) != "stale" {
+						t.Errorf("stale temp file was written into: %q", old)
+					}
+				}
+			})
 		}
 	}
 }
