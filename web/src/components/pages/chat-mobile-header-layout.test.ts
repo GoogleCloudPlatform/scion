@@ -173,6 +173,7 @@ describe('conversation header — consistent layout markup', () => {
     const desktopText = desktopConvName?.querySelector('.conv-text');
     expect(desktopText?.textContent?.trim()).toBe(name);
     expect(desktopBadge?.getAttribute('status')).toBe('working');
+    expect(desktopBadge?.hasAttribute('icon-only')).toBe(false);
     expect(Array.from(desktopConvName?.children ?? [])).toEqual([desktopBadge, desktopText]);
     const desktopContext = desktopHeader?.querySelector('.conv-agent-context');
     expect(
@@ -201,6 +202,7 @@ describe('conversation header — consistent layout markup', () => {
     const convText = convName?.querySelector('.conv-text');
     expect(convText?.textContent?.trim()).toBe(name);
     expect(statusBadge?.getAttribute('status')).toBe('working');
+    expect(statusBadge?.hasAttribute('icon-only')).toBe(true);
     expect(Array.from(convName?.children ?? [])).toEqual([statusBadge, convText]);
     expect(title?.querySelector('.conv-crumb')).toBeNull();
     expect(header?.textContent).not.toContain('🤖');
@@ -257,6 +259,7 @@ describe('conversation header — consistent layout markup', () => {
     expect(title?.querySelector('.hash')?.textContent?.trim()).toBe('#');
     expect(convName?.querySelector('.conv-text')?.textContent?.trim()).toBe('general');
     expect(statusBadge?.getAttribute('status')).toBe('working');
+    expect(statusBadge?.hasAttribute('icon-only')).toBe(false);
     expect(Array.from(title?.children ?? [])).toEqual([convName, statusBadge]);
     expect(header?.textContent).not.toContain('🤖');
     expect(header?.querySelector('.conv-agent-emoji')).toBeNull();
@@ -406,6 +409,7 @@ describe('conversation header — consistent layout markup', () => {
     const breadcrumb = context?.querySelector('.conv-agent-breadcrumb');
     expect(avatar).not.toBeNull();
     expect(statusBadge).not.toBeNull();
+    expect(statusBadge?.hasAttribute('icon-only')).toBe(true);
     expect(Array.from(title?.children ?? [])).toEqual([convName, avatar, statusBadge]);
     expect(Array.from(context?.children ?? [])).toEqual([breadcrumb]);
     expect(avatar?.getAttribute('size')).toBe('42');

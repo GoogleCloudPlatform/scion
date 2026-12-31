@@ -43,7 +43,8 @@ const TEST_AVATAR = {
 async function openAgentDM(
   page: Page,
   peerName = 'Coder One',
-  avatar?: Record<string, unknown>
+  avatar?: Record<string, unknown>,
+  agentOverrides?: Record<string, unknown>
 ): Promise<void> {
   await openChatRail(page, async (p) => {
     await p.route(/\/api\/v1\/chat\/spaces\/([^/]+)\/members/, (route) =>
@@ -59,6 +60,7 @@ async function openAgentDM(
               phase: 'running',
               activity: 'working',
               ...(avatar ? { avatar } : {}),
+              ...(agentOverrides ?? {}),
             },
           ],
         },
@@ -222,6 +224,9 @@ async function measureHeader(page: Page) {
     );
     const statusBadgeInner =
       statusBadgeEl?.shadowRoot?.querySelector<HTMLElement>('.badge') ?? null;
+    const statusLabelEl = statusBadgeInner?.querySelector<HTMLElement>('.label') ?? null;
+    const statusLabelRect = statusLabelEl?.getBoundingClientRect() ?? null;
+    const statusLabelCs = statusLabelEl ? getComputedStyle(statusLabelEl) : null;
     const groupAvatarEl = header.querySelector<HTMLElement>(
       '.conv-title > scion-agent-avatar.conv-hero-avatar'
     );
@@ -232,10 +237,13 @@ async function measureHeader(page: Page) {
     const groupAvatarRect = groupAvatarEl?.getBoundingClientRect() ?? null;
     const dmAvatarRect = dmAvatarEl?.getBoundingClientRect() ?? null;
     return {
+      compact: header.classList.contains('compact'),
       height: h.height,
       left: h.left,
       right: h.right,
+      paddingLeft: parseFloat(headerCs.paddingLeft),
       paddingRight: parseFloat(headerCs.paddingRight),
+      contentWidth: h.width - parseFloat(headerCs.paddingLeft) - parseFloat(headerCs.paddingRight),
       innerWidth: window.innerWidth,
       titleWidth: titleBox ? titleBox.getBoundingClientRect().width : null,
       titleTop: titleBox ? titleBox.getBoundingClientRect().top : null,
@@ -252,7 +260,17 @@ async function measureHeader(page: Page) {
           ? {
               status: statusBadgeEl.getAttribute('status'),
               iconOnly: statusBadgeInner?.classList.contains('icon-only') ?? false,
+              role: statusBadgeInner?.getAttribute('role') ?? null,
               ariaLabel: statusBadgeInner?.getAttribute('aria-label') ?? null,
+              labelText: statusLabelEl?.textContent?.trim() ?? null,
+              labelWidth: statusLabelRect?.width ?? 0,
+              labelHeight: statusLabelRect?.height ?? 0,
+              labelTruncated: statusLabelEl
+                ? statusLabelEl.clientWidth > 0 &&
+                  statusLabelEl.scrollWidth > statusLabelEl.clientWidth
+                : false,
+              labelTextOverflow: statusLabelCs?.textOverflow ?? null,
+              labelOverflow: statusLabelCs?.overflow ?? null,
               width: statusRect.width,
               height: statusRect.height,
               left: statusRect.left,
@@ -816,7 +834,16 @@ test.describe('agent DM header on a wide desktop', () => {
     expectOneLine(m.crumb, 'the project breadcrumb');
     expectOneLine(m.agentCrumb, 'the agent breadcrumb');
     expect(m.statusBadge?.status, 'agent status badge rendered').toBe('working');
-    expect(m.statusBadge?.iconOnly, 'agent status badge is icon-only').toBe(true);
+    expect(m.statusBadge?.iconOnly, 'desktop agent status badge shows icon plus state text').toBe(
+      false
+    );
+    expect(m.statusBadge?.labelText, 'desktop agent status badge renders state text').toBe(
+      'working'
+    );
+    expect(
+      m.statusBadge!.labelWidth,
+      'desktop badge state text has non-zero width'
+    ).toBeGreaterThan(0);
     expect(
       m.statusBadge!.right,
       'desktop DM activity badge sits immediately left of the agent name'
@@ -1112,9 +1139,30 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
     ).toBeLessThanOrEqual(withAvatar.titleRight! + 0.5);
 
     expect(withAvatar.statusBadge?.status, 'group activity badge rendered').toBe('working');
-    expect(withAvatar.statusBadge?.iconOnly, 'group activity badge is icon-only').toBe(true);
-    expect(withAvatar.statusBadge!.width, 'group icon-only badge is 24px wide').toBe(24);
-    expect(withAvatar.statusBadge!.height, 'group icon-only badge is 24px tall').toBe(24);
+    expect(withAvatar.statusBadge!.height, 'group activity badge is 24px tall').toBe(24);
+    if (phone) {
+      expect(withAvatar.statusBadge?.iconOnly, 'phone group activity badge is icon-only').toBe(
+        true
+      );
+      expect(withAvatar.statusBadge?.labelText, 'phone group badge hides state text').toBeNull();
+      expect(withAvatar.statusBadge!.width, 'phone group icon-only badge is 24px wide').toBe(24);
+    } else {
+      expect(
+        withAvatar.statusBadge?.iconOnly,
+        'desktop group activity badge shows icon plus state text'
+      ).toBe(false);
+      expect(withAvatar.statusBadge?.labelText, 'desktop group badge renders state text').toBe(
+        'working'
+      );
+      expect(
+        withAvatar.statusBadge!.labelWidth,
+        'desktop group badge state text has non-zero width'
+      ).toBeGreaterThan(0);
+      expect(
+        withAvatar.statusBadge!.width,
+        'desktop group badge is wider than 24px icon-only pill'
+      ).toBeGreaterThan(24);
+    }
     expect(
       withAvatar.statusBadge!.left,
       'group activity badge sits immediately right of the group avatar'
@@ -1191,9 +1239,25 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
     ).toBeGreaterThanOrEqual(24);
     expect(m.name!.truncated, 'long agent name truncates with ellipsis').toBe(true);
     expect(m.statusBadge?.status, 'DM activity badge rendered').toBe('working');
-    expect(m.statusBadge?.iconOnly, 'DM activity badge is icon-only').toBe(true);
-    expect(m.statusBadge!.width, 'DM icon-only badge is 24px wide').toBe(24);
-    expect(m.statusBadge!.height, 'DM icon-only badge is 24px tall').toBe(24);
+    expect(m.statusBadge!.height, 'DM activity badge is 24px tall').toBe(24);
+    if (phone) {
+      expect(m.statusBadge?.iconOnly, 'phone DM activity badge is icon-only').toBe(true);
+      expect(m.statusBadge?.labelText, 'phone DM badge hides state text').toBeNull();
+      expect(m.statusBadge!.width, 'phone DM icon-only badge is 24px wide').toBe(24);
+    } else {
+      expect(m.statusBadge?.iconOnly, 'desktop DM activity badge shows icon plus state text').toBe(
+        false
+      );
+      expect(m.statusBadge?.labelText, 'desktop DM badge renders state text').toBe('working');
+      expect(
+        m.statusBadge!.labelWidth,
+        'desktop DM badge state text has non-zero width'
+      ).toBeGreaterThan(0);
+      expect(
+        m.statusBadge!.width,
+        'desktop DM badge is wider than 24px icon-only pill'
+      ).toBeGreaterThan(24);
+    }
     expect(m.dmAvatar, 'DM hero avatar rendered').not.toBeNull();
     expect(
       m.statusBadge!.left,
@@ -1256,14 +1320,14 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
     }
   });
 
-  test('icon-only badge exposes accessible name, tooltip, focus ring, and 44x44px hit target, and Search works via More on compact and header button on desktop', async ({
+  test('header badge exposes accessible name, tooltip, focus ring, and 44x44px hit target on phone, and Search works via More on compact and header button on desktop', async ({
     page,
   }) => {
     const viewportWidth = page.viewportSize()?.width ?? 0;
     const phone = viewportWidth <= 768;
     await openAgentDM(page, 'Coder One', TEST_AVATAR);
 
-    // Verify icon-only badge accessibility, 44x44px ::before target, focus ring, and lazy tooltip.
+    // Verify badge accessibility, visible label on desktop vs 44x44px ::before target on phone, and lazy tooltip.
     const badgeMetrics = await page.locator('.v2-thread-header').evaluate((header) => {
       const host = header.querySelector<HTMLElement>(
         'scion-chat-header-status-badge.conv-agent-status'
@@ -1271,13 +1335,18 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       const inner = host?.shadowRoot?.querySelector<HTMLElement>('.badge');
       if (!host || !inner) return null;
       const rect = inner.getBoundingClientRect();
+      const labelEl = inner.querySelector<HTMLElement>('.label');
+      const labelRect = labelEl?.getBoundingClientRect() ?? null;
       const beforeCs = getComputedStyle(inner, '::before');
       const beforeWidth = parseFloat(beforeCs.width);
       const beforeHeight = parseFloat(beforeCs.height);
       return {
+        iconOnly: inner.classList.contains('icon-only'),
         role: inner.getAttribute('role'),
         tabIndex: inner.getAttribute('tabindex'),
         ariaLabel: inner.getAttribute('aria-label'),
+        labelText: labelEl?.textContent?.trim() ?? null,
+        labelWidth: labelRect?.width ?? 0,
         width: rect.width,
         height: rect.height,
         beforeWidth,
@@ -1285,13 +1354,25 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       };
     });
     expect(badgeMetrics).not.toBeNull();
-    expect(badgeMetrics!.role).toBe('img');
     expect(badgeMetrics!.tabIndex).toBe('0');
-    expect(badgeMetrics!.ariaLabel).toBe('working');
-    expect(badgeMetrics!.width).toBe(24);
     expect(badgeMetrics!.height).toBe(24);
-    expect(badgeMetrics!.beforeWidth).toBeGreaterThanOrEqual(44);
-    expect(badgeMetrics!.beforeHeight).toBeGreaterThanOrEqual(44);
+    if (phone) {
+      expect(badgeMetrics!.iconOnly).toBe(true);
+      expect(badgeMetrics!.role).toBe('img');
+      expect(badgeMetrics!.ariaLabel).toBe('working');
+      expect(badgeMetrics!.labelText).toBeNull();
+      expect(badgeMetrics!.width).toBe(24);
+      expect(badgeMetrics!.beforeWidth).toBeGreaterThanOrEqual(44);
+      expect(badgeMetrics!.beforeHeight).toBeGreaterThanOrEqual(44);
+    } else {
+      expect(badgeMetrics!.iconOnly).toBe(false);
+      expect(badgeMetrics!.role).toBeNull();
+      // Without an extended tooltip, visible text is the accessible name (no duplicate aria-label).
+      expect(badgeMetrics!.ariaLabel).toBeNull();
+      expect(badgeMetrics!.labelText).toBe('working');
+      expect(badgeMetrics!.labelWidth).toBeGreaterThan(0);
+      expect(badgeMetrics!.width).toBeGreaterThan(24);
+    }
 
     // Focusing the badge mounts and shows its hoisted tooltip with the full state text.
     await page
@@ -1317,5 +1398,160 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       await page.locator('.v2-thread-header sl-icon-button[label="Search messages"]').click();
       await expect(page.locator('scion-chat-search')).toBeVisible({ timeout: 5_000 });
     }
+  });
+
+  test('retained suspended label is visible on desktop, icon-only on phone, truncates long labels sanely, and preserves tooltip and accessible name in both modes', async ({
+    page,
+  }) => {
+    const viewportWidth = page.viewportSize()?.width ?? 0;
+    const phone = viewportWidth <= 768;
+    await openAgentDM(page, 'Coder One', TEST_AVATAR, {
+      phase: 'suspended',
+      activity: 'idle',
+      suspendReason: 'idle',
+    });
+
+    const m = await measureHeader(page);
+    expect(m.statusBadge).not.toBeNull();
+    expect(m.statusBadge!.status).toBe('suspended');
+    expect(m.statusBadge!.height).toBe(24);
+    expect(m.statusBadge!.ariaLabel).toContain('suspended · idle (idle):');
+
+    // Tooltip carries the full suspended label + reason in both modes.
+    await page
+      .locator('.v2-thread-header scion-chat-header-status-badge.conv-agent-status .badge')
+      .focus();
+    const tooltip = page.locator(
+      '.v2-thread-header scion-chat-header-status-badge.conv-agent-status sl-tooltip'
+    );
+    await expect(tooltip).toHaveCount(1);
+    const tipContent = await tooltip.evaluate(
+      (el) => (el as HTMLElement & { content: string }).content
+    );
+    expect(tipContent).toContain('suspended · idle (idle):');
+
+    if (phone) {
+      expect(m.statusBadge!.iconOnly).toBe(true);
+      expect(m.statusBadge!.role).toBe('img');
+      expect(m.statusBadge!.labelText).toBeNull();
+      expect(m.statusBadge!.width).toBe(24);
+      await assertNoHorizontalOverflow(page);
+    } else {
+      expect(m.statusBadge!.iconOnly).toBe(false);
+      expect(m.statusBadge!.role).toBeNull();
+      expect(m.statusBadge!.labelText).toBe('suspended · idle (idle)');
+      expect(m.statusBadge!.labelWidth).toBeGreaterThan(0);
+      expect(m.statusBadge!.width).toBeGreaterThan(24);
+      expect(m.statusBadge!.left).toBeGreaterThanOrEqual(m.dmAvatar!.right - 0.5);
+      expect(m.statusBadge!.right).toBeLessThanOrEqual(m.name!.left + 0.5);
+      expect(m.right).toBeLessThanOrEqual(m.innerWidth + 0.5);
+
+      // Verify very long state strings truncate with ellipsis without pushing avatar, title, or actions.
+      await page.locator('.v2-thread-header scion-chat-header-status-badge').evaluate((el) => {
+        (el as HTMLElement & { label: string }).label =
+          'suspended · waiting for a very long custom state description that must truncate';
+      });
+      await page.waitForTimeout(100);
+      const longM = await measureHeader(page);
+      expect(longM.statusBadge!.labelTruncated, 'long state label truncates').toBe(true);
+      expect(longM.statusBadge!.labelTextOverflow).toBe('ellipsis');
+      expect(longM.statusBadge!.labelOverflow).toBe('hidden');
+      expect(longM.statusBadge!.width, 'long state badge capped at max-width').toBeLessThanOrEqual(
+        260
+      );
+      expect(longM.name!.width, 'agent name remains readable').toBeGreaterThanOrEqual(24);
+      expect(longM.statusBadge!.left).toBeGreaterThanOrEqual(longM.dmAvatar!.right - 0.5);
+      expect(longM.statusBadge!.right).toBeLessThanOrEqual(longM.name!.left + 0.5);
+      expect(
+        Math.abs(longM.right - longM.paddingRight - longM.actionsRight),
+        'actions stay right-aligned with long state label'
+      ).toBeLessThanOrEqual(1);
+      expect(longM.right).toBeLessThanOrEqual(longM.innerWidth + 0.5);
+    }
+  });
+
+  test('switches between icon-only and icon+text cleanly across the exact compact breakpoint boundary', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-1440', 'breakpoint resize check runs on desktop');
+    await openAgentDM(page, LONG_AGENT_NAME, TEST_AVATAR);
+
+    // Find the exact 1px viewport width where the header transitions from compact
+    // (icon-only badge) to non-compact (icon + state text) via binary search.
+    const initial = await measureHeader(page);
+    expect(initial.compact).toBe(false);
+    let lo = 769;
+    let hi = initial.innerWidth;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      await page.setViewportSize({ width: mid, height: 900 });
+      await page.waitForTimeout(80);
+      const probe = await measureHeader(page);
+      if (probe.compact) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    const breakpointVp = lo;
+    expect(breakpointVp, 'found compact breakpoint above mobile cutoff').toBeGreaterThan(769);
+    expect(breakpointVp, 'found compact breakpoint below desktop width').toBeLessThan(
+      initial.innerWidth
+    );
+
+    // breakpoint - 1: compact header -> icon-only badge.
+    await page.setViewportSize({ width: breakpointVp - 1, height: 900 });
+    await expect
+      .poll(async () => (await measureHeader(page)).compact, { timeout: 5_000 })
+      .toBe(true);
+    const below = await measureHeader(page);
+    expect(below.statusBadge!.iconOnly, 'breakpoint-1 is icon-only').toBe(true);
+    expect(below.statusBadge!.labelText, 'breakpoint-1 hides label').toBeNull();
+    expect(below.statusBadge!.width, 'breakpoint-1 badge is 24px').toBe(24);
+    expect(below.statusBadge!.height).toBe(24);
+    expect(below.right).toBeLessThanOrEqual(below.innerWidth + 0.5);
+    expect(
+      Math.abs(below.right - below.paddingRight - below.actionsRight),
+      'breakpoint-1 actions stay right-aligned'
+    ).toBeLessThanOrEqual(1);
+
+    // breakpoint: non-compact header -> icon + visible state text, no overflow.
+    await page.setViewportSize({ width: breakpointVp, height: 900 });
+    await expect
+      .poll(async () => (await measureHeader(page)).compact, { timeout: 5_000 })
+      .toBe(false);
+    const at = await measureHeader(page);
+    expect(at.statusBadge!.iconOnly, 'breakpoint is icon+text').toBe(false);
+    expect(at.statusBadge!.labelText, 'breakpoint shows state text').toBe('working');
+    expect(at.statusBadge!.labelWidth).toBeGreaterThan(0);
+    expect(at.statusBadge!.width).toBeGreaterThan(24);
+    expect(at.statusBadge!.height).toBe(24);
+    expect(at.name!.width, 'breakpoint title retains readable width').toBeGreaterThanOrEqual(24);
+    expect(at.statusBadge!.left).toBeGreaterThanOrEqual(at.dmAvatar!.right - 0.5);
+    expect(at.statusBadge!.right).toBeLessThanOrEqual(at.name!.left + 0.5);
+    expect(at.right).toBeLessThanOrEqual(at.innerWidth + 0.5);
+    expect(
+      Math.abs(at.right - at.paddingRight - at.actionsRight),
+      'breakpoint actions stay right-aligned'
+    ).toBeLessThanOrEqual(1);
+
+    // breakpoint + 1: non-compact header -> icon + visible state text, no overflow.
+    await page.setViewportSize({ width: breakpointVp + 1, height: 900 });
+    await expect
+      .poll(async () => (await measureHeader(page)).compact, { timeout: 5_000 })
+      .toBe(false);
+    const above = await measureHeader(page);
+    expect(above.statusBadge!.iconOnly, 'breakpoint+1 is icon+text').toBe(false);
+    expect(above.statusBadge!.labelText, 'breakpoint+1 shows state text').toBe('working');
+    expect(above.statusBadge!.labelWidth).toBeGreaterThan(0);
+    expect(above.statusBadge!.width).toBeGreaterThan(24);
+    expect(above.name!.width, 'breakpoint+1 title retains readable width').toBeGreaterThanOrEqual(
+      24
+    );
+    expect(above.right).toBeLessThanOrEqual(above.innerWidth + 0.5);
+    expect(
+      Math.abs(above.right - above.paddingRight - above.actionsRight),
+      'breakpoint+1 actions stay right-aligned'
+    ).toBeLessThanOrEqual(1);
   });
 });

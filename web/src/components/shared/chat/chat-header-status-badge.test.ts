@@ -33,22 +33,82 @@ describe('scion-chat-header-status-badge', () => {
     status: StatusType;
     label?: string;
     tooltip?: string;
+    iconOnly?: boolean;
   }): Promise<ScionChatHeaderStatusBadge> {
     const el = document.createElement('scion-chat-header-status-badge');
     el.status = props.status;
     if (props.label !== undefined) el.label = props.label;
     if (props.tooltip !== undefined) el.tooltip = props.tooltip;
+    if (props.iconOnly !== undefined)
+      (el as ScionChatHeaderStatusBadge & { iconOnly: boolean }).iconOnly = props.iconOnly;
     document.body.appendChild(el);
     await el.updateComplete;
     return el;
   }
 
-  it('renders icon-only pill without visible words while preserving aria-label, role, tabindex, tooltip, and pulse rules', async () => {
+  it('renders icon plus visible state text by default (desktop mode) without duplicating accessible name', async () => {
+    const working = await mount({ status: 'working' });
+    const workingBadge = working.shadowRoot?.querySelector('.badge');
+    expect(workingBadge?.classList.contains('icon-only')).toBe(false);
+    expect(workingBadge?.classList.contains('success')).toBe(true);
+    expect(workingBadge?.classList.contains('pulse')).toBe(false);
+    expect(workingBadge?.getAttribute('role')).toBeNull();
+    expect(workingBadge?.getAttribute('tabindex')).toBe('0');
+    // No extended tooltip: visible text IS the accessible name, so aria-label is omitted.
+    expect(workingBadge?.getAttribute('aria-label')).toBeNull();
+    expect(workingBadge?.querySelector('.emoji')?.textContent?.trim()).toBe('🔄');
+    expect(workingBadge?.querySelector('.emoji')?.getAttribute('aria-hidden')).toBe('true');
+    expect(workingBadge?.querySelector('.label')?.textContent?.trim()).toBe('working');
+
+    workingBadge?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    await working.updateComplete;
+    const workingTip = working.shadowRoot?.querySelector('sl-tooltip') as
+      | (HTMLElement & { content: string; hoist: boolean })
+      | null;
+    expect(workingTip).not.toBeNull();
+    expect(workingTip?.hasAttribute('hoist')).toBe(true);
+    expect(workingTip?.content).toBe('working');
+
+    // With retained suspended label and extended tooltip: label is visible, aria-label exposes full state + hint.
+    document.body.innerHTML = '';
+    const tipText = 'Suspended by the hub because it was idle.';
+    const suspended = await mount({
+      status: 'suspended',
+      label: 'suspended · idle (idle)',
+      tooltip: tipText,
+    });
+    const suspendedBadge = suspended.shadowRoot?.querySelector('.badge');
+    expect(suspendedBadge?.classList.contains('icon-only')).toBe(false);
+    expect(suspendedBadge?.classList.contains('warning')).toBe(true);
+    expect(suspendedBadge?.getAttribute('role')).toBeNull();
+    expect(suspendedBadge?.getAttribute('aria-label')).toBe(`suspended · idle (idle): ${tipText}`);
+    expect(suspendedBadge?.querySelector('.emoji')?.textContent?.trim()).toBe('⏸️');
+    expect(suspendedBadge?.querySelector('.label')?.textContent?.trim()).toBe(
+      'suspended · idle (idle)'
+    );
+
+    suspendedBadge?.dispatchEvent(new Event('pointerenter', { bubbles: true }));
+    await suspended.updateComplete;
+    const suspendedTip = suspended.shadowRoot?.querySelector('sl-tooltip') as
+      | (HTMLElement & { content: string })
+      | null;
+    expect(suspendedTip?.content).toBe(`suspended · idle (idle): ${tipText}`);
+
+    // Desktop mode uses the canonical agent-state emoji (e.g. initializing -> 🚀), not the icon-only override.
+    document.body.innerHTML = '';
+    const initEl = await mount({ status: 'initializing' });
+    expect(initEl.shadowRoot?.querySelector('.badge .emoji')?.textContent?.trim()).toBe('🚀');
+    expect(initEl.shadowRoot?.querySelector('.badge .label')?.textContent?.trim()).toBe('starting');
+    expect(initEl.shadowRoot?.querySelector('.badge')?.classList.contains('pulse')).toBe(true);
+  });
+
+  it('renders icon-only pill without visible words when iconOnly is set, preserving aria-label, role, tabindex, tooltip, and pulse rules', async () => {
     const tipText = 'Suspended by the hub because it was idle.';
     const el = await mount({
       status: 'suspended',
       label: 'suspended · idle (idle)',
       tooltip: tipText,
+      iconOnly: true,
     });
 
     const badge = el.shadowRoot?.querySelector('.badge');
@@ -58,6 +118,7 @@ describe('scion-chat-header-status-badge', () => {
     expect(badge?.getAttribute('role')).toBe('img');
     expect(badge?.getAttribute('tabindex')).toBe('0');
     expect(badge?.getAttribute('aria-label')).toBe(`suspended · idle (idle): ${tipText}`);
+    expect(badge?.querySelector('.label')).toBeNull();
     expect(badge?.textContent?.trim()).toBe('⏸️');
     expect(badge?.querySelector('.emoji')?.getAttribute('aria-hidden')).toBe('true');
 
@@ -74,12 +135,13 @@ describe('scion-chat-header-status-badge', () => {
 
     // State without extended tooltip still exposes display label via aria-label and tooltip.
     document.body.innerHTML = '';
-    const working = await mount({ status: 'working' });
+    const working = await mount({ status: 'working', iconOnly: true });
     const workingBadge = working.shadowRoot?.querySelector('.badge');
     expect(workingBadge?.getAttribute('role')).toBe('img');
     expect(workingBadge?.getAttribute('tabindex')).toBe('0');
     expect(workingBadge?.getAttribute('aria-label')).toBe('working');
     expect(workingBadge?.classList.contains('pulse')).toBe(false);
+    expect(workingBadge?.querySelector('.label')).toBeNull();
     expect(workingBadge?.textContent?.trim()).toBe('🔄');
 
     workingBadge?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
@@ -91,7 +153,7 @@ describe('scion-chat-header-status-badge', () => {
 
     // Pulsing state (thinking) gets .pulse while working does not.
     document.body.innerHTML = '';
-    const thinking = await mount({ status: 'thinking' });
+    const thinking = await mount({ status: 'thinking', iconOnly: true });
     expect(thinking.shadowRoot?.querySelector('.badge')?.classList.contains('pulse')).toBe(true);
   });
 
@@ -112,7 +174,7 @@ describe('scion-chat-header-status-badge', () => {
       ).toBe(false);
       seen.set(glyph, st);
 
-      const el = await mount({ status: st });
+      const el = await mount({ status: st, iconOnly: true });
       expect(el.shadowRoot?.querySelector('.badge')?.textContent?.trim()).toBe(glyph);
       document.body.innerHTML = '';
     }
