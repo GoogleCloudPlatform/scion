@@ -753,9 +753,9 @@ func TestResolvedSettings_RegistryNoDrift(t *testing.T) {
 func TestResolvedSettings_DescriptorsWellFormed(t *testing.T) {
 	for key, desc := range resolvedSettingDescriptors {
 		switch desc.source {
-		case hubSourceAgentDefaults:
+		case hubSourceAgentDefaults, hubSourceAPIRateLimits:
 			assert.NotEmptyf(t, desc.path,
-				"descriptor %q reads agent_defaults but has no path, so it can never "+
+				"descriptor %q reads a structured hub section but has no path, so it can never "+
 					"report anything but unknown", key)
 		case hubSourceNone, hubSourceTelemetryDefault, hubSourceAutoExposePortsDefault:
 			assert.Emptyf(t, desc.path,
