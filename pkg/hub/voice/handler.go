@@ -710,15 +710,6 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 	flushOutbound := func(rec *SessionRecord) error {
 		var autoDeniedReason string
-		var autoChecked, autoAllowed bool
-		var autoReason string
-		allowAutoPlayback := func() (bool, string) {
-			if !autoChecked {
-				autoAllowed, autoReason = checkAutoPlayback(connCtx)
-				autoChecked = true
-			}
-			return autoAllowed, autoReason
-		}
 		defer func() {
 			if autoDeniedReason != "" {
 				if leaseCtrl != nil && leaseCtrl.Enabled() {
@@ -750,7 +741,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					continue
 				}
 				if checkAutoPlayback != nil && rec.Session.IsAutomaticPlaybackGeneration(it.Frame.Generation) {
-					if ok, reason := allowAutoPlayback(); !ok {
+					if ok, reason := checkAutoPlayback(connCtx); !ok {
 						autoDeniedDrop = true
 						autoDeniedReason = reason
 						continue
@@ -779,7 +770,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					continue
 				}
 				if checkAutoPlayback != nil && rec.Session.IsAutomaticPlaybackGeneration(pbStart.Generation) {
-					if ok, reason := allowAutoPlayback(); !ok {
+					if ok, reason := checkAutoPlayback(connCtx); !ok {
 						autoDeniedDrop = true
 						autoDeniedReason = reason
 						continue

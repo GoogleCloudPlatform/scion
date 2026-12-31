@@ -411,9 +411,45 @@ func runVoiceContinuityScenarios(t *testing.T, c *haCluster) {
 		}, store.DefaultMaxDelegatePendingReplies)
 		require.NoError(t, err)
 
-		// Connect User A to Hub A with claim_playback=true -> Hub A starts playing the reply.
+		// Denial control: without installation_id / device permission, automatic
+		// playback must fail closed (silent reply.card, zero binary audio frames,
+		// zero started playback attempt).
+		wsDenied := DialVoiceWS(t, c.hubA, c.userA.Token)
+		readyDenied := wsDenied.Hello("", "vd_case3_denied", true, true, true)
+		require.NotNil(t, readyDenied.PlaybackOwner)
+		require.True(t, *readyDenied.PlaybackOwner)
+		deniedCard := ReadUntilType[voiceproto.ReplyCardMessage](t, wsDenied, voiceproto.TypeReplyCard, 10*time.Second)
+		assert.Equal(t, replyMsgID, deniedCard.MessageID)
+		AssertNoBinaryFor(t, wsDenied, 600*time.Millisecond)
+		_, deniedAttemptExists := c.queryAttemptState(replyID, readyDenied.PlaybackLeaseGeneration)
+		assert.False(t, deniedAttemptExists, "denied automatic playback must not persist a started playback attempt")
+		_ = wsDenied.Conn.Close()
+
+		// Seed eligible preferences and device permission for automatic playback
+		// on installation vi_case3_a while preserving fail-closed gating.
+		proactiveStore := c.store.VoiceProactive()
+		_, err = proactiveStore.SavePreferences(ctx, &store.VoiceProactivePreferences{
+			OwnerUserID:       c.userA.ID,
+			Enabled:           true,
+			DeliveryMode:      store.VoiceProactiveDeliverySpoken,
+			ProjectScope:      store.VoiceProactiveProjectScopeAll,
+			AgentScope:        store.VoiceProactiveAgentScopeAllInProjects,
+			AllowedCategories: store.DefaultVoiceProactiveCategories(),
+		}, 0)
+		require.NoError(t, err)
+		_, err = proactiveStore.SaveDevicePermission(ctx, &store.VoiceDevicePermission{
+			OwnerUserID:        c.userA.ID,
+			InstallationID:     "vi_case3_a",
+			DeviceLabel:        "HA Case3 Device A",
+			AllowAnnouncements: true,
+			Muted:              false,
+		}, 0)
+		require.NoError(t, err)
+
+		// Connect User A to Hub A with an eligible installation_id and
+		// claim_playback=true -> Hub A starts playing the reply.
 		wsA := DialVoiceWS(t, c.hubA, c.userA.Token)
-		readyA := wsA.Hello("", "vd_case3_a", true, true, true)
+		readyA := wsA.HelloWithInstallation("", "vd_case3_a", "vi_case3_a", true, true, true)
 		require.NotNil(t, readyA.PlaybackOwner)
 		require.True(t, *readyA.PlaybackOwner)
 		case3OldGen = readyA.PlaybackLeaseGeneration

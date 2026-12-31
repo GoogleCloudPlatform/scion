@@ -820,6 +820,26 @@ func (c *VoiceWSClient) Hello(continuationID, deviceID string, claimPlayback, vi
 	return c.HelloWithCapabilities(continuationID, deviceID, claimPlayback, visible, audioReady, []string{voiceproto.CapabilityContinuity})
 }
 
+// HelloWithInstallation sends session.hello with capability "continuity" and an
+// explicit installation_id for device-scoped playback eligibility checks.
+func (c *VoiceWSClient) HelloWithInstallation(continuationID, deviceID, installationID string, claimPlayback, visible, audioReady bool) voiceproto.SessionReadyMessage {
+	c.t.Helper()
+	c.SendControl(voiceproto.SessionHelloMessage{
+		V:              voiceproto.ProtocolVersion,
+		Type:           voiceproto.TypeSessionHello,
+		ClientKind:     voiceproto.ClientKindWeb,
+		Audio:          voiceproto.DefaultAudioFormat(),
+		Capabilities:   []string{voiceproto.CapabilityContinuity},
+		ContinuationID: continuationID,
+		DeviceID:       deviceID,
+		InstallationID: installationID,
+		ClaimPlayback:  claimPlayback,
+		Visible:        visible,
+		AudioReady:     audioReady,
+	})
+	return ReadUntilType[voiceproto.SessionReadyMessage](c.t, c, voiceproto.TypeSessionReady, 10*time.Second)
+}
+
 // HelloWithCapabilities sends session.hello with caller-specified capabilities
 // and returns session.ready.
 func (c *VoiceWSClient) HelloWithCapabilities(continuationID, deviceID string, claimPlayback, visible, audioReady bool, capabilities []string) voiceproto.SessionReadyMessage {
