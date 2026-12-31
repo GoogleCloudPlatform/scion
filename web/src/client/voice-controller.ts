@@ -5877,7 +5877,7 @@ export class VoiceController {
 
       case 'playback.lease': {
         this.handlePlaybackLease(msg);
-        this.proactiveStore().setPlaybackOwnerElsewhere(!msg.owner);
+        this.proactiveStore().setPlaybackOwnerElsewhere(!this.playbackOwner);
         this.notify();
         break;
       }
