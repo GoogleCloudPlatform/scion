@@ -306,13 +306,19 @@ func TestBuildCommonRunArgs_StripsSpoofedEnvSecretsLabelAndVar(t *testing.T) {
 	})
 
 	t.Run("dir_staged_emits_only_runtime_values", func(t *testing.T) {
-		stagedDir := filepath.Join(t.TempDir(), stagedsecrets.HostEnvSecretsDirPrefix+"real")
+		tmpDir := t.TempDir()
+		resolvedTmpDir, err := filepath.EvalSymlinks(tmpDir)
+		if err != nil {
+			t.Fatalf("EvalSymlinks(%q): %v", tmpDir, err)
+		}
+		stagedDir := filepath.Join(tmpDir, stagedsecrets.HostEnvSecretsDirPrefix+"real")
+		wantDir := filepath.Join(resolvedTmpDir, stagedsecrets.HostEnvSecretsDirPrefix+"real")
 		args, err := buildCommonRunArgs(baseCfg(stagedDir))
 		if err != nil {
 			t.Fatalf("buildCommonRunArgs: %v", err)
 		}
-		if got := extractLabels(args); len(got) != 1 || got[0] != stagedDir {
-			t.Errorf("labels = %v, want [%s]", got, stagedDir)
+		if got := extractLabels(args); len(got) != 1 || got[0] != wantDir {
+			t.Errorf("labels = %v, want [%s]", got, wantDir)
 		}
 		if got := extractEnvDir(args); len(got) != 1 || got[0] != containerEnvSecretsDir {
 			t.Errorf("%s env = %v, want [%s]", stagedsecrets.EnvSecretsDirEnv, got, containerEnvSecretsDir)
