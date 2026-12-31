@@ -642,5 +642,84 @@ func TestReplyTo_RefusalCases_NoPersistence(t *testing.T) {
 		})
 	}
 
+	// 4. Hub /message refuses reply_to_message_id on group[] multi-target fan-out.
+	t.Run("group_recipient_rejected", func(t *testing.T) {
+		before := countMessages(agentDMConv.ConversationID)
+		rr := postAgentMessageReplyTo(t, srv, target.ID, senderIdent, MessageRequest{
+			StructuredMessage: messages.NewInstruction("agent:"+sender.Slug, "group[agent:target,agent:other]", "should not fan out"),
+			ReplyToMessageID:  directMsg.ID,
+		})
+		assert.Equal(t, http.StatusBadRequest, rr.Code, "body: %s", rr.Body.String())
+		assert.Contains(t, rr.Body.String(), "reply_to_message_id is not accepted on group sends")
+		assert.Equal(t, before, countMessages(agentDMConv.ConversationID), "refused group[] reply must not persist a row")
+	})
+
 	assert.Empty(t, disp.items(), "no refused reply may dispatch to any agent")
+}
+
+func TestReplyTo_HeldMessageRedrive_PreservesReplyTo(t *testing.T) {
+	srv, s, project, sender, _ := def138Setup(t)
+	ctx := context.Background()
+
+	disp := &replyToCaptureDispatcher{}
+	srv.SetDispatcher(disp)
+
+	broker := seedTestBroker(t, s)
+	target := &store.Agent{
+		ID:              tid("reply-redrive-target"),
+		Name:            "sleepy",
+		Slug:            "sleepy",
+		ProjectID:       project.ID,
+		RuntimeBrokerID: broker.ID,
+		RunID:           "run-redrive-1",
+		Phase:           "suspended",
+		SuspendReason:   "user",
+	}
+	require.NoError(t, s.CreateAgent(ctx, target))
+
+	dmConv, err := messaging.ResolveOrCreateDMConversation(ctx, s, s, nil, "agent", sender.ID, "agent", target.ID)
+	require.NoError(t, err)
+
+	parent := seedParentMessage(t, s, project.ID, dmConv.ConversationID,
+		"agent:"+target.Slug, target.ID, "agent:"+sender.Slug, sender.ID, "Check this when you wake up.", messages.TypeInstruction)
+
+	// Send a --reply-to DM while target is user-suspended (no --wake): held in awaiting_session.
+	senderIdent := &agentIdentityWrapper{&AgentTokenClaims{
+		Claims:    jwt.Claims{Subject: sender.ID},
+		ProjectID: project.ID,
+	}}
+	rr := postAgentMessageReplyTo(t, srv, target.ID, senderIdent, MessageRequest{
+		StructuredMessage: messages.NewInstruction("agent:"+sender.Slug, "agent:"+target.Slug, "Checked and ready."),
+		ReplyToMessageID:  parent.ID,
+	})
+	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
+
+	var resp MessageDeliveryResponse
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+	require.True(t, resp.Held, "message to user-suspended target should be held")
+	require.NotEmpty(t, resp.MessageID)
+	assert.Empty(t, disp.items(), "held message must not dispatch before target resumes")
+
+	stored, err := s.GetMessage(ctx, resp.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, parent.ID, stored.ReplyToMessageID)
+
+	// Resume target (mint run ID + rebind held messages, as start/resume does) and redrive.
+	_, err = s.SetAgentRunID(ctx, target.ID, "run-redrive-1", nil)
+	require.NoError(t, err)
+	rebound, err := s.RebindHeldMessagesLaunch(ctx, target.ID, "", "run-redrive-1")
+	require.NoError(t, err)
+	assert.Equal(t, 1, rebound)
+	require.NoError(t, s.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+		Phase:    "running",
+		Activity: "idle",
+	}))
+
+	srv.redriveAgentHeldMessagesOnce(ctx, target.ID)
+
+	dispatched := disp.items()
+	require.Len(t, dispatched, 1, "expected held message to be redriven once target is running")
+	assert.Equal(t, target.ID, dispatched[0].AgentID)
+	assert.Contains(t, dispatched[0].DeliveryText, `"reply_to": "`+parent.ID+`"`)
+	assert.Contains(t, dispatched[0].DeliveryText, `"type": "reply"`)
 }

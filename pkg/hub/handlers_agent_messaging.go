@@ -2880,6 +2880,10 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			ValidationError(w, "attachment_ids are not accepted on group sends; send to each recipient", nil)
 			return
 		}
+		if replyToMessageID != "" {
+			ValidationError(w, "reply_to_message_id is not accepted on group sends; send to each recipient", map[string]any{"field": "reply_to_message_id"})
+			return
+		}
 		s.handleGroupMessage(w, r.WithContext(withClientTimezone(ctx, req.ClientTimezone)), id, structuredMsg, plainMessage, req.Interrupt)
 		return
 	}
