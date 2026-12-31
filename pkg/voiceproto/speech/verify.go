@@ -862,6 +862,63 @@ func hasStandalonePercentRightBoundary(rs []rune, end int) bool {
 	return true
 }
 
+// numericCommaSpanStrip validates the entire contiguous numeric/alphanumeric
+// span enclosing a digit-adjacent comma at rs[commaIdx] within rs[start:end].
+// It returns the exclusive end index of the span and whether commas inside
+// that span may be stripped as valid thousands grouping. Trailing sentence
+// punctuation (e.g. "1,000.", "1,000,") and leading prose punctuation (including
+// multi-dot ellipses such as "Wait...1,000") are excluded from the span; a
+// single leading decimal point (e.g. ".1,000", "-.1,000"), internal
+// repeated/mixed separators (e.g. "1,,2", "1,000,,000", "1,234,56",
+// "1.000,5", "1,000.5.6"), and attached letters (e.g. "v1,000", "1,000a")
+// are included so the entire span is validated once without stripping a
+// valid-looking prefix or fractional digits.
+func numericCommaSpanStrip(rs []rune, start, end, commaIdx int) (int, bool) {
+	spanStart := commaIdx
+	for spanStart > start {
+		prev := rs[spanStart-1]
+		if unicode.IsLetter(prev) || unicode.IsDigit(prev) {
+			spanStart--
+			continue
+		}
+		if prev == ',' || prev == '.' {
+			k := spanStart - 1
+			for k > start && (rs[k-1] == ',' || rs[k-1] == '.') {
+				k--
+			}
+			if k > start && (unicode.IsDigit(rs[k-1]) || (unicode.IsLetter(rs[k-1]) && spanStart-k == 1)) {
+				spanStart = k - 1
+				continue
+			}
+			if prev == '.' && (spanStart-1 == start || rs[spanStart-2] != '.') {
+				spanStart--
+				break
+			}
+		}
+		break
+	}
+	spanEnd := commaIdx + 1
+	for spanEnd < end {
+		next := rs[spanEnd]
+		if unicode.IsLetter(next) || unicode.IsDigit(next) {
+			spanEnd++
+			continue
+		}
+		if next == ',' || next == '.' {
+			k := spanEnd + 1
+			for k < end && (rs[k] == ',' || rs[k] == '.') {
+				k++
+			}
+			if k < end && (unicode.IsDigit(rs[k]) || (unicode.IsLetter(rs[k]) && k-spanEnd == 1)) {
+				spanEnd = k + 1
+				continue
+			}
+		}
+		break
+	}
+	return spanEnd, hasValidRawNumericSpan(rs, spanStart, spanEnd)
+}
+
 func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, []string, standaloneFieldMeta, []int, []int) {
 	var raw []string
 	var homographKeys []string
@@ -928,6 +985,13 @@ func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, 
 			curEnd = -1
 		}
 	}
+	const (
+		commaSpanFlush = iota
+		commaSpanStrip
+		commaSpanKeep
+	)
+	commaSpanEnd := -1
+	commaSpanMode := commaSpanFlush
 	for i := start; i < end; i++ {
 		r := rs[i]
 		switch {
@@ -947,8 +1011,40 @@ func rawTokensInRange(rs []rune, start, end int) ([]string, []string, []string, 
 		case r == '.' && i > start && i+1 < end &&
 			unicode.IsLetter(rs[i-1]) && unicode.IsLetter(rs[i+1]):
 			// "p.m." -> "pm", "i.d." -> "id"
-		case r == ',' && i > start && i+1 < end && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
-			// 1,000 -> 1000
+		case r == ',' && i > start && i+1 < end &&
+			(unicode.IsDigit(rs[i-1]) || rs[i-1] == ',') &&
+			(unicode.IsDigit(rs[i+1]) || rs[i+1] == ','):
+			// 1,000 -> 1000 only when the entire enclosing numeric span has
+			// valid thousands grouping; malformed commas (including repeated
+			// commas between digits such as "1,,2" or "1,,234") stay intact
+			// inside the token instead of being stripped or treated as
+			// whitespace.
+			if i >= commaSpanEnd {
+				k := i + 1
+				for k < end && rs[k] == ',' {
+					k++
+				}
+				if len(cur) > 0 && unicode.IsDigit(rs[i-1]) && k < end && unicode.IsDigit(rs[k]) {
+					var strip bool
+					commaSpanEnd, strip = numericCommaSpanStrip(rs, start, end, i)
+					if strip {
+						commaSpanMode = commaSpanStrip
+					} else {
+						commaSpanMode = commaSpanKeep
+					}
+				} else {
+					commaSpanEnd = k
+					commaSpanMode = commaSpanFlush
+				}
+			}
+			switch commaSpanMode {
+			case commaSpanKeep:
+				cur = append(cur, r)
+				curApos = append(curApos, r)
+				curEnd = i + 1
+			case commaSpanFlush:
+				flush()
+			}
 		case r == '.' && i > start && i+1 < end && unicode.IsDigit(rs[i-1]) && unicode.IsDigit(rs[i+1]):
 			cur = append(cur, r) // decimals stay whole
 			curApos = append(curApos, r)
@@ -3182,7 +3278,7 @@ func numbersEqual(a, b []string) bool {
 }
 
 func normalizeNumberToken(t string) string {
-	if t2 := strings.TrimLeft(t, "0"); t2 != "" && t2[0] != '.' {
+	if t2 := strings.TrimLeft(t, "0"); t2 != "" && t2[0] != '.' && t2[0] != ',' {
 		return t2
 	} else if t2 == "" {
 		return "0"

@@ -300,11 +300,11 @@ func TestVerifyExactTranscript_IsolatedFromOrdinaryVerifyTranscript(t *testing.T
 		a, b      string
 		wantOrdOK bool
 	}{
-		{"MG-10000_to_10000", "The batch size is 1,0000 records today.", "The batch size is 10000 records today.", true},
-		{"MG-1_2_to_twelve", "The latency threshold is 1,2 seconds today.", "The latency threshold is twelve seconds today.", true},
-		{"MG-0_125_to_0125", "The weight is 0,125 units today.", "The weight is 0125 units today.", true},
-		{"MG-1234_567_to_1234567", "The count is 1234,567 items today.", "The count is 1234567 items today.", true},
-		{"MG-12_34_to_1234", "The total is 12,34 units today.", "The total is 1234 units today.", true},
+		{"MG-10000_to_10000", "The batch size is 1,0000 records today.", "The batch size is 10000 records today.", false},
+		{"MG-1_2_to_twelve", "The latency threshold is 1,2 seconds today.", "The latency threshold is twelve seconds today.", false},
+		{"MG-0_125_to_0125", "The weight is 0,125 units today.", "The weight is 0125 units today.", false},
+		{"MG-1234_567_to_1234567", "The count is 1234,567 items today.", "The count is 1234567 items today.", false},
+		{"MG-12_34_to_1234", "The total is 12,34 units today.", "The total is 1234 units today.", false},
 		{"1_00_to_one_hundred", "The quota limit is 1,00 requests per minute.", "The quota limit is one hundred requests per minute.", false},
 	}
 	for _, tc := range isolatedPairs {
