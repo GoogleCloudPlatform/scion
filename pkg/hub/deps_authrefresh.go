@@ -62,6 +62,32 @@ func buildAuthRefreshDeps(s *Server) authrefresh.Deps {
 		ResolveHarnessAuthMeta: func(ctx context.Context, agent *store.Agent) *api.HarnessAuthMetadata {
 			return resolveAgentHarnessAuthMeta(ctx, s, agent)
 		},
+		AuthorizeUserSecretRefresh: func(ctx context.Context, agent *store.Agent, meta secret.SecretMeta) bool {
+			ident := GetAgentIdentityFromContext(ctx)
+			if ident == nil || agent == nil {
+				return false
+			}
+			// Direct user-owned agent: require matching OwnerID and non-progeny ancestry.
+			if len(agent.Ancestry) <= 1 && len(ident.Ancestry()) <= 1 {
+				return agent.OwnerID != "" && agent.OwnerID == meta.ScopeID
+			}
+			// Progeny agent: require allow_progeny, a passing chain verdict, and secret.use authorization.
+			if !meta.AllowProgeny || s.authzService == nil {
+				return false
+			}
+			chain := s.authzService.UserSecretChainVerdict(ctx, ident, nil)
+			if !chain.Decision().Allowed {
+				return false
+			}
+			decision := s.authzService.Decide(ctx, AuthzRequest{
+				Principal:  principalContextForIdentity(ident),
+				Credential: credentialContextForIdentity(ident),
+				Resource:   userSecretResource(meta.ID, meta.ScopeID),
+				Action:     ActionUse,
+				Permission: secretUsePermission,
+			}.WithUserSecretChain(NewPrecomputedUserSecretChain(ident, chain)))
+			return decision.Allowed
+		},
 		RecordAudit: func(ctx context.Context, evt authrefresh.AuditEvent) {
 			afterJSON, _ := json.Marshal(map[string]any{
 				"agent_id":    evt.AgentID,

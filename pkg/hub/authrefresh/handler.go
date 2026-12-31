@@ -72,14 +72,15 @@ type AuditEvent struct {
 
 // Deps supplies the Hub dependencies required by the auth-refresh handler.
 type Deps struct {
-	ExperimentEnabled      func() bool
-	SecretBackend          func() secret.SecretBackend
-	CallerAgent            func(ctx context.Context) (CallerAgent, bool)
-	AgentStandingForbidden func(ctx context.Context, w http.ResponseWriter, agentID string) bool
-	GetAgent               func(ctx context.Context, agentID string) (*store.Agent, error)
-	IsShellAgent           func(agent *store.Agent) bool
-	ResolveHarnessAuthMeta func(ctx context.Context, agent *store.Agent) *api.HarnessAuthMetadata
-	RecordAudit            func(ctx context.Context, evt AuditEvent)
+	ExperimentEnabled          func() bool
+	SecretBackend              func() secret.SecretBackend
+	CallerAgent                func(ctx context.Context) (CallerAgent, bool)
+	AgentStandingForbidden     func(ctx context.Context, w http.ResponseWriter, agentID string) bool
+	GetAgent                   func(ctx context.Context, agentID string) (*store.Agent, error)
+	IsShellAgent               func(agent *store.Agent) bool
+	ResolveHarnessAuthMeta     func(ctx context.Context, agent *store.Agent) *api.HarnessAuthMetadata
+	AuthorizeUserSecretRefresh func(ctx context.Context, agent *store.Agent, meta secret.SecretMeta) bool
+	RecordAudit                func(ctx context.Context, evt AuditEvent)
 }
 
 // RefreshRequest is the JSON request body for POST /api/v1/agents/{id}/auth-refresh/{key}.
@@ -353,6 +354,12 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request, agentID, key st
 	if !meta.AllowAuthRefresh {
 		writeJSONError(w, http.StatusForbidden, "auth_refresh_not_enabled", "Secret is not opted in to auth refresh write-back")
 		return
+	}
+	if scope == store.ScopeUser {
+		if h.deps.AuthorizeUserSecretRefresh == nil || !h.deps.AuthorizeUserSecretRefresh(ctx, agent, *meta) {
+			writeJSONError(w, http.StatusForbidden, "user_secret_refresh_forbidden", "Agent is not authorized to refresh this user-scoped secret")
+			return
+		}
 	}
 
 	// Gate 5: SecretTypeFile + non-empty <= 64 KiB valid UTF-8 JSON object + anti-downgrade check.

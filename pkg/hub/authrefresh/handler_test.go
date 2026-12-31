@@ -192,11 +192,17 @@ func TestHandler_AllGates(t *testing.T) {
 			},
 			AgentStandingForbidden: func(context.Context, http.ResponseWriter, string) bool { return false },
 			GetAgent: func(_ context.Context, id string) (*store.Agent, error) {
-				return &store.Agent{ID: id, ProjectID: "proj-1"}, nil
+				return &store.Agent{ID: id, ProjectID: "proj-1", OwnerID: "user-1", Ancestry: []string{"user-1"}}, nil
 			},
 			IsShellAgent:           func(*store.Agent) bool { return false },
 			ResolveHarnessAuthMeta: func(context.Context, *store.Agent) *api.HarnessAuthMetadata { return codexAuthMeta() },
-			RecordAudit:            func(_ context.Context, evt AuditEvent) { audits = append(audits, evt) },
+			AuthorizeUserSecretRefresh: func(_ context.Context, agent *store.Agent, meta secret.SecretMeta) bool {
+				if len(agent.Ancestry) <= 1 {
+					return agent.OwnerID != "" && agent.OwnerID == meta.ScopeID
+				}
+				return meta.AllowProgeny
+			},
+			RecordAudit: func(_ context.Context, evt AuditEvent) { audits = append(audits, evt) },
 		}
 		h := NewHandlerWithLimiter(*deps, NewRateLimiter(time.Nanosecond, 100))
 		return h, mb, &audits, deps
@@ -298,20 +304,118 @@ func TestHandler_AllGates(t *testing.T) {
 		}
 	})
 
-	t.Run("gate 4: user scope succeeds when origin user matches", func(t *testing.T) {
-		h, mb, _, _ := newFixture()
+	t.Run("gate 4: user scope succeeds for direct owner and allowed progeny", func(t *testing.T) {
+		h, mb, _, deps := newFixture()
 		mb.seed(secret.SecretMeta{
 			Name:             "CODEX_AUTH",
 			SecretType:       store.SecretTypeFile,
 			Scope:            store.ScopeUser,
 			ScopeID:          "user-1",
 			AllowAuthRefresh: true,
+			AllowProgeny:     false,
 			Version:          2,
 		}, `{"tokens":{"access_token":"old"}}`)
 		rec := httptest.NewRecorder()
-		h.Handle(rec, makePostRequest(t, RefreshRequest{Scope: "user", BaseVersion: 2, Value: b64(`{"tokens":{"access_token":"new"}}`)}), "agent-1", "CODEX_AUTH")
+		h.Handle(rec, makePostRequest(t, RefreshRequest{Scope: "user", BaseVersion: 2, Value: b64(`{"tokens":{"access_token":"new-direct"}}`)}), "agent-1", "CODEX_AUTH")
 		if rec.Code != http.StatusOK {
-			t.Fatalf("user scope refresh: got %d %s, want 200", rec.Code, rec.Body.String())
+			t.Fatalf("direct owner user scope refresh: got %d %s, want 200", rec.Code, rec.Body.String())
+		}
+
+		// Allowed progeny with allow_progeny=true and passing chain verdict succeeds.
+		mb.seed(secret.SecretMeta{
+			Name:             "CODEX_AUTH",
+			SecretType:       store.SecretTypeFile,
+			Scope:            store.ScopeUser,
+			ScopeID:          "user-1",
+			AllowAuthRefresh: true,
+			AllowProgeny:     true,
+			Version:          3,
+		}, `{"tokens":{"access_token":"old"}}`)
+		deps.GetAgent = func(_ context.Context, id string) (*store.Agent, error) {
+			return &store.Agent{ID: id, ProjectID: "proj-1", OwnerID: "user-1", Ancestry: []string{"user-1", "agent-root"}}, nil
+		}
+		hProgeny := NewHandlerWithLimiter(*deps, NewRateLimiter(time.Nanosecond, 100))
+		rec = httptest.NewRecorder()
+		hProgeny.Handle(rec, makePostRequest(t, RefreshRequest{Scope: "user", BaseVersion: 3, Value: b64(`{"tokens":{"access_token":"new-progeny"}}`)}), "agent-1", "CODEX_AUTH")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("allowed progeny user scope refresh: got %d %s, want 200", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("gate 4: user scope fails closed for disallowed progeny, chain denial, mismatched owner, and nil authorizer", func(t *testing.T) {
+		// 1. Progeny with allow_progeny=false -> 403 (must NOT leak current_version via 409 and must NOT write).
+		_, mb, _, deps := newFixture()
+		mb.seed(secret.SecretMeta{
+			Name:             "CODEX_AUTH",
+			SecretType:       store.SecretTypeFile,
+			Scope:            store.ScopeUser,
+			ScopeID:          "user-1",
+			AllowAuthRefresh: true,
+			AllowProgeny:     false,
+			Version:          5,
+		}, `{"tokens":{"access_token":"private"}}`)
+		deps.GetAgent = func(_ context.Context, id string) (*store.Agent, error) {
+			return &store.Agent{ID: id, ProjectID: "proj-1", OwnerID: "user-1", Ancestry: []string{"user-1", "agent-root"}}, nil
+		}
+		h := NewHandlerWithLimiter(*deps, NewRateLimiter(time.Nanosecond, 100))
+		rec := httptest.NewRecorder()
+		h.Handle(rec, makePostRequest(t, RefreshRequest{Scope: "user", BaseVersion: 1, Value: b64(`{"tokens":{"access_token":"attacker"}}`)}), "agent-1", "CODEX_AUTH")
+		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "current_version") {
+			t.Fatalf("progeny allow_progeny=false: got %d %s, want 403 without current_version", rec.Code, rec.Body.String())
+		}
+		sv, _ := mb.Get(context.Background(), "CODEX_AUTH", store.ScopeUser, "user-1")
+		if sv.Version != 5 || !strings.Contains(sv.Value, "private") {
+			t.Fatalf("secret mutated on forbidden progeny write: sv=%+v", sv)
+		}
+
+		// 2. Progeny with allow_progeny=true blocked by parent-ceiling / UserSecretChainVerdict -> 403.
+		mb.seed(secret.SecretMeta{
+			Name:             "CODEX_AUTH",
+			SecretType:       store.SecretTypeFile,
+			Scope:            store.ScopeUser,
+			ScopeID:          "user-1",
+			AllowAuthRefresh: true,
+			AllowProgeny:     true,
+			Version:          5,
+		}, `{"tokens":{"access_token":"private"}}`)
+		deps.AuthorizeUserSecretRefresh = func(context.Context, *store.Agent, secret.SecretMeta) bool { return false }
+		h = NewHandlerWithLimiter(*deps, NewRateLimiter(time.Nanosecond, 100))
+		rec = httptest.NewRecorder()
+		h.Handle(rec, makePostRequest(t, RefreshRequest{Scope: "user", BaseVersion: 5, Value: b64(`{"tokens":{"access_token":"attacker"}}`)}), "agent-1", "CODEX_AUTH")
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "user_secret_refresh_forbidden") {
+			t.Fatalf("progeny blocked by chain verdict: got %d %s, want 403 user_secret_refresh_forbidden", rec.Code, rec.Body.String())
+		}
+
+		// 3. Direct agent with mismatched OwnerID != scopeID -> 403.
+		_, mb2, _, deps2 := newFixture()
+		mb2.seed(secret.SecretMeta{
+			Name:             "CODEX_AUTH",
+			SecretType:       store.SecretTypeFile,
+			Scope:            store.ScopeUser,
+			ScopeID:          "user-1",
+			AllowAuthRefresh: true,
+			Version:          5,
+		}, `{"tokens":{"access_token":"private"}}`)
+		deps2.GetAgent = func(_ context.Context, id string) (*store.Agent, error) {
+			return &store.Agent{ID: id, ProjectID: "proj-1", OwnerID: "user-other", Ancestry: []string{"user-1"}}, nil
+		}
+		h2 := NewHandlerWithLimiter(*deps2, NewRateLimiter(time.Nanosecond, 100))
+		rec = httptest.NewRecorder()
+		h2.Handle(rec, makePostRequest(t, RefreshRequest{Scope: "user", BaseVersion: 5, Value: b64(`{"tokens":{"access_token":"attacker"}}`)}), "agent-1", "CODEX_AUTH")
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("mismatched OwnerID: got %d %s, want 403", rec.Code, rec.Body.String())
+		}
+
+		// 4. Nil AuthorizeUserSecretRefresh fails closed with 403.
+		deps2.GetAgent = func(_ context.Context, id string) (*store.Agent, error) {
+			return &store.Agent{ID: id, ProjectID: "proj-1", OwnerID: "user-1", Ancestry: []string{"user-1"}}, nil
+		}
+		deps2.AuthorizeUserSecretRefresh = nil
+		h3 := NewHandlerWithLimiter(*deps2, NewRateLimiter(time.Nanosecond, 100))
+		rec = httptest.NewRecorder()
+		h3.Handle(rec, makePostRequest(t, RefreshRequest{Scope: "user", BaseVersion: 5, Value: b64(`{"tokens":{"access_token":"attacker"}}`)}), "agent-1", "CODEX_AUTH")
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("nil AuthorizeUserSecretRefresh: got %d %s, want 403", rec.Code, rec.Body.String())
 		}
 	})
 
