@@ -7181,42 +7181,66 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id, projectID s
 	}
 
 	// Try to read agent.log from the filesystem first (preferred source) when
-	// the matched runtime mounts the agent home on the broker host. Runtimes
-	// that explicitly declare HomeReadableByBroker() == false (e.g. Substrate
-	// or non-NFS Kubernetes) copy the home into the runtime once at launch, so
-	// a stale or template-seeded file on broker disk must not shadow live
-	// runtime logs.
+	// the matched runtime's live agent home is readable on the broker host.
+	// Runtimes that explicitly declare HomeReadableByBroker() == false (e.g.
+	// Substrate or non-NFS Kubernetes) copy the home into the runtime once at
+	// launch, so a stale or template-seeded file on broker disk must not shadow
+	// live runtime logs. For NFS-backed runtimes (Kubernetes NFS homes, Cloud
+	// Run), resolve the actual NFS home leaf rather than the broker-local
+	// launch copy, and fall through to container logs when home storage is
+	// local or unreadable.
 	found := &m.entry
 	brokerReadableHome := true
 	if brh, ok := m.runtime.(scionrt.BrokerReadableHomeRuntime); ok {
 		brokerReadableHome = brh.HomeReadableByBroker()
 	}
-	if brokerReadableHome && found.ProjectPath != "" {
+	if brokerReadableHome {
 		agentSlug := found.Slug
 		if agentSlug == "" {
 			agentSlug = found.Name
 		}
-		agentHome := config.GetAgentHomePath(found.ProjectPath, agentSlug)
-		data, err := agenthome.ReadFileAt(agentHome, "agent.log", maxAgentLogBytes)
-		if err == nil {
-			w.Header().Set("Content-Type", "text/plain")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(tailLines(data, tail))
-			return
+		runtimeName := found.Runtime
+		if m.runtime != nil {
+			runtimeName = m.runtime.Name()
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			if s.agentLifecycleLog != nil {
-				s.agentLifecycleLog.Warn("Refused to read agent.log",
-					"agent_id", id, "error", err)
-			}
-			if errors.Is(err, dirfd.ErrTooLarge) {
-				Unprocessable(w, "Agent log file exceeds maximum readable size")
+		effProjectID := found.ProjectID
+		if effProjectID == "" {
+			effProjectID = projectID
+		}
+		agentHome, ok, resolveErr := agent.ResolveBrokerAgentHome(ctx, agent.BrokerAgentHomeInput{
+			RuntimeName: runtimeName,
+			AgentSlug:   agentSlug,
+			AgentID:     found.ID,
+			ProjectPath: found.ProjectPath,
+			ProjectID:   effProjectID,
+			BrokerMode:  true,
+		})
+		if resolveErr != nil && s.agentLifecycleLog != nil {
+			s.agentLifecycleLog.Debug("Could not resolve broker agent home for logs; falling back to container logs",
+				"agent_id", id, "runtime", runtimeName, "error", resolveErr)
+		}
+		if ok && agentHome != "" {
+			data, err := agenthome.ReadFileAt(agentHome, "agent.log", maxAgentLogBytes)
+			if err == nil {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(tailLines(data, tail))
 				return
 			}
-			Unprocessable(w, "Agent log file could not be read: entry must be a regular file within size limits")
-			return
+			if !errors.Is(err, os.ErrNotExist) {
+				if s.agentLifecycleLog != nil {
+					s.agentLifecycleLog.Warn("Refused to read agent.log",
+						"agent_id", id, "error", err)
+				}
+				if errors.Is(err, dirfd.ErrTooLarge) {
+					Unprocessable(w, "Agent log file exceeds maximum readable size")
+					return
+				}
+				Unprocessable(w, "Agent log file could not be read: entry must be a regular file within size limits")
+				return
+			}
+			// Fall through to container logs if agent.log does not exist.
 		}
-		// Fall through to container logs if agent.log does not exist.
 	}
 
 	// Fallback: read container stdout logs from the matched runtime.

@@ -194,7 +194,10 @@ func TestGetAgent_ListUnavailableReturns503(t *testing.T) {
 }
 
 func TestGetLogs_MultiRuntimeSameName_AgentLogAndContainerFallback(t *testing.T) {
-	srv, _, _, auxBMgr, _, _, _, projADir, projBDir, projCDir := newMultiRuntimeSameNameFixture(t)
+	srv, _, _, auxBMgr, _, _, auxBRT, projADir, projBDir, projCDir := newMultiRuntimeSameNameFixture(t)
+	// Use a local-disk runtime name on auxBRT so broker-local agent.log is
+	// readable (Kubernetes never reads the broker-local launch copy).
+	auxBRT.NameFunc = func() string { return "docker" }
 
 	// Write distinct agent.log files for each project.
 	if err := os.WriteFile(filepath.Join(config.GetAgentHomePath(projADir, "dev"), "agent.log"), []byte("log-from-proj-a"), 0o644); err != nil {
