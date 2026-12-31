@@ -75,8 +75,8 @@ type fn01RehearsalSnapshot struct {
 // fn01All96PrepPairs returns all 96 prep pairs with literal R2 (44cfc911) wants:
 // 74 target pairs from fn01TargetPairs(), UD-19 updated to accept both ways
 // (dropping isPortPreceded / zero prose blacklist), and UD-01..18, UD-20..22
-// pinned to reject both ways (preserving all exact-verifier literals, including
-// the 8 exact accepts on UD-01..04).
+// pinned to reject both ways (preserving all post-GoogleCloudPlatform/scion#8280
+// exact-verifier literals).
 func fn01All96PrepPairs() []fn01Pair {
 	pairs := append([]fn01Pair(nil), fn01TargetPairs()...)
 	for _, p := range fn01UndecidedPairs() {
@@ -133,13 +133,13 @@ func fn01ExtraControlPairs() []fn01Pair {
 		{"extra_ident", "EX-25", "Listen on port: 2026 locally.", "Listen on port: twenty twenty-six locally.", true, true, false, false, "port: 2026 with whitespace allowed (R2)"},
 		{"extra_ident", "EX-26", "Listen on port 2026 locally.", "Listen on port twenty twenty-seven locally.", false, false, false, false, "changed port value rejected"},
 		{"extra_ident", "EX-27", "Bind ports 2026 and 2027 locally.", "Bind ports twenty twenty-seven and twenty twenty-six locally.", false, false, false, false, "swapped port values rejected"},
-		{"extra_ident", "EX-28", "Listen on port 20 26 locally.", "Listen on port twenty twenty-six locally.", false, false, true, true, "split digits 20 26 after port rejected (exact accepts)"},
+		{"extra_ident", "EX-28", "Listen on port 20 26 locally.", "Listen on port twenty twenty-six locally.", false, false, false, false, "split digits 20 26 after port rejected in ordinary and exact"},
 
 		// R2 clock-colon invariants: actual colon required, clock vs year rejected,
 		// invalid minutes, changed times, mixed clock/year repeats & swaps.
-		{"extra_clock", "EX-29", "The 20 15 build finished cleanly.", "The twenty fifteen build finished cleanly.", false, false, true, true, "spaced 20 15 vs twenty fifteen rejected (UD-01..04 tightening; exact accepts)"},
+		{"extra_clock", "EX-29", "The 20 15 build finished cleanly.", "The twenty fifteen build finished cleanly.", false, false, false, false, "spaced 20 15 vs twenty fifteen rejected in ordinary and exact"},
 		{"extra_clock", "EX-30", "The 2015 build finished cleanly.", "The 20:15 build finished cleanly.", false, false, false, false, "2015 vs 20:15 rejected (year vs clock)"},
-		{"extra_clock", "EX-31", "The 19:30 train leaves on time.", "The 19 30 train leaves on time.", false, false, true, true, "19:30 vs 19 30 rejected (actual colon required; exact accepts)"},
+		{"extra_clock", "EX-31", "The 19:30 train leaves on time.", "The 19 30 train leaves on time.", false, false, false, false, "19:30 vs 19 30 rejected in ordinary and exact (actual colon required)"},
 		{"extra_clock", "EX-32", "The 19:60 train leaves on time.", "The nineteen sixty train leaves on time.", false, false, true, true, "invalid minute 19:60 rejected (exact accepts)"},
 		{"extra_clock", "EX-33", "The 20:99 build finished cleanly.", "The twenty ninety-nine build finished cleanly.", false, false, true, true, "invalid minute 20:99 rejected (exact accepts)"},
 		{"extra_clock", "EX-34", "The 20:5 build finished cleanly.", "The twenty five build finished cleanly.", false, false, false, false, "single-digit minute 20:5 rejected"},
