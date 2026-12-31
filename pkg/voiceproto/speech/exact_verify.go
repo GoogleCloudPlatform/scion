@@ -23,22 +23,30 @@ import (
 
 // clockTag records the position-specific clock/meridiem structure of a token
 // produced by exactVerifyTaggedTokens so VerifyExactTranscript distinguishes
-// intact clock expressions ("3:11pm", "3:15", "three fifteen", "3 PM",
-// "3:15 p.m.", "3:15–4:30", "3:15-4:30", "3:15,4:30") from separator-corrupted
-// or newline-split forms ("3; 11pm", "3 00 PM", "three\nfifteen", "3\npm",
+// intact clock and H+:MM:SS timestamp/duration expressions ("3:11pm", "3:15",
+// "3:15:20", "100:02:03", "3:15:20 PM", "three fifteen", "3 PM", "3:15 p.m.",
+// "3:15–4:30", "3:15-4:30", "3:15,4:30", "3:15:20-4:30:40", "3:15:20,4:30:40")
+// from separator-corrupted or newline-split forms ("3; 11pm", "3 00 PM",
+// "3 15 20", "3:15 20", "3 15:20", "3;15;20", "three\nfifteen", "3\npm",
 // "3 15–4 30", "3:15-4 30", "3 15,4 30") without making arbitrary prose colons
 // or line breaks material and without relaxing comma grouping.
 type clockTag uint8
 
 const (
-	clockTagNone         clockTag = iota
-	clockTagHour                  // hour of HH:MM or spoken "three fifteen"
-	clockTagMin                   // minute of HH:MM or spoken "three fifteen"
-	clockTagMinAndHour            // compact comma bridge "MM,HH" where both endpoints are intact ("3:15,4:30")
-	clockTagMinMeridiem           // joined minute+meridiem of HH:MMpm / HH:MMp.m.
-	clockTagMeridiem              // separate meridiem after HH:MM ("3:15 PM", "three fifteen p.m.")
-	clockTagHourOnly              // hour of "3 PM" / "three p.m."
-	clockTagHourMeridiem          // meridiem of "3 PM" / "three p.m."
+	clockTagNone           clockTag = iota
+	clockTagHour                    // hour of HH:MM or spoken "three fifteen"
+	clockTagMin                     // minute of HH:MM or spoken "three fifteen"
+	clockTagMinAndHour              // compact comma bridge "MM,HH" (or "SS,HH") where both endpoints are intact
+	clockTagMinMeridiem             // joined minute+meridiem of HH:MMpm / HH:MMp.m.
+	clockTagMeridiem                // separate meridiem after HH:MM ("3:15 PM", "three fifteen p.m.")
+	clockTagHourOnly                // hour of "3 PM" / "three p.m."
+	clockTagHourMeridiem            // meridiem of "3 PM" / "three p.m."
+	clockTagHMSHour                 // hour of 3-part H+:MM:SS timestamp/duration
+	clockTagHMSMin                  // minute of 3-part H+:MM:SS timestamp/duration
+	clockTagHMSSec                  // second of 3-part H+:MM:SS timestamp/duration
+	clockTagHMSSecAndHour           // compact comma bridge "SS,H+" (or "MM,H+") where both endpoints are intact
+	clockTagHMSSecMeridiem          // joined second+meridiem of H+:MM:SSpm / H+:MM:SSp.m.
+	clockTagHMSMeridiem             // separate meridiem after H+:MM:SS ("3:15:20 PM", "3:15:05 p.m.")
 )
 
 type exactToken struct {
@@ -676,10 +684,75 @@ func hasExactClockRightBoundary(rs []rune, end int) bool {
 	return hasStandaloneTimeRightBoundary(rs, end)
 }
 
+// isASCIIAllDigitRunes reports whether rs[start:end] is a non-empty run of ASCII
+// digits ('0'..'9') without parsing into a fixed-width integer (avoiding
+// overflow on arbitrarily long duration hour strings).
+func isASCIIAllDigitRunes(rs []rune, start, end int) bool {
+	if start < 0 || end <= start || end > len(rs) {
+		return false
+	}
+	for i := start; i < end; i++ {
+		if rs[i] < '0' || rs[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isExactClock12HourSpan reports whether rs[start:end] is a 1-2 ASCII digit
+// 12-hour value (1..12). Strings longer than 2 runes fail in O(1) without
+// integer parsing.
+func isExactClock12HourSpan(rs []rune, start, end int) bool {
+	_, ok := parseASCIIBoundedInt(rs, start, end, 1, 2, 1, 12)
+	return ok
+}
+
+// startsWithCompactHMS reports whether rs[pos:] begins with an intact
+// H+:MM:SS span (1+ ASCII digits, ':', 2-digit 00..59, ':', 2-digit 00..59).
+// Because it is only called immediately after a compact range/list separator
+// following a validated H+:MM:SS endpoint, each digit run is scanned at most
+// once, keeping total work O(n).
+func startsWithCompactHMS(rs []rune, pos int) bool {
+	if pos >= len(rs) || rs[pos] < '0' || rs[pos] > '9' {
+		return false
+	}
+	hEnd := pos
+	for hEnd < len(rs) && rs[hEnd] >= '0' && rs[hEnd] <= '9' {
+		hEnd++
+	}
+	if hEnd+6 > len(rs) || rs[hEnd] != ':' || rs[hEnd+3] != ':' {
+		return false
+	}
+	if _, ok := parseASCIIBoundedInt(rs, hEnd+1, hEnd+3, 2, 2, 0, 59); !ok {
+		return false
+	}
+	if _, ok := parseASCIIBoundedInt(rs, hEnd+4, hEnd+6, 2, 2, 0, 59); !ok {
+		return false
+	}
+	return true
+}
+
+// hasExactHMSRightBoundary reports whether a 3-part H+:MM:SS ending at rs[end]
+// has a standalone right boundary or sits immediately before a compact
+// range/list separator ('-', '–', '—', or ',' after a meridiem) followed by
+// a compact clock hour or another H+:MM:SS span. Rejects 4-part colon tuples
+// ("1:02:03:04") and identifier/numeric tails ("3:15:20-foo", "3:15:20-12345").
+func hasExactHMSRightBoundary(rs []rune, end int) bool {
+	if end >= len(rs) || unicode.IsSpace(rs[end]) {
+		return true
+	}
+	sep := rs[end]
+	if (isCompactRangeDash(sep) || (sep == ',' && endsWithClockMeridiem(rs, end))) &&
+		(startsWithCompactClockHour(rs, end+1) || startsWithCompactHMS(rs, end+1)) {
+		return true
+	}
+	return hasStandaloneTimeRightBoundary(rs, end)
+}
+
 // parseExactMeridiemSuffix checks whether rs[start:end] (with required trailing
 // '.' at rs[end] for "a.m." / "p.m.") is a clean meridiem spelling followed by
-// a valid exact clock right boundary (including compact range/list separators).
-func parseExactMeridiemSuffix(rs []rune, start, end int) (period string, meridiemEnd int, ok bool) {
+// a valid exact clock (or H+:MM:SS when allowHMSRange is true) right boundary.
+func parseExactMeridiemSuffix(rs []rune, start, end int, allowHMSRange bool) (period string, meridiemEnd int, ok bool) {
 	if start < 0 || end <= start || end > len(rs) {
 		return "", 0, false
 	}
@@ -710,15 +783,20 @@ func parseExactMeridiemSuffix(rs []rune, start, end int) (period string, meridie
 	default:
 		return "", 0, false
 	}
-	if !hasExactClockRightBoundary(rs, meridiemEnd) {
+	if allowHMSRange {
+		if !hasExactHMSRightBoundary(rs, meridiemEnd) {
+			return "", 0, false
+		}
+	} else if !hasExactClockRightBoundary(rs, meridiemEnd) {
 		return "", 0, false
 	}
 	return period, meridiemEnd, true
 }
 
-// parseExactJoinedMeridiemToken splits a raw joined minute+meridiem token such
-// as "15pm" or "15p.m." when followed by a valid exact clock right boundary.
-func parseExactJoinedMeridiemToken(rs []rune, start, end int) (digitEnd int, ok bool) {
+// parseExactJoinedMeridiemToken splits a raw joined minute/second+meridiem
+// token such as "15pm" or "20p.m." when followed by a valid exact right
+// boundary.
+func parseExactJoinedMeridiemToken(rs []rune, start, end int, allowHMSRange bool) (digitEnd int, ok bool) {
 	if start < 0 || end <= start || end > len(rs) {
 		return 0, false
 	}
@@ -730,10 +808,29 @@ func parseExactJoinedMeridiemToken(rs []rune, start, end int) (digitEnd int, ok 
 	if dLen < 1 || dLen > 2 || dEnd >= end {
 		return 0, false
 	}
-	if _, _, ok := parseExactMeridiemSuffix(rs, dEnd, end); !ok {
+	if _, _, ok := parseExactMeridiemSuffix(rs, dEnd, end, allowHMSRange); !ok {
 		return 0, false
 	}
 	return dEnd, true
+}
+
+// parseCompactHMSCommaBridge reports whether rs[start:end] is a single-comma
+// digit bridge "<SS>,<H+>" produced by preserving malformed comma grouping
+// between two compact endpoints (e.g. "20,4" inside "3:15:20,4:30:40" or
+// "03,100" inside "1:02:03,100:04:05"), where <SS> is a 2-digit 00..59 value
+// and <H+> is 1+ ASCII digits without fixed-width integer overflow.
+func parseCompactHMSCommaBridge(rs []rune, start, end int) (hourStart int, hour12 bool, ok bool) {
+	if end-start < 4 || rs[start+2] != ',' {
+		return 0, false, false
+	}
+	if _, okS := parseASCIIBoundedInt(rs, start, start+2, 2, 2, 0, 59); !okS {
+		return 0, false, false
+	}
+	hStart := start + 3
+	if !isASCIIAllDigitRunes(rs, hStart, end) {
+		return 0, false, false
+	}
+	return hStart, isExactClock12HourSpan(rs, hStart, end), true
 }
 
 // parseCompactClockCommaBridge reports whether rs[start:end] is a single-comma
@@ -776,7 +873,7 @@ func parseCompactClockCommaBridge(rs []rune, start, end int) (hourStart int, hou
 // every position (including repeated, moved, swapped, adjacent, and compact
 // range/list clocks).
 func tagExactClocks(folded []exactFoldedToken, rs []rune) {
-	hasStandaloneMeridiemAfter := func(prevEnd int, idx int) bool {
+	hasStandaloneMeridiemAfter := func(prevEnd int, idx int, allowHMSRange bool) bool {
 		if idx >= len(folded) {
 			return false
 		}
@@ -786,19 +883,85 @@ func tagExactClocks(folded []exactFoldedToken, rs []rune) {
 		if !isHorizontalSpaceRange(rs, prevEnd, folded[idx].start) {
 			return false
 		}
-		period, _, ok := parseExactMeridiemSuffix(rs, folded[idx].start, folded[idx].end)
+		period, _, ok := parseExactMeridiemSuffix(rs, folded[idx].start, folded[idx].end, allowHMSRange)
 		return ok && period == folded[idx].text
 	}
 
 	markHourTag := func(idx int) {
-		if folded[idx].tag == clockTagMin {
+		if folded[idx].tag == clockTagMin || folded[idx].tag == clockTagHMSSec {
 			folded[idx].tag = clockTagMinAndHour
 		} else {
 			folded[idx].tag = clockTagHour
 		}
 	}
 
+	markHMSHourTag := func(idx int) {
+		if folded[idx].tag == clockTagHMSSec || folded[idx].tag == clockTagMin {
+			folded[idx].tag = clockTagHMSSecAndHour
+		} else {
+			folded[idx].tag = clockTagHMSHour
+		}
+	}
+
 	for i := 0; i < len(folded); {
+		// 0. 3-part H+:MM:SS timestamp/duration with two tight colons, evaluated
+		// ahead of 2-part HH:MM so both colons are protected uniformly with or
+		// without trailing meridiem and seconds are never interpreted as an hour.
+		if i+2 < len(folded) &&
+			!folded[i].spokenNum && !folded[i+1].spokenNum && !folded[i+2].spokenNum &&
+			folded[i].end+1 == folded[i+1].start && rs[folded[i].end] == ':' &&
+			folded[i+1].end+1 == folded[i+2].start && rs[folded[i+1].end] == ':' {
+			hStart := folded[i].start
+			hEnd := folded[i].end
+			hourOK := false
+			hour12 := false
+			if _, b12, okB := parseCompactHMSCommaBridge(rs, hStart, hEnd); okB {
+				hourOK = true
+				hour12 = b12
+			} else if hasExactClockLeftBoundary(rs, hStart) && isASCIIAllDigitRunes(rs, hStart, hEnd) {
+				hourOK = true
+				hour12 = isExactClock12HourSpan(rs, hStart, hEnd)
+			}
+
+			if hourOK && isValidClockMinuteSpan(rs, folded[i+1].start, folded[i+1].end) {
+				// 0a. Joined second+meridiem: "3:15:20pm", "3:15:05p.m.", "3:15:20pm-4:30:40pm",
+				// and non-12h hours ("0:30:40pm", "13:30:40pm", "25:30:40pm", "100:30:40pm",
+				// "0001:30:40p.m."). Do not gate on hour12 so an attached meridiem never
+				// erases H+:MM:SS numeric boundaries.
+				if dEnd, ok := parseExactJoinedMeridiemToken(rs, folded[i+2].start, folded[i+2].end, true); ok &&
+					isValidClockMinuteSpan(rs, folded[i+2].start, dEnd) {
+					markHMSHourTag(i)
+					folded[i+1].tag = clockTagHMSMin
+					folded[i+2].tag = clockTagHMSSecMeridiem
+					i += 3
+					continue
+				}
+				// 0b. Second is the left half of a compact comma bridge ("3:15:20,4..." -> "20,4"):
+				// advance by 2 so the next iteration evaluates the bridge's right half.
+				if _, _, okB := parseCompactHMSCommaBridge(rs, folded[i+2].start, folded[i+2].end); okB {
+					markHMSHourTag(i)
+					folded[i+1].tag = clockTagHMSMin
+					folded[i+2].tag = clockTagHMSSec
+					i += 2
+					continue
+				}
+				// 0c. Plain 2-digit second with optional separate meridiem.
+				if hasExactHMSRightBoundary(rs, folded[i+2].end) &&
+					isValidClockMinuteSpan(rs, folded[i+2].start, folded[i+2].end) {
+					markHMSHourTag(i)
+					folded[i+1].tag = clockTagHMSMin
+					folded[i+2].tag = clockTagHMSSec
+					if hour12 && hasStandaloneMeridiemAfter(folded[i+2].end, i+3, true) {
+						folded[i+3].tag = clockTagHMSMeridiem
+						i += 4
+						continue
+					}
+					i += 3
+					continue
+				}
+			}
+		}
+
 		// 1 & 2. Digit clock with tight colon (standalone, compact range, or
 		// compact comma-bridge endpoint):
 		//   "3:11pm", "3:15", "14:30", "3:00 PM", "3:15–4:30", "3:15-4:30", "3:15,4:30"
@@ -823,7 +986,7 @@ func tagExactClocks(folded []exactFoldedToken, rs []rune) {
 			if hourOK {
 				// 1a. Joined minute+meridiem: "3:11pm", "3:11p.m.", "3:15pm-4:30pm", "3:15,4:30pm"
 				if hour12 {
-					if dEnd, ok := parseExactJoinedMeridiemToken(rs, folded[i+1].start, folded[i+1].end); ok &&
+					if dEnd, ok := parseExactJoinedMeridiemToken(rs, folded[i+1].start, folded[i+1].end, false); ok &&
 						isValidClockMinuteSpan(rs, folded[i+1].start, dEnd) {
 						markHourTag(i)
 						folded[i+1].tag = clockTagMinMeridiem
@@ -844,7 +1007,7 @@ func tagExactClocks(folded []exactFoldedToken, rs []rune) {
 					if _, okM := parseASCIIBoundedInt(rs, folded[i+1].start, folded[i+1].end, 2, 2, 0, 59); okM {
 						markHourTag(i)
 						folded[i+1].tag = clockTagMin
-						if hour12 && hasStandaloneMeridiemAfter(folded[i+1].end, i+2) {
+						if hour12 && hasStandaloneMeridiemAfter(folded[i+1].end, i+2, false) {
 							folded[i+2].tag = clockTagMeridiem
 							i += 3
 							continue
@@ -868,7 +1031,7 @@ func tagExactClocks(folded []exactFoldedToken, rs []rune) {
 			folded[i].tag = clockTagHour
 			folded[i+1].tag = clockTagMin
 			if folded[i].spokenVal >= 1 && folded[i].spokenVal <= 12 &&
-				hasStandaloneMeridiemAfter(folded[i+1].end, i+2) {
+				hasStandaloneMeridiemAfter(folded[i+1].end, i+2, false) {
 				folded[i+2].tag = clockTagMeridiem
 				i += 3
 				continue
@@ -886,7 +1049,7 @@ func tagExactClocks(folded []exactFoldedToken, rs []rune) {
 			} else if !folded[i].hadHundred && folded[i].spokenVal >= 1 && folded[i].spokenVal <= 12 {
 				hourOK = true
 			}
-			if hourOK && hasStandaloneMeridiemAfter(folded[i].end, i+1) {
+			if hourOK && hasStandaloneMeridiemAfter(folded[i].end, i+1, false) {
 				folded[i].tag = clockTagHourOnly
 				folded[i+1].tag = clockTagHourMeridiem
 				i += 2

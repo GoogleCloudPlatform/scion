@@ -122,7 +122,7 @@ func TestVM13337R2_GuardedCompactRangeMatrix(t *testing.T) {
 	for _, p := range r2GuardedRangePairs() {
 		t.Run(p.id+"/fwd", func(t *testing.T) {
 			row := runOneDirectedSepTrace(t, "exact-chain", p.id, "fwd", p.category, p.a, p.b, p.fromTok, p.toTok)
-			if p.category == "r2_compact_mismatch" || p.category == "r2_narrower_mismatch" {
+			if p.category == "r2_compact_mismatch" || p.category == "r2_narrower_mismatch" || p.category == "r2_row23_char" {
 				if row.ExactOK || row.ReadbackFrames != 0 || row.WindowsOpened != 0 || row.Dispatched != 0 {
 					t.Fatalf("%s/fwd: want exact reject + 0f/0w/0s, got exact=%v f=%d w=%d d=%d",
 						p.id, row.ExactOK, row.ReadbackFrames, row.WindowsOpened, row.Dispatched)
@@ -131,7 +131,7 @@ func TestVM13337R2_GuardedCompactRangeMatrix(t *testing.T) {
 		})
 		t.Run(p.id+"/rev", func(t *testing.T) {
 			row := runOneDirectedSepTrace(t, "exact-chain", p.id, "rev", p.category, p.b, p.a, p.toTok, p.fromTok)
-			if p.category == "r2_compact_mismatch" || p.category == "r2_narrower_mismatch" {
+			if p.category == "r2_compact_mismatch" || p.category == "r2_narrower_mismatch" || p.category == "r2_row23_char" {
 				if row.ExactOK || row.ReadbackFrames != 0 || row.WindowsOpened != 0 || row.Dispatched != 0 {
 					t.Fatalf("%s/rev: want exact reject + 0f/0w/0s, got exact=%v f=%d w=%d d=%d",
 						p.id, row.ExactOK, row.ReadbackFrames, row.WindowsOpened, row.Dispatched)

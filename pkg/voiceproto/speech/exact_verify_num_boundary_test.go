@@ -152,6 +152,9 @@ func TestVM13337_ExactNumericBoundary_CompactRangesAndLists(t *testing.T) {
 		{"row29_narrower_compact_comma_vs_spaced", "Meet 3:15,4:30", "Meet 3:15, 4:30"},
 		{"malformed_comma_grouping_still_rejected", "Ship 1,23 units", "Ship 123 units"},
 		{"malformed_comma_3digits_not_clock_bridge", "Check 1:23,456", "Check 1:23, 456"},
+
+		// Row 23 updated for ptone/scion#13338: intact H+:MM:SS protects both colons
+		{"row23_seconds_hms_rejected", "Check 3:15:20", "Check 3 15 20"},
 	}
 
 	for _, tc := range rejects {
@@ -198,9 +201,6 @@ func TestVM13337_ExactNumericBoundary_CompactRangesAndLists(t *testing.T) {
 		{"identifier_prefix_hyphen_not_clock", "Item v2-3:15", "Item v2-3 15"},
 		{"identifier_suffix_hyphen_not_clock", "Build 3:15-v2", "Build 3 15-v2"},
 		{"unary_minus_not_compact_clock", "Offset -3:15", "Offset -3 15"},
-
-		// Row 23 characterization: HH:MM:SS seconds stays untagged (outside HH:MM scope)
-		{"row23_seconds_unchanged_characterization", "Check 3:15:20", "Check 3 15 20"},
 	}
 
 	for _, tc := range accepts {
