@@ -16,6 +16,8 @@ package cmd
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -274,4 +276,54 @@ func TestProjectList_RefreshFlagRemoved(t *testing.T) {
 	_, _, err := runScion(t, "project", "list", "--refresh")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown flag: --refresh")
+}
+
+func TestProjectList_RefreshTimeoutIsFiveSeconds(t *testing.T) {
+	assert.Equal(t, 5*time.Second, projectListRefreshTimeout)
+}
+
+// A hub that hangs during the default fetch times out after
+// projectListRefreshTimeout, keeps its cached entries, and is named in a
+// warning while answering hubs still refresh.
+func TestProjectList_HangingHubTimesOutAndFallsBackToCache(t *testing.T) {
+	setupRegistryTest(t)
+	writeHomeGlobalSettings(t, "")
+	orig := projectListRefreshTimeout
+	t.Cleanup(func() { projectListRefreshTimeout = orig })
+	projectListRefreshTimeout = 100 * time.Millisecond
+
+	prod := newFakeProjectHub(t, hubclient.Project{ID: "p-live", Slug: "live", Name: "Live"})
+	hanging := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(hanging.Close)
+
+	before := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
+		if err := c.AddHub("prod", prod.URL()); err != nil {
+			return err
+		}
+		if err := c.AddHub("staging", hanging.URL); err != nil {
+			return err
+		}
+		c.Projects = []config.KnownProject{
+			{Hub: "staging", ID: "s-cached", Slug: "cached-proj", Name: "Cached Project", Source: config.KnownProjectSourceRefresh},
+		}
+		c.Refreshed = map[string]time.Time{"staging": before}
+		return nil
+	}))
+	storeTestLogin(t, prod.URL())
+	storeTestLogin(t, hanging.URL)
+
+	start := time.Now()
+	stdout, stderr, err := runScion(t, "project", "list")
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Contains(t, stderr, "Warning: not refreshed: staging: unreachable: ")
+	assert.Contains(t, stdout, "live")
+	assert.Contains(t, stdout, "cached-proj")
+
+	c := readTestContext(t)
+	assert.True(t, c.Refreshed["staging"].Equal(before), "the timed-out hub keeps its refresh time")
+	assert.False(t, c.Refreshed["prod"].IsZero())
 }
