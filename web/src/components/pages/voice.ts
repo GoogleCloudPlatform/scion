@@ -552,6 +552,7 @@ export class ScionPageVoice extends LitElement {
 
     .voice-layout {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 1.25rem;
     }
 
@@ -560,6 +561,9 @@ export class ScionPageVoice extends LitElement {
       border: 1px solid var(--scion-border);
       border-radius: var(--scion-radius);
       padding: 1.25rem;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
     }
 
     .controls-row {
@@ -884,9 +888,12 @@ export class ScionPageVoice extends LitElement {
 
     .state-pill {
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 0.375rem;
       padding: 0.25rem 0.75rem;
+      max-width: 100%;
+      box-sizing: border-box;
       border-radius: var(--scion-radius-full);
       border: 1px solid var(--scion-border);
       background: var(--scion-bg-subtle);
@@ -2512,11 +2519,22 @@ export class ScionPageVoice extends LitElement {
       flex-wrap: wrap;
       align-items: center;
       gap: 0.5rem;
+      min-width: 0;
+    }
+
+    .live-compact-bar > * {
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
     }
 
     .voice-menu-disclosure {
       position: relative;
       display: inline-block;
+    }
+
+    .voice-menu-disclosure[open] {
+      width: 100%;
     }
 
     .voice-menu-disclosure > summary {
@@ -2531,12 +2549,23 @@ export class ScionPageVoice extends LitElement {
     .voice-options-panel {
       margin-top: 0.625rem;
       padding: 0.75rem;
+      max-width: 100%;
+      box-sizing: border-box;
       border-radius: var(--scion-radius);
       border: 1px solid var(--scion-border);
       background: var(--scion-bg-subtle);
       display: flex;
       flex-direction: column;
       gap: 0.625rem;
+    }
+
+    .voice-options-panel .mode-control,
+    .voice-options-panel .output-select-wrap,
+    .voice-options-panel .mode-select,
+    .voice-options-panel .output-select {
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
     }
 
     .voice-options-row {
@@ -8274,9 +8303,7 @@ export class ScionPageVoice extends LitElement {
           ${this.cardPlayLiveText}
         </div>
 
-        <section class="voice-card" aria-label="Interactions">
-          ${this.renderInteractionsSection()}
-        </section>
+        <div class="voice-card">${this.renderInteractionsSection()}</div>
       </div>
     `;
   }

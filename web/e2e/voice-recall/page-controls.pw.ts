@@ -145,13 +145,14 @@ test.describe('voice page controls', () => {
       "import('/src/client/voice-controller.ts').then((m) => m.getVoiceController().beginToggleTalk())"
     );
     await expect.poll(() => gum(page)).toBe(1);
-    await expect(page.locator('scion-page-voice .state-pill')).not.toHaveText('Mic off');
+    await expect(page.locator('scion-page-voice .state-pill')).not.toContainText('Mic off');
     expect(['waiting', 'capturing']).toContain(await currentKey(page));
     expect(await toolbarDot(page)).toBe(await currentKey(page));
     await capture(page, 'controls-04-capturing.png');
 
     await action(page).click();
-    await expect(page.locator('scion-page-voice .state-pill')).toHaveText('Mic off');
+    await expect(page.locator('scion-page-voice .state-pill')).toContainText('Mic off');
+    await expect(page.locator('scion-page-voice [data-connection]')).toHaveText('Disconnected');
     await expect(action(page)).toHaveText('Connect');
     expect(await currentKey(page)).toBe('disconnected');
     expect(hub.received.filter((m) => m.type === 'input.end')).toHaveLength(0);
@@ -185,6 +186,7 @@ test.describe('voice page controls', () => {
     page,
   }) => {
     const { patches } = await setup(page);
+    await page.locator('scion-page-voice [data-voice-options-toggle]').click();
     await select(page).selectOption('toggle_talk');
     await expect.poll(() => patches.length).toBe(1);
     expect(patches[0]).toEqual({ preferences: { voiceMode: 'toggle_talk' } });
@@ -196,11 +198,13 @@ test.describe('voice page controls', () => {
 
   test('saved mode is reflected after reload', async ({ page }) => {
     await setup(page, { voiceMode: 'toggle_talk' });
+    await page.locator('scion-page-voice [data-voice-options-toggle]').click();
     await expect(select(page)).toHaveValue('toggle_talk');
   });
 
   test('failed save reverts the selector and says so', async ({ page }) => {
     const { patches } = await setup(page, { patchStatus: 500 });
+    await page.locator('scion-page-voice [data-voice-options-toggle]').click();
     await select(page).selectOption('hotword');
     await expect(page.locator('scion-page-voice [data-mode-error]')).toContainText('not saved');
     await expect(select(page)).toHaveValue('push_to_talk');
@@ -212,6 +216,7 @@ test.describe('voice page controls', () => {
     page,
   }, info) => {
     await setup(page);
+    await page.locator('scion-page-voice [data-voice-options-toggle]').click();
     const overflow = await page.evaluate(() => {
       const root = document.querySelector('scion-page-voice')!.shadowRoot!;
       const card = root.querySelector('.voice-card')!.getBoundingClientRect();
@@ -241,6 +246,7 @@ test.describe('voice page controls', () => {
 
   test('dark theme renders the key and controls', async ({ page }) => {
     await setup(page, { theme: 'dark' });
+    await page.locator('scion-page-voice [data-voice-options-toggle]').click();
     await expect(key(page)).toBeVisible();
     await capture(page, 'controls-08-dark.png');
   });
