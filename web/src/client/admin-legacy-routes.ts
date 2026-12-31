@@ -83,3 +83,24 @@ const LEGACY_MONITORING_REDIRECTS: Record<string, string> = {
 export function legacyMonitoringRedirect(pathname: string): string | null {
   return LEGACY_MONITORING_REDIRECTS[pathname] ?? null;
 }
+
+/** Legacy Hub Build Packs path moved under Hub Resources → Artifact Kits. */
+export const LEGACY_ARTIFACT_BUILD_PACKS_PATH = '/admin/artifact-build-packs';
+
+/** Canonical Hub Resources tab target for the legacy Hub Build Packs path. */
+export const HUB_ARTIFACT_KITS_PATH = '/settings?tab=artifact-kits';
+
+/**
+ * Guarded redirect helper for the legacy Hub Build Packs admin route.
+ * Only redirects when the caller has already verified both the
+ * `hub.artifact_build_packs` experiment and Hub admin eligibility.
+ */
+export function legacyArtifactBuildPacksRedirect(
+  pathname: string,
+  eligible: boolean
+): string | null {
+  if (pathname === LEGACY_ARTIFACT_BUILD_PACKS_PATH && eligible) {
+    return HUB_ARTIFACT_KITS_PATH;
+  }
+  return null;
+}

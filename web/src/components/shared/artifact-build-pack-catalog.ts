@@ -15,12 +15,13 @@
  */
 
 /**
- * Reusable HTML Artifact Build-Pack Catalog Administration Component.
+ * Reusable HTML Artifact Kits Catalog Administration Component.
  *
- * Mounted in both Hub Admin (/admin/artifact-build-packs) and Project Settings
- * (project-private catalog) with a fixed, visible destination and audience.
- * Switching scope or projectId discards the selected File, cached validation
- * report, and install acknowledgment.
+ * Mounted in both Hub Resources (/settings?tab=artifact-kits) and Project
+ * Resources (/projects/:id/settings?tab=artifact-kits) with a fixed, visible
+ * destination and audience. Switching scope or projectId discards the selected
+ * File, cached validation report, in-flight responses, and install
+ * acknowledgment.
  */
 
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
@@ -87,6 +88,23 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
 
   @state()
   private loadError: string | null = null;
+
+  /**
+   * Set when the server rejects catalog access (403/404, e.g. a Hub admin who
+   * is not a member of the project, or the experiment is disabled). Hides the
+   * catalog and upload controls so no catalog UI is exposed without permission.
+   */
+  @state()
+  private accessDenied = false;
+
+  /** Monotonic counter incremented on scope/projectId changes to drop stale async replies. */
+  private scopeEpoch = 0;
+
+  /** Monotonic counter for loadPacks() calls within a scope to drop out-of-order refreshes. */
+  private loadSeq = 0;
+
+  /** Whether initial mount has triggered its first loadPacks() call. */
+  private hasLoadedOnce = false;
 
   @state()
   private selectedFile: File | null = null;
@@ -339,7 +357,15 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
   protected override willUpdate(changed: PropertyValues<this>): void {
     if (changed.has('scope') || changed.has('projectId')) {
       // Switching project or scope must discard selected file, cached responses,
-      // and install acknowledgment.
+      // in-flight async replies, and install acknowledgment.
+      this.scopeEpoch++;
+      this.packs = [];
+      this.loading = false;
+      this.loadError = null;
+      this.accessDenied = false;
+      this.validating = false;
+      this.installing = false;
+      this.retiringKey = null;
       this.resetUploadState();
       this.confirmRetirePack = null;
       this.actionError = null;
@@ -348,17 +374,11 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
   }
 
   protected override updated(changed: PropertyValues<this>): void {
-    if (changed.has('scope') || changed.has('projectId')) {
+    if (!this.hasLoadedOnce || changed.has('scope') || changed.has('projectId')) {
       if (this.scope === 'hub' || this.projectId) {
+        this.hasLoadedOnce = true;
         void this.loadPacks();
       }
-    }
-  }
-
-  override connectedCallback(): void {
-    super.connectedCallback();
-    if (this.scope === 'hub' || this.projectId) {
-      void this.loadPacks();
     }
   }
 
@@ -373,22 +393,33 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
   }
 
   async loadPacks(): Promise<void> {
+    const epoch = this.scopeEpoch;
+    const seq = ++this.loadSeq;
     this.loading = true;
     this.loadError = null;
+    this.accessDenied = false;
     try {
       const res = await apiFetch(this.apiBase);
+      if (epoch !== this.scopeEpoch || seq !== this.loadSeq) return;
       if (!res.ok) {
-        this.loadError = await extractApiError(res, 'Failed to load build-pack catalog');
+        if (res.status === 403 || res.status === 404) {
+          this.accessDenied = true;
+        }
+        this.loadError = await extractApiError(res, 'Failed to load artifact kits catalog');
         this.packs = [];
         return;
       }
       const data = (await res.json()) as { packs?: BuildPackSummary[] };
+      if (epoch !== this.scopeEpoch || seq !== this.loadSeq) return;
       this.packs = data.packs ?? [];
     } catch (err) {
-      this.loadError = err instanceof Error ? err.message : 'Failed to load build-pack catalog';
+      if (epoch !== this.scopeEpoch || seq !== this.loadSeq) return;
+      this.loadError = err instanceof Error ? err.message : 'Failed to load artifact kits catalog';
       this.packs = [];
     } finally {
-      this.loading = false;
+      if (epoch === this.scopeEpoch && seq === this.loadSeq) {
+        this.loading = false;
+      }
     }
   }
 
@@ -404,6 +435,7 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
 
   private async handleValidate(): Promise<void> {
     if (!this.selectedFile) return;
+    const epoch = this.scopeEpoch;
     this.validating = true;
     this.actionError = null;
     this.actionSuccess = null;
@@ -416,7 +448,9 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
         headers: { 'Content-Type': 'application/gzip' },
         body: this.selectedFile,
       });
+      if (epoch !== this.scopeEpoch) return;
       const text = await res.text();
+      if (epoch !== this.scopeEpoch) return;
       let parsed: BuildPackValidateResponse | null = null;
       try {
         parsed = JSON.parse(text) as BuildPackValidateResponse;
@@ -429,9 +463,12 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
         this.actionError = `Validation failed (HTTP ${res.status})`;
       }
     } catch (err) {
+      if (epoch !== this.scopeEpoch) return;
       this.actionError = err instanceof Error ? err.message : 'Validation request failed';
     } finally {
-      this.validating = false;
+      if (epoch === this.scopeEpoch) {
+        this.validating = false;
+      }
     }
   }
 
@@ -444,6 +481,7 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
     ) {
       return;
     }
+    const epoch = this.scopeEpoch;
     this.installing = true;
     this.actionError = null;
     this.actionSuccess = null;
@@ -458,18 +496,21 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
         },
         body: this.selectedFile,
       });
+      if (epoch !== this.scopeEpoch) return;
       if (res.status === 201 || res.status === 200) {
         const data = (await res.json()) as { pack?: BuildPackSummary; idempotent?: boolean };
-        const label = data.pack ? `${data.pack.id}@${data.pack.version}` : 'build pack';
+        if (epoch !== this.scopeEpoch) return;
+        const label = data.pack ? `${data.pack.id}@${data.pack.version}` : 'artifact kit';
         this.actionSuccess = data.idempotent
           ? `${label} is already installed with identical bytes (idempotent).`
-          : `Installed ${label} into ${this.scope === 'hub' ? 'Hub-wide' : 'project-private'} catalog.`;
+          : `Installed ${label} into ${this.scope === 'hub' ? 'Hub-wide shared' : 'project-private'} Artifact Kits catalog.`;
         this.resetUploadState();
         await this.loadPacks();
         return;
       }
       if (res.status === 422) {
         const errBody = (await res.json().catch(() => null)) as BuildPackValidateResponse | null;
+        if (epoch !== this.scopeEpoch) return;
         if (errBody?.errors?.length) {
           this.validationResult = errBody;
           this.acknowledged = false;
@@ -479,15 +520,19 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
       }
       this.actionError = await extractApiError(res, `Install failed (HTTP ${res.status})`);
     } catch (err) {
+      if (epoch !== this.scopeEpoch) return;
       this.actionError = err instanceof Error ? err.message : 'Install request failed';
     } finally {
-      this.installing = false;
+      if (epoch === this.scopeEpoch) {
+        this.installing = false;
+      }
     }
   }
 
   private async handleRetireConfirm(): Promise<void> {
     const target = this.confirmRetirePack;
     if (!target) return;
+    const epoch = this.scopeEpoch;
     const key = `${target.id}@${target.version}`;
     this.retiringKey = key;
     this.actionError = null;
@@ -499,6 +544,7 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
         method: 'POST',
         headers: { 'If-Match': `"${target.digest}"` },
       });
+      if (epoch !== this.scopeEpoch) return;
       if (!res.ok) {
         this.actionError = await extractApiError(res, `Retire failed (HTTP ${res.status})`);
         return;
@@ -507,9 +553,12 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
       this.confirmRetirePack = null;
       await this.loadPacks();
     } catch (err) {
+      if (epoch !== this.scopeEpoch) return;
       this.actionError = err instanceof Error ? err.message : 'Retire request failed';
     } finally {
-      this.retiringKey = null;
+      if (epoch === this.scopeEpoch) {
+        this.retiringKey = null;
+      }
     }
   }
 
@@ -523,12 +572,12 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
         <div class="audience-banner" role="region" aria-label="Catalog destination">
           <sl-icon name="archive"></sl-icon>
           <div>
-            <div class="audience-title">Destination: Project-private build-pack catalog</div>
+            <div class="audience-title">Destination: Project-private Artifact Kits catalog</div>
             <div class="audience-desc">
-              Project UUID: <span class="mono">${this.projectId}</span>. Installed packs are visible
-              only to live members and delegated agents of this project. All included source files
-              are readable by project readers; warn before sharing exported output outside this
-              project.
+              Project UUID: <span class="mono">${this.projectId}</span>. Installed artifact kits are
+              visible only to live members and delegated agents of this project. All included source
+              files are readable by project readers; warn before sharing exported output outside
+              this project.
             </div>
           </div>
         </div>
@@ -538,11 +587,11 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
       <div class="audience-banner" role="region" aria-label="Catalog destination">
         <sl-icon name="archive"></sl-icon>
         <div>
-          <div class="audience-title">Destination: Hub-wide shared build-pack catalog</div>
+          <div class="audience-title">Destination: Hub-wide shared Artifact Kits catalog</div>
           <div class="audience-desc">
-            Installed packs are shared across every project on this Hub. All included source files
-            are visible to authenticated catalog readers; Scion does not claim arbitrary source has
-            been scanned free of secrets.
+            Installed artifact kits are shared across every project on this Hub. All included source
+            files are visible to authenticated catalog readers; Scion does not claim arbitrary
+            source has been scanned free of secrets.
           </div>
         </div>
       </div>
@@ -578,7 +627,7 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
       <div class="preview-box" role="region" aria-label="Validation preview">
         <div class="meta-grid">
           <div>
-            <div class="meta-label">Pack ID &amp; Version</div>
+            <div class="meta-label">Kit ID &amp; Version</div>
             <div class="mono">${v.descriptor?.id}@${v.descriptor?.version}</div>
           </div>
           <div>
@@ -588,6 +637,15 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
           <div>
             <div class="meta-label">Kind / Entry</div>
             <div class="mono">${v.descriptor?.kind} · ${v.descriptor?.entry}</div>
+          </div>
+          <div>
+            <div class="meta-label">Destination &amp; Audience</div>
+            <div>
+              ${this.scope === 'hub'
+                ? 'Hub-wide shared catalog (all projects & catalog readers)'
+                : html`Project-private catalog (<span class="mono">${this.projectId}</span>; live
+                    project members &amp; delegated agents)`}
+            </div>
           </div>
           <div>
             <div class="meta-label">Canonical SHA-256 Digest</div>
@@ -647,9 +705,11 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
                     }}
                   />
                   <span>
-                    I have reviewed the pack identity, digest, file list, and script warnings, and
-                    confirm that all included source may be visible to
-                    ${this.scope === 'hub' ? 'all Hub catalog readers' : 'members of this project'}.
+                    I have reviewed the kit identity, digest, file list, and script warnings, and
+                    confirm installing into
+                    ${this.scope === 'hub'
+                      ? 'the Hub-wide shared catalog (all included source may be visible to all Hub catalog readers)'
+                      : `the project-private catalog for ${this.projectId} (all included source may be visible to members of this project)`}.
                   </span>
                 </label>
                 <div>
@@ -672,6 +732,16 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
   }
 
   override render() {
+    if (this.accessDenied) {
+      return html`
+        <div class="catalog-shell">
+          <div class="alert-box alert-error" role="alert">
+            ${this.loadError ?? 'You do not have permission to access this Artifact Kits catalog.'}
+          </div>
+        </div>
+      `;
+    }
+
     return html`
       <div class="catalog-shell">
         ${this.renderAudienceBanner()}
@@ -684,14 +754,14 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
 
         <div class="card">
           <div class="card-header">
-            <h3 class="card-title">Validate &amp; Install Build Pack</h3>
+            <h3 class="card-title">Validate &amp; Install Artifact Kit</h3>
           </div>
           <div class="upload-row">
             <input
               class="file-input"
               type="file"
               accept=".tgz,.tar.gz,application/gzip"
-              aria-label="Select build pack archive"
+              aria-label="Select artifact kit archive"
               @change=${(e: Event) => this.handleFileChange(e)}
             />
             <sl-button
@@ -710,7 +780,7 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
 
         <div class="card">
           <div class="card-header">
-            <h3 class="card-title">Installed Build Packs</h3>
+            <h3 class="card-title">Installed Artifact Kits</h3>
             <sl-button
               variant="default"
               size="small"
@@ -759,13 +829,13 @@ export class ScionArtifactBuildPackCatalog extends LitElement {
               `
             : nothing}
           ${!this.loading && this.packs.length === 0 && !this.loadError
-            ? html`<div class="empty-state">No build packs installed in this catalog yet.</div>`
+            ? html`<div class="empty-state">No artifact kits installed in this catalog yet.</div>`
             : html`
                 <div class="table-wrap">
                   <table>
                     <thead>
                       <tr>
-                        <th>Pack</th>
+                        <th>Kit</th>
                         <th>Kind</th>
                         <th>Status</th>
                         <th>Digest</th>

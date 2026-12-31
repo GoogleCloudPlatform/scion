@@ -25,6 +25,7 @@ import { describe, it, expect } from 'vitest';
 import {
   NAV_PERMISSION_MAP,
   ROUTE_PERMISSION_MAP,
+  canAccessHubArtifactKits,
   canEditHubEnvVars,
   canManageExperiments,
   hasAnyPermission,
@@ -223,6 +224,33 @@ describe('admin-permissions: settings environment variables and hub settings tab
   it('denies everything for a null admin status', () => {
     expect(isSettingsTabVisible(null, 'env-vars')).toBe(false);
     expect(canEditHubEnvVars(null)).toBe(false);
+    expect(canAccessHubArtifactKits(null)).toBe(false);
+    expect(isSettingsTabVisible(null, 'artifact-kits')).toBe(false);
+  });
+
+  it('gates the artifact-kits tab on real Hub admin / super-admin with hub.config.read and rejects viewAsMember', () => {
+    const configHubAdmin = adminWithPermissions('hub.config.read');
+    const customConfigMember: AdminStatus = {
+      isAdmin: false,
+      isSuperAdmin: false,
+      permissions: ['hub.config.read'],
+    };
+    const viewAsMemberAdmin: AdminStatus = {
+      isAdmin: true,
+      isSuperAdmin: false,
+      permissions: ['hub.config.read'],
+      viewAsMember: true,
+    };
+
+    expect(canAccessHubArtifactKits(superAdmin)).toBe(true);
+    expect(isSettingsTabVisible(superAdmin, 'artifact-kits')).toBe(true);
+    expect(canAccessHubArtifactKits(configHubAdmin)).toBe(true);
+    expect(isSettingsTabVisible(configHubAdmin, 'artifact-kits')).toBe(true);
+    expect(canAccessHubArtifactKits(customConfigMember)).toBe(false);
+    expect(isSettingsTabVisible(customConfigMember, 'artifact-kits')).toBe(false);
+    expect(canAccessHubArtifactKits(viewAsMemberAdmin)).toBe(false);
+    expect(isSettingsTabVisible(viewAsMemberAdmin, 'artifact-kits')).toBe(false);
+    expect(isSettingsTabVisible(hubMember, 'artifact-kits')).toBe(false);
   });
 });
 
