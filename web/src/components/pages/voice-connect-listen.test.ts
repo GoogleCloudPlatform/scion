@@ -844,6 +844,80 @@ describe('Voice page Connect includes Listen here (ptone/scion#13353)', () => {
     expect(readinessMsgs.some((m) => m.audio_ready === false)).toBe(true);
   });
 
+  it('skips sibling signal and notifies Hub of audio_ready=false when output is lost or tab is hidden between session.hello and session.ready', async () => {
+    stubDefaultFetch();
+    const storage = new MemoryStorage();
+    const tabA = await createTab(storage, { allowAnnouncements: true, muted: false });
+    const tabB = await createTab(storage, { allowAnnouncements: true, muted: false });
+
+    // Tab A is listening and actively playing.
+    connectButton(tabA.el).click();
+    await vi.waitFor(() => expect(tabA.sockets).toHaveLength(1));
+    tabA.sockets[0].completeExtHandshake({
+      session_id: 'vs_a',
+      playback_owner: true,
+      playback_lease_generation: 1,
+    });
+    await vi.waitFor(() => expect(tabA.controller.getState().connectionState).toBe('connected'));
+
+    // 1) Output loss between session.hello and session.ready:
+    connectButton(tabB.el).click();
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(1));
+    tabB.sockets[0].openSocket();
+    expect(tabB.sockets[0].helloMessages).toHaveLength(1);
+    expect(tabB.sockets[0].helloMessages[0].audio_ready).toBe(true);
+
+    // Output interruption fires AFTER hello was sent, BEFORE session.ready arrives.
+    tabB.audio.outputRunning = false;
+    tabB.audio.interruptionListener?.();
+
+    tabB.sockets[0].sendReady({
+      session_id: 'vs_b_int_mid',
+      playback_owner: true,
+      playback_lease_generation: 2,
+    });
+    await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
+
+    // Must NOT signal sibling A and MUST send app.readiness(audio_ready: false) to Hub.
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
+    const readinessAfterInt = tabB.sockets[0].controls('app.readiness');
+    expect(readinessAfterInt.some((m) => m.audio_ready === false)).toBe(true);
+
+    // 2) Tab becomes hidden between session.hello and session.ready:
+    tabB.controller.disconnect();
+    await tabB.el.updateComplete;
+    tabB.audio.outputRunning = true;
+    setVisibility('visible');
+
+    connectButton(tabB.el).click();
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(2));
+    tabB.sockets[1].openSocket();
+    expect(tabB.sockets[1].helloMessages).toHaveLength(1);
+    expect(tabB.sockets[1].helloMessages[0].audio_ready).toBe(true);
+
+    // Tab becomes hidden AFTER hello was sent, BEFORE session.ready arrives.
+    setVisibility('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    tabB.sockets[1].sendReady({
+      session_id: 'vs_b_hid_mid',
+      playback_owner: true,
+      playback_lease_generation: 3,
+    });
+    await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
+
+    // Must NOT signal sibling A and MUST send background activity.update + app.readiness(visible: false, audio_ready: false).
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
+    const activityAfterHidden = tabB.sockets[1].controls('activity.update');
+    expect(activityAfterHidden.some((m) => m.visible === false && m.audio_ready === false)).toBe(
+      true
+    );
+    const readinessAfterHidden = tabB.sockets[1].controls('app.readiness');
+    expect(readinessAfterHidden.some((m) => m.visible === false && m.audio_ready === false)).toBe(
+      true
+    );
+  });
+
   it('requires explicit current continuity grant before signaling siblings (missing ownership, degraded, old peer, stale ready)', async () => {
     stubDefaultFetch();
     const storage = new MemoryStorage();

@@ -958,6 +958,10 @@ export class VoiceController {
   private connectInFlight: Promise<void> | null = null;
   /** Monotonic counter incremented on every output interruption (tracks interruptions during preflight). */
   private outputInterruptionSeq = 0;
+  /** Output interruption sequence captured when the current session.hello was sent. */
+  private connectHelloInterruptionSeq: number | null = null;
+  /** Whether the current session.hello advertised audio_ready: true. */
+  private connectHelloSentAudioReady = false;
   private readonly injectedProactiveStore?: VoiceProactiveStore | undefined;
   private audioReadyValue = false;
   private readinessTimer: ReturnType<typeof setInterval> | null = null;
@@ -1022,8 +1026,17 @@ export class VoiceController {
           this.reconnectHandshakeOpen = false;
           this.connectInFlight = null;
           const claimedForConnect = this.connectAttemptClaimPlayback;
+          const helloInterruptionSeq = this.connectHelloInterruptionSeq;
+          const helloSentAudioReady = this.connectHelloSentAudioReady;
           this.connectAttemptClaimPlayback = false;
           this.nextConnectClaimPlayback = false;
+          this.connectHelloInterruptionSeq = null;
+          this.connectHelloSentAudioReady = false;
+          const interruptedSinceHello =
+            helloInterruptionSeq !== null && this.outputInterruptionSeq !== helloInterruptionSeq;
+          const visibleNow =
+            typeof document === 'undefined' || document.visibilityState === 'visible';
+          const readinessLostSinceHello = interruptedSinceHello || !visibleNow;
           this.debugWire.resetForNewSession();
           if (!this.wsClient.debugTranscriptGranted) this.debugWire.fence();
           const resumed =
@@ -1044,10 +1057,33 @@ export class VoiceController {
             resumed,
           });
           const playbackClaimGranted = this.handleContinuityReady(ready);
-          if (claimedForConnect && playbackClaimGranted) {
+          if (claimedForConnect && playbackClaimGranted && !readinessLostSinceHello) {
             this.proactiveStore().claimListenHere(false);
           }
           this.startReadinessRenewal();
+          if (helloSentAudioReady && readinessLostSinceHello) {
+            if (interruptedSinceHello) {
+              this.audioReadyValue = false;
+              this.hubAudioReadySyncNeeded = true;
+              this.outputInterrupted = visibleNow && !this.awayWhileHidden;
+              this.wsClient.sendAppReadiness(visibleNow, false, this.micState);
+            }
+            if (!visibleNow) {
+              this.wsClient.sendActivityUpdate(
+                this.awayWhileHidden ? 'away' : 'background',
+                this.micState,
+                this.currentRoutePath(),
+                {
+                  visible: false,
+                  audio_ready: false,
+                  user_hesitating: false,
+                }
+              );
+              if (!interruptedSinceHello) {
+                this.wsClient.sendAppReadiness(false, false, this.micState);
+              }
+            }
+          }
           if (
             ready.proactive_pending_count !== undefined ||
             ready.device_announcements_allowed !== undefined ||
@@ -1159,6 +1195,8 @@ export class VoiceController {
             this.nextConnectClaimPlayback = false;
             const audioReady = visible && this.audioReady;
             const claimPlayback = requestedClaim && audioReady;
+            this.connectHelloInterruptionSeq = this.outputInterruptionSeq;
+            this.connectHelloSentAudioReady = audioReady;
             if (!claimPlayback) {
               this.connectAttemptClaimPlayback = false;
             }
@@ -1383,6 +1421,8 @@ export class VoiceController {
     this.connectAttemptSeq++;
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
+    this.connectHelloInterruptionSeq = null;
+    this.connectHelloSentAudioReady = false;
     this.cancelReconnectPreflight();
     notifyVoiceAccountTeardownListeners();
     this.providerHydrationToken++;
@@ -1965,6 +2005,8 @@ export class VoiceController {
         if (this.connectAttemptSeq === attemptId) {
           this.nextConnectClaimPlayback = false;
           this.connectAttemptClaimPlayback = false;
+          this.connectHelloInterruptionSeq = null;
+          this.connectHelloSentAudioReady = false;
         }
         if (this.connectInFlight === attempt) {
           this.connectInFlight = null;
@@ -2031,6 +2073,8 @@ export class VoiceController {
     this.connectAttemptSeq++;
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
+    this.connectHelloInterruptionSeq = null;
+    this.connectHelloSentAudioReady = false;
     this.reconnectPreflightAbort?.abort();
     this.reconnectPreflightAbort = null;
     if (this.reconnectHandshakeOpen) {
@@ -2052,6 +2096,8 @@ export class VoiceController {
     this.connectAttemptSeq++;
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
+    this.connectHelloInterruptionSeq = null;
+    this.connectHelloSentAudioReady = false;
     this.connectInFlight = null;
     this.cancelReconnectPreflight();
     this.sessionHelp = null;
@@ -5441,6 +5487,8 @@ export class VoiceController {
       this.connectAttemptSeq++;
       this.nextConnectClaimPlayback = false;
       this.connectAttemptClaimPlayback = false;
+      this.connectHelloInterruptionSeq = null;
+      this.connectHelloSentAudioReady = false;
       this.audioReady = false;
       this.continuityFetchToken++;
       this.clearReconcileDeadlineTimer();
@@ -8018,6 +8066,8 @@ export class VoiceController {
   private handleTransportClose(info: VoiceCloseInfo): void {
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
+    this.connectHelloInterruptionSeq = null;
+    this.connectHelloSentAudioReady = false;
     this.connectInFlight = null;
     notifyDebugSessionLost();
     this.debugWire.onSessionLost();
