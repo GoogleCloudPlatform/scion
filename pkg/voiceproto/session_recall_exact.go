@@ -16,6 +16,7 @@ package voiceproto
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -44,13 +45,61 @@ type focusedSourceRef struct {
 	Project   string
 	Kind      recall.FactKind
 	Verified  bool
+	// Unavailable marks a position whose sender lost access. The slot keeps
+	// its place so later ordinals never shift onto a neighbour, but it retains
+	// no message, agent, speaker or project content.
+	Unavailable bool
 }
 
 // focusedAnswer holds the session's active focus ledger entry. Newer unrelated
-// card arrivals and hydrated/restored cards never overwrite it.
+// card arrivals and hydrated/restored cards never overwrite it. Epoch is the
+// connection epoch that wrote it; a ledger from any other epoch is never read.
 type focusedAnswer struct {
 	UtteranceID string
+	Epoch       uint64
 	Sources     []focusedSourceRef
+}
+
+// availableSources returns the focused sources that still name an item, in
+// order, skipping positions marked unavailable.
+func (f *focusedAnswer) availableSources() []focusedSourceRef {
+	if f == nil {
+		return nil
+	}
+	out := make([]focusedSourceRef, 0, len(f.Sources))
+	for _, src := range f.Sources {
+		if !src.Unavailable {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
+// currentFocusLocked returns the focus ledger written in the current
+// connection epoch, or nil. Caller holds s.mu.
+func (s *Session) currentFocusLocked() *focusedAnswer {
+	if f := s.recall.focus; f != nil && f.Epoch == s.epoch && len(f.Sources) > 0 {
+		return f
+	}
+	return nil
+}
+
+// setFocusLocked replaces the focus ledger for the current epoch. Any fresh
+// focus or presentation ends a refused-explicit-focus state. Caller holds s.mu.
+func (s *Session) setFocusLocked(utteranceID string, sources []focusedSourceRef) {
+	s.recall.focus = &focusedAnswer{UtteranceID: utteranceID, Epoch: s.epoch, Sources: sources}
+	s.recall.focusRefusedEpoch = 0
+}
+
+// noteFocusRefusedLocked records that an explicit focus selection was refused
+// in the current epoch. Until a fresh selection or presentation, an
+// unqualified follow-up never binds another item. Caller holds s.mu.
+func (s *Session) noteFocusRefusedLocked() {
+	s.recall.focusRefusedEpoch = s.epoch
+}
+
+func (s *Session) focusRefusedLocked() bool {
+	return s.recall.focusRefusedEpoch != 0 && s.recall.focusRefusedEpoch == s.epoch
 }
 
 // SetRecallFallbackObserver installs an optional content-free callback invoked
@@ -67,11 +116,12 @@ func (s *Session) SetRecallFallbackObserver(fn func(recall.FallbackReason)) {
 func (s *Session) FocusedAnswerSources() []recall.SourceRef {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.recall.focus == nil || len(s.recall.focus.Sources) == 0 {
+	avail := s.currentFocusLocked().availableSources()
+	if len(avail) == 0 {
 		return nil
 	}
-	out := make([]recall.SourceRef, 0, len(s.recall.focus.Sources))
-	for _, src := range s.recall.focus.Sources {
+	out := make([]recall.SourceRef, 0, len(avail))
+	for _, src := range avail {
 		out = append(out, recall.SourceRef{
 			MessageID: src.MessageID,
 			AgentID:   src.AgentID,
@@ -111,7 +161,7 @@ func (s *Session) HandleFocusCardAction(ctx context.Context, msg CardActionMessa
 	}
 	s.lastActivity = s.clock()
 	if !s.recall.enabled {
-		s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+		s.refuseFocusLocked()
 		s.mu.Unlock()
 		return nil
 	}
@@ -138,7 +188,7 @@ func (s *Session) HandleFocusCardAction(ctx context.Context, msg CardActionMessa
 			if err != nil || !ok {
 				s.mu.Lock()
 				if s.connected && s.reconciled && s.epoch == epoch {
-					s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+					s.refuseFocusLocked()
 				}
 				s.mu.Unlock()
 				return nil
@@ -158,7 +208,7 @@ func (s *Session) HandleFocusCardAction(ctx context.Context, msg CardActionMessa
 	if recaller == nil {
 		s.mu.Lock()
 		if s.connected && s.reconciled && s.epoch == epoch {
-			s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+			s.refuseFocusLocked()
 		}
 		s.mu.Unlock()
 		return nil
@@ -168,7 +218,7 @@ func (s *Session) HandleFocusCardAction(ctx context.Context, msg CardActionMessa
 	s.mu.Lock()
 	if !s.allowRecallReadLocked() {
 		if s.connected && s.reconciled && s.epoch == epoch {
-			s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+			s.refuseFocusLocked()
 		}
 		s.mu.Unlock()
 		return nil
@@ -190,7 +240,7 @@ func (s *Session) HandleFocusCardAction(ctx context.Context, msg CardActionMessa
 	if err != nil || facts.Status != recall.StatusOK || len(facts.Facts) != 1 {
 		s.mu.Lock()
 		if s.connected && s.reconciled && s.epoch == epoch {
-			s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+			s.refuseFocusLocked()
 		}
 		s.mu.Unlock()
 		return nil
@@ -199,7 +249,7 @@ func (s *Session) HandleFocusCardAction(ctx context.Context, msg CardActionMessa
 	if accessErr != nil || !ok {
 		s.mu.Lock()
 		if s.connected && s.reconciled && s.epoch == epoch {
-			s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+			s.refuseFocusLocked()
 		}
 		s.mu.Unlock()
 		return nil
@@ -211,6 +261,14 @@ func (s *Session) HandleFocusCardAction(ctx context.Context, msg CardActionMessa
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+// refuseFocusLocked emits the recoverable focus_unavailable error and records
+// the refused explicit selection. The focus ledger itself is not mutated.
+// Caller holds s.mu.
+func (s *Session) refuseFocusLocked() {
+	s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+	s.noteFocusRefusedLocked()
 }
 
 // recordFocusedSourcesLocked updates the focus ledger from the verified or
@@ -242,10 +300,7 @@ func (s *Session) recordFocusedSourcesLocked(utteranceID string, cites []recall.
 	if len(sources) == 0 {
 		return
 	}
-	s.recall.focus = &focusedAnswer{
-		UtteranceID: utteranceID,
-		Sources:     sources,
-	}
+	s.setFocusLocked(utteranceID, sources)
 	if len(sources) == 1 {
 		s.noteForegroundPrimaryFocusLocked(sources[0].AgentID, sources[0].Speaker, sources[0].Project, "")
 	}
@@ -290,16 +345,14 @@ func (s *Session) recordFocusedReplyLocked(rec *ReplyRecord) {
 	if rec == nil || rec.MessageID == "" || rec.SenderAgentID == "" {
 		return
 	}
-	s.recall.focus = &focusedAnswer{
-		Sources: []focusedSourceRef{{
-			MessageID: rec.MessageID,
-			AgentID:   rec.SenderAgentID,
-			Speaker:   rec.Sender,
-			Project:   rec.Project,
-			Kind:      recall.FactReply,
-			Verified:  rec.ParentVerified || rec.isConfirmedProactive(),
-		}},
-	}
+	s.setFocusLocked("", []focusedSourceRef{{
+		MessageID: rec.MessageID,
+		AgentID:   rec.SenderAgentID,
+		Speaker:   rec.Sender,
+		Project:   rec.Project,
+		Kind:      recall.FactReply,
+		Verified:  rec.ParentVerified || rec.isConfirmedProactive(),
+	}})
 	s.noteForegroundPrimaryFocusLocked(rec.SenderAgentID, rec.Sender, rec.Project, "")
 }
 
@@ -353,23 +406,37 @@ func utteranceMentionsHint(utterance, hint string) bool {
 	return strings.Contains(" "+nu+" ", " "+nh+" ")
 }
 
-// pruneFocusedAgentsLocked removes any focused sources belonging to revoked or
-// unauthorized agent IDs, clearing focus entirely if none remain. Caller holds s.mu.
-func (s *Session) pruneFocusedAgentsLocked(revoked map[string]bool) {
-	if s.recall.focus == nil || len(revoked) == 0 {
+// pruneFocusedAgentsLocked marks focused sources belonging to revoked or
+// unauthorized agent IDs unavailable, keeping every position so later
+// ordinals never shift onto a neighbour. epoch is the connection epoch whose
+// access check produced revoked; a check from any other epoch never touches the
+// current ledger. Caller holds s.mu.
+func (s *Session) pruneFocusedAgentsLocked(epoch uint64, revoked map[string]bool) {
+	if len(revoked) == 0 || epoch != s.epoch {
 		return
 	}
-	kept := s.recall.focus.Sources[:0]
-	for _, src := range s.recall.focus.Sources {
-		if !revoked[src.AgentID] {
-			kept = append(kept, src)
+	f := s.currentFocusLocked()
+	if f == nil {
+		return
+	}
+	for i, src := range f.Sources {
+		if !src.Unavailable && revoked[src.AgentID] {
+			f.Sources[i] = focusedSourceRef{Unavailable: true}
 		}
 	}
-	if len(kept) == 0 {
-		s.recall.focus = nil
-		return
+}
+
+// reFocusPronoun matches an unqualified reference to "the current item".
+var reFocusPronoun = regexp.MustCompile(`\b(?:it|its|that one|this one|they|them|their)\b`)
+
+// isUnqualifiedFollowUp reports whether an un-hinted utterance refers to the
+// current item without naming a position: a detail request, an exact read, or
+// a pronoun reference.
+func isUnqualifiedFollowUp(utterance string, exact bool) bool {
+	if _, ordinal := focusOrdinal(utterance, maxCatchupRecapItems); ordinal {
+		return false
 	}
-	s.recall.focus.Sources = kept
+	return exact || isDetailFollowUp(utterance) || reFocusPronoun.MatchString(strings.ToLower(utterance))
 }
 
 // buildRecallQueryLocked builds the Hub recall.Query for this turn. A
@@ -401,7 +468,7 @@ func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool, utte
 	}
 
 	now := s.clock().UTC()
-	focus := s.recall.focus
+	focus := s.currentFocusLocked()
 
 	// When the user's current utterance is known and does NOT name the
 	// model-supplied hint (e.g. bare "read it all" / "what did they say
@@ -421,9 +488,19 @@ func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool, utte
 	// not it wants the exact wording: bind to the ordered focused source, or
 	// clarify among them, never to a newer unrelated card.
 	if targetHint == "" && projectHint == "" {
+		// After a refused explicit focus selection, an unqualified follow-up
+		// never binds another item until a fresh selection or presentation.
+		if s.focusRefusedLocked() && isUnqualifiedFollowUp(utterance, exact) {
+			f := recall.Facts{Status: recall.StatusEmpty, AsOf: now}
+			return q, &f, recall.FallbackReasonOriginalUnavailable, nil
+		}
 		if bq, pr, prReason, cands, handled := bindFocusedFollowUp(q, focus, utterance, now); handled {
 			return bq, pr, prReason, cands
 		}
+	} else if bq, pr, prReason, handled := bindHintedOrdinal(q, focus, utterance, targetHint, projectHint, now); handled {
+		// Confirmed hint plus a position, whether or not it wants the exact
+		// wording: the position picks the slot and the hint must agree.
+		return bq, pr, prReason, nil
 	}
 	if !exact {
 		return q, nil, recall.FallbackReasonNone, nil
@@ -432,24 +509,24 @@ func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool, utte
 	// Un-hinted exact follow-up: must bind strictly to the focused answer's
 	// source reply; never silently pick the newest card.
 	if targetHint == "" && projectHint == "" {
-		if focus == nil || len(focus.Sources) == 0 {
+		avail := focus.availableSources()
+		if len(avail) == 0 {
 			f := recall.Facts{Status: recall.StatusNeedsTarget, AsOf: now}
 			return q, &f, recall.FallbackReasonOriginalUnavailable, nil
 		}
-		if len(focus.Sources) > 1 {
-			cands := append([]focusedSourceRef(nil), focus.Sources...)
-			return q, nil, recall.FallbackReasonAmbiguousSource, cands
+		if len(avail) > 1 {
+			return q, nil, recall.FallbackReasonAmbiguousSource, avail
 		}
-		q, pr, prReason := bindSingleFocusedSource(q, focus.Sources[0], now)
+		q, pr, prReason := bindSingleFocusedSource(q, avail[0], now)
 		return q, pr, prReason, nil
 	}
 
 	// Hinted exact read: if the focus ledger has entries, match using normalized
 	// display-name/slug comparison so display names bind to focus rather than
 	// falling through to an unbound newest-reply read.
-	if focus != nil && len(focus.Sources) > 0 {
+	if avail := focus.availableSources(); len(avail) > 0 {
 		var matched []focusedSourceRef
-		for _, src := range focus.Sources {
+		for _, src := range avail {
 			if targetHint != "" && !hintMatches(src.Speaker, targetHint) {
 				continue
 			}
@@ -469,7 +546,7 @@ func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool, utte
 		// an unverified model hint bypass an active focus to read the newest
 		// card of another agent; clarify against active focus instead.
 		if strings.TrimSpace(utterance) == "" {
-			cands := append([]focusedSourceRef(nil), focus.Sources...)
+			cands := avail
 			if len(cands) > 1 {
 				return q, nil, recall.FallbackReasonAmbiguousSource, cands
 			}

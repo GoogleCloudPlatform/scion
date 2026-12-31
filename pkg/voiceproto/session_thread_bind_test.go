@@ -51,7 +51,9 @@ func TestBuildRecallQuery_FocusFollowUpBinding(t *testing.T) {
 		{"detail_last", "give me more detail on the last one", false, "C", 0, false},
 		{"detail_first", "tell me more about the first message", false, "A", 0, false},
 		{"detail_no_position_clarifies", "tell me more", false, "", 3, false},
-		{"ordinal_out_of_range_clarifies", "tell me more about the fifth one", false, "", 3, false},
+		// A position beyond the ledger ends the turn as unavailable: no
+		// candidates, so a later access recheck can never bind a survivor.
+		{"ordinal_out_of_range_unavailable", "tell me more about the fifth one", false, "", 0, true},
 		{"exact_no_position_clarifies", "what exactly did they say?", true, "", 3, false},
 		{"unrelated_question_stays_unbound", "what is the weather like", false, "", 0, false},
 	}
@@ -99,7 +101,7 @@ func TestBuildRecallQuery_FocusFollowUpBinding(t *testing.T) {
 	}
 }
 
-func TestBuildRecallQuery_SoleFocusDetailBindsAndStaleOrdinalClarifies(t *testing.T) {
+func TestBuildRecallQuery_SoleFocusDetailBindsAndStaleOrdinalUnavailable(t *testing.T) {
 	s, _ := s5SetupSession(t, NewSimProvider(), NewSimDispatcher(nil), &s5TestRecaller{})
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -110,8 +112,8 @@ func TestBuildRecallQuery_SoleFocusDetailBindsAndStaleOrdinalClarifies(t *testin
 		t.Fatalf("sole focus detail: %+v pre=%v", q.SourceRef, pre)
 	}
 	q, pre, _, _ = s.buildRecallQueryLocked(call, false, "tell me more about the third one")
-	if q.SourceRef != nil || pre == nil || pre.Status != recall.StatusNeedsTarget {
-		t.Fatalf("stale ordinal must clarify, got %+v pre=%+v", q.SourceRef, pre)
+	if q.SourceRef != nil || pre == nil || pre.Status != recall.StatusEmpty {
+		t.Fatalf("stale ordinal must be unavailable, got %+v pre=%+v", q.SourceRef, pre)
 	}
 }
 
