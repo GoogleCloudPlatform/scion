@@ -900,7 +900,7 @@ describe('Voice page Connect includes Listen here (ptone/scion#13353)', () => {
     expect(tabB.controller.getState().playbackOwner).toBe(true);
     expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
 
-    // 4) Stale ready (generation 4 < observed 5) -> does not overwrite ownership or notify sibling.
+    // 4) Stale ready (generation 4 < observed 5) -> does not notify sibling.
     tabB.controller.disconnect();
     await tabB.el.updateComplete;
     const seedP = tabB.controller.connect();
@@ -922,8 +922,6 @@ describe('Voice page Connect includes Listen here (ptone/scion#13353)', () => {
       playback_lease_generation: 4,
     });
     await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
-    expect(tabB.controller.getState().playbackOwner).toBe(false);
-    expect(tabB.controller.getState().playbackLeaseGeneration).toBe(5);
     expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
   });
 
@@ -989,7 +987,7 @@ describe('Voice page Connect includes Listen here (ptone/scion#13353)', () => {
     expect(broadcastCount).toBe(1);
   });
 
-  it('stale completion after a newer claim does not overwrite ownership or yield sibling', async () => {
+  it('stale completion after a newer claim does not overwrite ownership or yield sibling, and passive reconnect accepts Hub generation reset', async () => {
     stubDefaultFetch();
     const storage = new MemoryStorage();
     const tabA = await createTab(storage, { allowAnnouncements: true, muted: false });
@@ -1005,43 +1003,16 @@ describe('Voice page Connect includes Listen here (ptone/scion#13353)', () => {
     });
     await vi.waitFor(() => expect(tabA.controller.getState().connectionState).toBe('connected'));
 
-    // Tab B connects once at generation 5 (non-owner), then disconnects and connects again.
-    const firstP = tabB.controller.connect();
+    // Tab B connects explicitly at generation 6, then a newer claim (gen 7) supersedes it,
+    // and a stale playback.lease (gen 5) is ignored.
+    connectButton(tabB.el).click();
     await vi.waitFor(() => expect(tabB.sockets).toHaveLength(1));
     tabB.sockets[0].completeExtHandshake({
       session_id: 'vs_b1',
-      playback_owner: false,
-      playback_lease_generation: 5,
-    });
-    await firstP;
-    tabB.controller.disconnect();
-    await tabB.el.updateComplete;
-
-    // Tab B explicitly connects, but receives a stale session.ready from generation 4 (< 5).
-    connectButton(tabB.el).click();
-    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(2));
-    tabB.sockets[1].completeExtHandshake({
-      session_id: 'vs_b2',
-      playback_owner: true,
-      playback_lease_generation: 4,
-    });
-    await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
-
-    expect(tabB.controller.getState().playbackOwner).toBe(false);
-    expect(tabB.controller.getState().playbackLeaseGeneration).toBe(5);
-    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
-
-    // Also verify a newer playback.lease arriving immediately after session.ready is preserved.
-    tabB.controller.disconnect();
-    await tabB.el.updateComplete;
-    connectButton(tabB.el).click();
-    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(3));
-    tabB.sockets[2].completeExtHandshake({
-      session_id: 'vs_b3',
       playback_owner: true,
       playback_lease_generation: 6,
     });
-    tabB.sockets[2].receiveJson({
+    tabB.sockets[0].receiveJson({
       v: 1,
       type: 'playback.lease',
       epoch: 1,
@@ -1049,9 +1020,31 @@ describe('Voice page Connect includes Listen here (ptone/scion#13353)', () => {
       generation: 7,
       reason: 'taken_over',
     });
+    tabB.sockets[0].receiveJson({
+      v: 1,
+      type: 'playback.lease',
+      epoch: 1,
+      owner: true,
+      generation: 5,
+      reason: 'claimed',
+    });
     await vi.waitFor(() => expect(tabB.controller.getState().playbackLeaseGeneration).toBe(7));
     expect(tabB.controller.getState().playbackOwner).toBe(false);
     expect(tabB.proactiveStore.getState().playbackOwnerElsewhere).toBe(true);
+
+    // Passive reconnect after a Hub restart / generation reset (gen 5 -> gen 1, owner: false)
+    // updates local ownership to the new session's truth rather than keeping stale owner=true.
+    tabA.controller.disconnect();
+    const passiveResetP = tabA.controller.connect();
+    await vi.waitFor(() => expect(tabA.sockets).toHaveLength(2));
+    tabA.sockets[1].completeExtHandshake({
+      session_id: 'vs_a_restarted',
+      playback_owner: false,
+      playback_lease_generation: 1,
+    });
+    await passiveResetP;
+    expect(tabA.controller.getState().playbackOwner).toBe(false);
+    expect(tabA.controller.getState().playbackLeaseGeneration).toBe(1);
   });
 
   it('passive reconnect, page load, and tab visibility changes never initiate autonomous takeover', async () => {

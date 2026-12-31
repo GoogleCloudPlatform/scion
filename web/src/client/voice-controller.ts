@@ -8473,29 +8473,26 @@ export class VoiceController {
     let playbackClaimGranted = false;
     if (this.wsClient.continuityGranted) {
       this.lastSessionContinuityActive = !this.continuityDegraded;
+      const prevGen = this.playbackLeaseGeneration;
       const incomingGen = ready.playback_lease_generation;
-      const staleGeneration =
-        typeof incomingGen === 'number' &&
-        this.playbackLeaseGeneration > 0 &&
-        incomingGen < this.playbackLeaseGeneration;
-      if (!staleGeneration) {
-        this.playbackOwner =
-          typeof ready.playback_owner === 'boolean'
-            ? ready.playback_owner
-            : !this.continuityDegraded;
-        // session.ready carries no holder evidence: a non-owner is "unknown",
-        // never "elsewhere". Positive evidence arrives via playback.lease or
-        // the continuity status fetch.
-        this.playbackActiveElsewhere = false;
-        this.playbackLeaseAnnouncement = '';
-        this.playbackMovePending = false;
-        this.playbackLeaseSeq++;
-        this.playbackLeaseGeneration = incomingGen ?? 0;
-        // Require explicit positive ownership evidence from a current, non-degraded
-        // continuity-enabled session before notifying sibling tabs; local compatibility
-        // defaults (absent playback_owner or unnegotiated continuity) never trigger takeover.
-        playbackClaimGranted = ready.playback_owner === true && !this.continuityDegraded;
-      }
+      this.playbackOwner =
+        typeof ready.playback_owner === 'boolean' ? ready.playback_owner : !this.continuityDegraded;
+      // session.ready carries no holder evidence: a non-owner is "unknown",
+      // never "elsewhere". Positive evidence arrives via playback.lease or
+      // the continuity status fetch.
+      this.playbackActiveElsewhere = false;
+      this.playbackLeaseAnnouncement = '';
+      this.playbackMovePending = false;
+      this.playbackLeaseSeq++;
+      this.playbackLeaseGeneration = incomingGen ?? 0;
+      const isCurrentGen =
+        typeof incomingGen === 'number' && incomingGen > 0 && incomingGen >= prevGen;
+      // Require explicit positive ownership evidence from a current, non-degraded
+      // continuity-enabled session before notifying sibling tabs; local compatibility
+      // defaults (absent playback_owner, unnegotiated continuity, or regressed generation)
+      // never trigger sibling takeover.
+      playbackClaimGranted =
+        ready.playback_owner === true && !this.continuityDegraded && isCurrentGen;
     } else {
       this.playbackOwner = true;
       this.playbackActiveElsewhere = false;
