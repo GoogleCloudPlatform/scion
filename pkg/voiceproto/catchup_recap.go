@@ -593,6 +593,14 @@ func checkSendersAllowed(ctx context.Context, checker func(ctx context.Context, 
 // deterministic count-only overview with zero provider audio frames.
 // Caller holds s.mu.
 func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
+	s.startGroupedCatchupWithModeLocked(ctx, true)
+}
+
+func (s *Session) startForegroundGroupedCatchupLocked(ctx context.Context) {
+	s.startGroupedCatchupWithModeLocked(ctx, false)
+}
+
+func (s *Session) startGroupedCatchupWithModeLocked(ctx context.Context, automatic bool) {
 	if !s.catchupRecapV1 || !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
 		return
 	}
@@ -627,11 +635,25 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 	mySynthID := s.nextSynthID
 	synthCtx, cancelSynth := context.WithCancel(ctx)
 	s.activeSynthID = mySynthID
+	s.activeSynthAutomatic = automatic
 	s.inFlightSynthCancel = cancelSynth
 	s.activeRecapSynthIDs = slices.Clone(candidateIDs)
 	claimer := s.recapClaimer
 	checker := s.accessChecker
-	gate := s.playbackGate
+	baseGate := s.playbackGate
+	autoGate := s.autoPlaybackGate
+	var gate func(context.Context) bool
+	if baseGate != nil || (automatic && autoGate != nil) {
+		gate = func(gctx context.Context) bool {
+			if baseGate != nil && !baseGate(gctx) {
+				return false
+			}
+			if automatic && autoGate != nil && !autoGate(gctx) {
+				return false
+			}
+			return true
+		}
+	}
 	provider := s.provider
 	format := s.audioFormat
 
@@ -644,6 +666,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		cancelSynth()
 		if s.activeSynthID == mySynthID {
 			s.activeSynthID = 0
+			s.activeSynthAutomatic = false
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
@@ -696,6 +719,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		cancelSynth()
 		if s.activeSynthID == mySynthID {
 			s.activeSynthID = 0
+			s.activeSynthAutomatic = false
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
@@ -768,6 +792,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		cancelSynth()
 		if s.activeSynthID == mySynthID {
 			s.activeSynthID = 0
+			s.activeSynthAutomatic = false
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
@@ -801,6 +826,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		cancelSynth()
 		if s.activeSynthID == mySynthID {
 			s.activeSynthID = 0
+			s.activeSynthAutomatic = false
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
@@ -834,6 +860,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		cancelSynth()
 		if !staleAfterRender {
 			s.activeSynthID = 0
+			s.activeSynthAutomatic = false
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
@@ -851,6 +878,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		cancelSynth()
 		if s.activeSynthID == mySynthID {
 			s.activeSynthID = 0
+			s.activeSynthAutomatic = false
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
@@ -874,6 +902,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		cancelSynth()
 		if s.activeSynthID == mySynthID {
 			s.activeSynthID = 0
+			s.activeSynthAutomatic = false
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
@@ -898,6 +927,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		stale := s.activeSynthID != mySynthID
 		if !stale {
 			s.activeSynthID = 0
+			s.activeSynthAutomatic = false
 			s.inFlightSynthCancel = nil
 			s.activeRecapSynthIDs = nil
 		}
@@ -921,6 +951,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 	stale := s.activeSynthID != mySynthID
 	if !stale {
 		s.activeSynthID = 0
+		s.activeSynthAutomatic = false
 		s.inFlightSynthCancel = nil
 		s.activeRecapSynthIDs = nil
 	}
@@ -980,7 +1011,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 	s.lastLinkedRecapProvenance = slices.Clone(boundProvenance)
 	cleanTranscript := strings.TrimSpace(speech.StripPrivate(renderRes.Caption))
 	orderedSlotsUnambiguous := s.recapOrderedSlotsUnambiguousLocked(cleanTranscript, includedIDs, boundIDs, boundProvenance, renderRes.VerifyReq)
-	if err := s.beginRecapPlaybackWithFramesLocked(recapID, boundIDs, cleanTranscript, frames, orderedSlotsUnambiguous); err != nil {
+	if err := s.beginRecapPlaybackWithFramesLocked(recapID, boundIDs, cleanTranscript, frames, orderedSlotsUnambiguous, automatic); err != nil {
 		s.releaseOwnRecapClaimLocked(mySynthID)
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", "recap_playback_start_failed")
 		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, boundIDs, formatCountOnlyOverview(renderRes.VerifyReq.Groups, len(boundIDs)), false)
@@ -989,7 +1020,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 	}
 }
 
-func (s *Session) beginRecapPlaybackWithFramesLocked(recapID string, messageIDs []string, text string, frames [][]byte, orderedSlotsUnambiguous bool) error {
+func (s *Session) beginRecapPlaybackWithFramesLocked(recapID string, messageIDs []string, text string, frames [][]byte, orderedSlotsUnambiguous bool, automatic bool) error {
 	s.generation++
 	s.nextStreamID++
 	s.nextPlaybackID++
@@ -1001,6 +1032,7 @@ func (s *Session) beginRecapPlaybackWithFramesLocked(recapID string, messageIDs 
 		Epoch:                   s.epoch,
 		Generation:              s.generation,
 		Kind:                    PlaybackKindCatchupRecap,
+		Automatic:               automatic,
 		MessageIDs:              slices.Clone(messageIDs),
 		Frames:                  frames,
 		StartSeq:                0,
@@ -1024,6 +1056,9 @@ func (s *Session) beginRecapPlaybackWithFramesLocked(recapID string, messageIDs 
 		Audio:       s.audioFormat,
 		TotalFrames: len(pb.Frames),
 		StartSeq:    0,
+	}
+	if s.extSubprotocol && !automatic {
+		startMsg.UserInitiated = true
 	}
 	if err := s.emitMessageLocked(startMsg); err != nil {
 		return err
@@ -1049,6 +1084,7 @@ func (s *Session) beginRecapPlaybackWithFramesLocked(recapID string, messageIDs 
 		return err
 	}
 
+	pb.StartedAt = s.clock()
 	s.activePlayback = pb
 	// Do not bind focus at playback.start; clear and fence prior focus until
 	// presentation is confirmed via foreground recap.presented or validated

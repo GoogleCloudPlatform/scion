@@ -347,6 +347,7 @@ type activePlaybackState struct {
 	Generation    uint64
 	AttemptID     string
 	Kind          PlaybackKind
+	Automatic     bool
 	MessageIDs    []string
 	Frames        [][]byte
 	StartSeq      int64
@@ -638,6 +639,8 @@ type Session struct {
 	inboxReadV1          bool
 	continuity           bool
 	playbackGate         func(ctx context.Context) bool
+	autoPlaybackGate     func(ctx context.Context) bool
+	activeSynthAutomatic bool
 
 	// Grouped catch-up recap hooks and active claim ownership.
 	accessChecker           func(ctx context.Context, senderAgentID string) bool
@@ -816,6 +819,87 @@ func (s *Session) SetPlaybackGate(fn func(ctx context.Context) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.playbackGate = fn
+}
+
+// SetAutoPlaybackGate registers an optional callback consulted before synthesis
+// and again before output emission for automatic PlaybackKindReply and
+// PlaybackKindCatchupRecap streams (e.g. device muted, quiet hours, or
+// allow_announcements=false). Intentional manual playback and foreground
+// dialogue do not consult this gate.
+func (s *Session) SetAutoPlaybackGate(fn func(ctx context.Context) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.autoPlaybackGate = fn
+}
+
+// HasActiveAutomaticPlayback reports whether an automatic reply/recap playback
+// or automatic synthesis is currently active.
+func (s *Session) HasActiveAutomaticPlayback() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return (s.activePlayback != nil && s.activePlayback.Automatic) ||
+		s.activeReplyPlay != nil ||
+		(s.activeSynthID != 0 && s.activeSynthAutomatic)
+}
+
+// IsAutomaticPlaybackGeneration reports whether generation gen belongs to the
+// currently active automatic playback stream (or an automatic cue preceding it).
+func (s *Session) IsAutomaticPlaybackGeneration(gen uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activePlayback != nil && s.activePlayback.Automatic && s.activePlayback.Generation == gen {
+		return true
+	}
+	if s.activeReplyPlay != nil || (s.activeSynthID != 0 && s.activeSynthAutomatic) {
+		for _, c := range s.pendingCues {
+			if c.Generation == gen {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// InterruptActiveAutomaticPlayback cancels any in-flight automatic reply/recap
+// synthesis and stops any active automatic PlaybackKindReply or
+// PlaybackKindCatchupRecap stream without affecting intentional manual playback
+// or foreground dialogue. Returns true if an automatic stream or synthesis was
+// interrupted.
+func (s *Session) InterruptActiveAutomaticPlayback(reason string) bool {
+	s.mu.Lock()
+	hasAutoPB := s.activePlayback != nil && s.activePlayback.Automatic
+	hasAutoSynth := s.activeSynthID != 0 && s.activeSynthAutomatic
+	hasAutoReply := s.pendingReplyPlay != nil || s.activeReplyPlay != nil
+	if !hasAutoPB && !hasAutoSynth && !hasAutoReply {
+		s.mu.Unlock()
+		return false
+	}
+	s.outputFence++
+	if hasAutoSynth {
+		s.cancelInFlightSynthLocked()
+	}
+	if hasAutoReply {
+		s.cancelReplyPlayForStopLocked()
+	}
+	if hasAutoPB || hasAutoSynth || hasAutoReply {
+		s.cancelPendingCuesLocked(reason)
+	}
+	if hasAutoPB {
+		s.stopActivePlaybackLocked(stopPlaybackOptions{
+			emitCancel:     true,
+			cancelMessage:  reason,
+			timelineDetail: reason,
+			replyState:     CardPlaybackInterrupted,
+			hasRemainder:   true,
+			emitCard:       true,
+		})
+	}
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return true
 }
 
 // InterruptActivePlayback cancels any in-flight speech synthesis and stops
@@ -3142,6 +3226,7 @@ func (s *Session) cancelInFlightTurnLocked() {
 func (s *Session) cancelInFlightSynthLocked() {
 	s.outputFence++
 	s.activeSynthID = 0
+	s.activeSynthAutomatic = false
 	s.activeSynthMessageID = ""
 	s.activeSynthRefID = ""
 	s.activeReplyPlay = nil
@@ -3625,6 +3710,34 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 		rec.PlaybackState = CardPlaybackQueued
 		rec.SpeechFailedReason = ""
 	}
+	if !manualPlay {
+		if ag := s.autoPlaybackGate; ag != nil {
+			preSynthEpoch := s.epoch
+			preSynthFence := s.outputFence
+			s.mu.Unlock()
+			allowed := ag(ctx)
+			s.mu.Lock()
+			if s.epoch != preSynthEpoch || s.outputFence != preSynthFence {
+				return
+			}
+			if !allowed {
+				if !rec.Completed && !rec.Dismissed {
+					rec.AwaitExplicitSelection = true
+					if prevState == CardPlaybackSpeechFailed || prevState == CardPlaybackInterrupted {
+						rec.PlaybackState = prevState
+					} else {
+						rec.PlaybackState = CardPlaybackPending
+					}
+				}
+				return
+			}
+			if rec.Dismissed || rec.Completed || rec.AwaitExplicitSelection || !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
+				return
+			}
+		}
+		s.activeSynthAutomatic = true
+		defer func() { s.activeSynthAutomatic = false }()
+	}
 	var cueFrames [][]byte
 	if cueRefID != "" {
 		cueStart := time.Now()
@@ -3934,6 +4047,28 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 			return
 		}
 	}
+	if !manualPlay {
+		if ag := s.autoPlaybackGate; ag != nil {
+			s.mu.Unlock()
+			allowed := ag(ctx)
+			s.mu.Lock()
+			if s.epoch != preEmitEpoch || s.outputFence != preEmitFence {
+				restoreSuperseded()
+				return
+			}
+			if !allowed {
+				if !rec.Completed && !rec.Dismissed {
+					rec.AwaitExplicitSelection = true
+					if prevState == CardPlaybackSpeechFailed || prevState == CardPlaybackInterrupted {
+						rec.PlaybackState = prevState
+					} else {
+						rec.PlaybackState = CardPlaybackPending
+					}
+				}
+				return
+			}
+		}
+	}
 	if rec.Dismissed || (!manualPlay && rec.Completed) || !s.canEmitAudioLocked() || s.epoch != preEmitEpoch || s.outputFence != preEmitFence || s.activePlayback != nil || s.activeSynthID != 0 {
 		restoreSuperseded()
 		return
@@ -3962,7 +4097,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 		Rendition: rendition,
 		AttemptID: attemptID,
 	}
-	if err := s.beginPlaybackWithFramesWithAttemptLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames, corr, attemptID); err != nil {
+	if err := s.beginPlaybackWithFramesFullLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames, corr, attemptID, !manualPlay); err != nil {
 		s.emitReplyDiagLocked(ReplyDiagEvent{
 			Stage:              playStartStage,
 			Outcome:            "failed",
@@ -4072,6 +4207,18 @@ func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
 		s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
 		return
 	}
+	if ag := s.autoPlaybackGate; ag != nil {
+		preEpoch := s.epoch
+		preFence := s.outputFence
+		s.mu.Unlock()
+		allowed := ag(ctx)
+		s.mu.Lock()
+		if !allowed || s.epoch != preEpoch || s.outputFence != preFence || !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 ||
+			s.pendingCardPlay != nil || s.activeCardPlay != nil ||
+			s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
+			return
+		}
+	}
 	if s.returnCuePending {
 		s.returnCuePending = false
 		_ = s.emitCueLocked(ctx, "return_catchup_cue")
@@ -4158,6 +4305,10 @@ func (s *Session) beginPlaybackWithFramesLocked(kind PlaybackKind, messageIDs []
 }
 
 func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, messageIDs []string, text string, frames [][]byte, corr captionCorrelation, attemptID string) error {
+	return s.beginPlaybackWithFramesFullLocked(kind, messageIDs, text, frames, corr, attemptID, false)
+}
+
+func (s *Session) beginPlaybackWithFramesFullLocked(kind PlaybackKind, messageIDs []string, text string, frames [][]byte, corr captionCorrelation, attemptID string, automatic bool) error {
 	if s.playbackStartCheck != nil {
 		if err := s.playbackStartCheck(kind, messageIDs); err != nil {
 			return err
@@ -4178,6 +4329,7 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 		Generation:   s.generation,
 		AttemptID:    attemptID,
 		Kind:         kind,
+		Automatic:    automatic,
 		MessageIDs:   slices.Clone(messageIDs),
 		Frames:       frames,
 		StartSeq:     0,
@@ -4205,6 +4357,9 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 	}
 	if s.replyRendererV1 && kind == PlaybackKindReply {
 		startMsg.Rendition = corr.Rendition
+	}
+	if s.extSubprotocol && kind == PlaybackKindReply && !automatic {
+		startMsg.UserInitiated = true
 	}
 	if err := s.emitMessageLocked(startMsg); err != nil {
 		return err

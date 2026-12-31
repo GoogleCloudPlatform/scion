@@ -362,9 +362,9 @@ func (s *Session) runReplyPlay(ctx context.Context, p *PendingReplyPlay, gate Re
 		}
 		return nil
 	}
-	if pgate := s.playbackGate; pgate != nil {
+	if pgate, agate := s.playbackGate, s.autoPlaybackGate; pgate != nil || agate != nil {
 		s.mu.Unlock()
-		owned := pgate(ctx)
+		owned := (pgate == nil || pgate(ctx)) && (agate == nil || agate(ctx))
 		s.mu.Lock()
 		if s.epoch != p.Epoch || s.activeReplyPlay != p {
 			return nil

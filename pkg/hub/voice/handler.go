@@ -706,8 +706,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	// fenced to this epoch so a superseded connection cannot steal a
 	// successor's outbound messages, run its turns, or disconnect it.
 	var connEpoch atomic.Uint64
+	var checkAutoPlayback func(context.Context) (bool, string)
 
 	flushOutbound := func(rec *SessionRecord) error {
+		var autoDeniedReason string
+		defer func() {
+			if autoDeniedReason != "" {
+				if leaseCtrl != nil && leaseCtrl.Enabled() {
+					leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+				}
+				rec.Session.InterruptActiveAutomaticPlayback(autoDeniedReason)
+			}
+		}()
 		flushMu.Lock()
 		defer flushMu.Unlock()
 		epoch := connEpoch.Load()
@@ -720,12 +730,22 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		}
 		// Write in emitted order so a cue's binary frames are never reordered
 		// past a following playback.start. Frames are still dropped while the
-		// user is speaking (barge-in) or if playback lease ownership is lost.
+		// user is speaking (barge-in), if playback lease ownership is lost, or
+		// if automatic playback eligibility (mute, quiet hours, announcements)
+		// is denied right before frame release.
 		var leaseLostDrop bool
+		var autoDeniedDrop bool
 		for _, it := range items {
 			if it.Frame != nil {
-				if rec.Session.HasActiveInput() || leaseLostDrop {
+				if rec.Session.HasActiveInput() || leaseLostDrop || autoDeniedDrop {
 					continue
+				}
+				if checkAutoPlayback != nil && rec.Session.IsAutomaticPlaybackGeneration(it.Frame.Generation) {
+					if ok, reason := checkAutoPlayback(connCtx); !ok {
+						autoDeniedDrop = true
+						autoDeniedReason = reason
+						continue
+					}
 				}
 				if leaseCtrl != nil && leaseCtrl.Enabled() {
 					ok, lostNow, gen, reason := leaseCtrl.VerifyForFrameRelease(connCtx)
@@ -745,6 +765,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				continue
 			}
 			m := it.Message
+			if pbStart, ok := m.(voiceproto.PlaybackStartMessage); ok {
+				if autoDeniedDrop && rec.Session.IsAutomaticPlaybackGeneration(pbStart.Generation) {
+					continue
+				}
+				if checkAutoPlayback != nil && rec.Session.IsAutomaticPlaybackGeneration(pbStart.Generation) {
+					if ok, reason := checkAutoPlayback(connCtx); !ok {
+						autoDeniedDrop = true
+						autoDeniedReason = reason
+						continue
+					}
+				}
+			}
 			if pbStart, ok := m.(voiceproto.PlaybackStartMessage); ok && leaseCtrl != nil && leaseCtrl.Enabled() {
 				if pbStart.Kind == voiceproto.PlaybackKindReply && len(pbStart.MessageIDs) > 0 {
 					replyID, _, _ := rec.ReplyMeta(pbStart.MessageIDs[0])
@@ -1061,6 +1093,38 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		})
 	} else {
 		rec.Session.SetPlaybackGate(nil)
+	}
+	if h.cfg.ProactiveStore != nil {
+		installID := strings.TrimSpace(helloMsg.InstallationID)
+		checkAutoPlayback = func(ctx context.Context) (bool, string) {
+			prefs, err := h.cfg.ProactiveStore.GetPreferences(ctx, snap.UserID)
+			if err != nil || prefs == nil {
+				return false, "preferences_unavailable"
+			}
+			if IsInQuietHours(prefs, h.cfg.Clock()) {
+				return false, "quiet_hours"
+			}
+			if installID == "" {
+				return false, "device_unknown"
+			}
+			perm, err := h.cfg.ProactiveStore.GetDevicePermission(ctx, snap.UserID, installID)
+			if err != nil || perm == nil {
+				return false, "device_permission_unavailable"
+			}
+			if !perm.AllowAnnouncements {
+				return false, "announcements_off"
+			}
+			if perm.Muted {
+				return false, "device_muted"
+			}
+			return true, ""
+		}
+		rec.Session.SetAutoPlaybackGate(func(ctx context.Context) bool {
+			ok, _ := checkAutoPlayback(ctx)
+			return ok
+		})
+	} else {
+		rec.Session.SetAutoPlaybackGate(nil)
 	}
 	rec.Session.SetFeedCorrelation(feedCorrelation)
 	recaller := newSessionRecaller(h.deps, rec.CurrentAuthSnapshot)
@@ -1668,6 +1732,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					proactiveWakeCh = nil
 					continue
 				}
+				if checkAutoPlayback != nil && (wake.Kind == "prefs_changed" || wake.Kind == "device_changed") {
+					if ok, reason := checkAutoPlayback(connCtx); !ok {
+						if rec.Session.InterruptActiveAutomaticPlayback(reason) {
+							if leaseCtrl != nil && leaseCtrl.Enabled() {
+								leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+							}
+							_ = flushOutbound(rec)
+						}
+					}
+				}
 				if proactiveSched != nil {
 					proactiveSched.HandleWake(connCtx, wake)
 					_ = flushOutbound(rec)
@@ -1694,6 +1768,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					}
 				}
 			case <-proactivePollCh:
+				if checkAutoPlayback != nil && rec.Session.HasActiveAutomaticPlayback() {
+					if ok, reason := checkAutoPlayback(connCtx); !ok {
+						if rec.Session.InterruptActiveAutomaticPlayback(reason) {
+							if leaseCtrl != nil && leaseCtrl.Enabled() {
+								leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+							}
+							_ = flushOutbound(rec)
+						}
+					}
+				}
 				if proactiveSched != nil {
 					proactiveSched.FlushAcks(connCtx)
 					if !proactiveSched.IsBusy() {
@@ -1707,6 +1791,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					}
 				}
 			case <-leaseRenewCh:
+				if checkAutoPlayback != nil && rec.Session.HasActiveAutomaticPlayback() {
+					if ok, reason := checkAutoPlayback(connCtx); !ok {
+						if rec.Session.InterruptActiveAutomaticPlayback(reason) {
+							if leaseCtrl != nil && leaseCtrl.Enabled() {
+								leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+							}
+							_ = flushOutbound(rec)
+						}
+					}
+				}
 				if proactiveSched != nil {
 					proactiveSched.TouchHeartbeat(connCtx)
 				}
@@ -2289,11 +2383,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "activity.update extension fields require scion.voice.v1.ext", websocket.CloseProtocolError, CloseReasonProtocolError)
 					return
 				}
-				_ = rec.Session.HandleActivityUpdate(connCtx, m)
+				activityErr := rec.Session.HandleActivityUpdate(connCtx, m)
 				if proactiveSched != nil {
 					proactiveSched.FlushAcks(connCtx)
 				}
-				if leaseCtrl != nil && leaseCtrl.Enabled() {
+				if activityErr == nil && leaseCtrl != nil && leaseCtrl.Enabled() {
 					hidden := m.Presence == voiceproto.PresenceBackground || (m.Visible != nil && !*m.Visible)
 					if hidden {
 						if gen, released := leaseCtrl.Release(connCtx); released {
@@ -2305,15 +2399,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 							emitLeaseStatus(rec, false, gen, "released")
 						}
 					} else if m.Presence == voiceproto.PresenceActive {
-						audioReady := helloMsg.AudioReady
-						if m.AudioReady != nil {
-							audioReady = *m.AudioReady
-						}
-						visible := helloMsg.Visible
-						if m.Visible != nil {
-							visible = *m.Visible
-						}
-						leaseCtrl.SetPassiveEligible(visible && audioReady)
+						fg := rec.Session.ProactiveForegroundSnapshot()
+						leaseCtrl.SetPassiveEligible(fg.Visible && fg.AudioReady)
 					}
 				}
 
@@ -2331,14 +2418,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					return
 				}
 				readinessErr := rec.Session.HandleAppReadiness(m)
-				if leaseCtrl != nil && leaseCtrl.Enabled() && m.Visible != nil && !*m.Visible {
-					if gen, released := leaseCtrl.Release(connCtx); released {
-						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
-						rec.Session.InterruptActivePlayback("page_hidden")
-						if proactiveSched != nil {
-							proactiveSched.InterruptActive(connCtx, "page_hidden")
+				if readinessErr == nil && leaseCtrl != nil && leaseCtrl.Enabled() {
+					if m.Visible != nil && !*m.Visible {
+						if gen, released := leaseCtrl.Release(connCtx); released {
+							leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+							rec.Session.InterruptActivePlayback("page_hidden")
+							if proactiveSched != nil {
+								proactiveSched.InterruptActive(connCtx, "page_hidden")
+							}
+							emitLeaseStatus(rec, false, gen, "released")
 						}
-						emitLeaseStatus(rec, false, gen, "released")
+					} else if m.AudioReady != nil && !*m.AudioReady {
+						leaseCtrl.SetPassiveEligible(false)
 					}
 				}
 				if m.Seq > 0 && rec.Session.AppReadinessAckNegotiated() && readinessErr == nil {

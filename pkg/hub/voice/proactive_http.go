@@ -349,7 +349,7 @@ func (h *ProactiveHTTPHandler) handlePutPreferences(w http.ResponseWriter, r *ht
 		return
 	}
 
-	if !saved.Enabled || saved.DeliveryMode == store.VoiceProactiveDeliveryCardsOnly {
+	if !saved.Enabled || saved.DeliveryMode == store.VoiceProactiveDeliveryCardsOnly || saved.QuietHoursEnabled {
 		h.deps.PublishWake(r.Context(), snap.UserID, ProactiveWakeEvent{
 			Kind: "prefs_changed",
 		})

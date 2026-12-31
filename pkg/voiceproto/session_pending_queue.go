@@ -177,7 +177,7 @@ func (s *Session) handlePendingQueueAskLocked(
 				s.inFlightTurnID = 0
 				s.inFlightCancel = nil
 			}
-			s.startGroupedCatchupLocked(turnCtx)
+			s.startForegroundGroupedCatchupLocked(turnCtx)
 			finish()
 			return nil
 		}
