@@ -3721,7 +3721,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 				return
 			}
 			if !allowed {
-				if !rec.Completed && !rec.Dismissed {
+				if !rec.Completed && !rec.Dismissed && rec.PlaybackState == prevState && s.activeCardPlay == nil && s.pendingCardPlay == nil {
 					rec.AwaitExplicitSelection = true
 					if prevState == CardPlaybackSpeechFailed || prevState == CardPlaybackInterrupted {
 						rec.PlaybackState = prevState
@@ -4057,7 +4057,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 				return
 			}
 			if !allowed {
-				if !rec.Completed && !rec.Dismissed {
+				if !rec.Completed && !rec.Dismissed && rec.PlaybackState == prevState && s.activeCardPlay == nil && s.pendingCardPlay == nil {
 					rec.AwaitExplicitSelection = true
 					if prevState == CardPlaybackSpeechFailed || prevState == CardPlaybackInterrupted {
 						rec.PlaybackState = prevState
@@ -4205,6 +4205,9 @@ func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
 	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 ||
 		s.pendingCardPlay != nil || s.activeCardPlay != nil ||
 		s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
+		return
+	}
+	if !s.returnCuePending && s.nextPlayableReplyLocked() == nil {
 		return
 	}
 	if ag := s.autoPlaybackGate; ag != nil {

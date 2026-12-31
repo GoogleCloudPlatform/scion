@@ -17,6 +17,7 @@ package voiceproto
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -225,6 +226,188 @@ func TestR5R2_PlaybackStartUserInitiatedSignal(t *testing.T) {
 		}
 		if pb.UserInitiated {
 			t.Fatalf("legacy non-ext v1 must omit UserInitiated")
+		}
+	})
+}
+
+func newR5R2GateTestSession(t *testing.T, sessionID string) *Session {
+	t.Helper()
+	now := time.Date(2026, 12, 31, 15, 0, 0, 0, time.UTC)
+	prov := r5R2TranscriptProvider{SimProvider: NewSimProvider()}
+	sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{
+		SessionID:          sessionID,
+		UserID:             "u_r5r2",
+		IdleTimeout:        10 * time.Minute,
+		Clock:              func() time.Time { return now },
+		CreditWindowFrames: 12,
+	})
+	sess.SetExtSubprotocol(true)
+	gen := &replyrender.FakeGenerator{
+		Provider: "gemini",
+		Model:    "synth-model",
+		Response: "Build passed.",
+	}
+	sess.SetReplyRenderer(replyrender.NewRenderer(replyrender.Config{
+		Generator:    gen,
+		BudgetTokens: 10000,
+	}), "u_r5r2", true)
+	sess.BeginTransportConnect()
+	_, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V:          ProtocolVersion,
+		Type:       TypeSessionHello,
+		ClientKind: ClientKindWeb,
+		Audio:      DefaultAudioFormat(),
+		Capabilities: []string{
+			CapabilityCatchupRecapV1,
+			CapabilityPlayRetryV1,
+		},
+		Visible:    true,
+		AudioReady: true,
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_ = sess.DrainOutboundOrdered()
+	return sess
+}
+
+func TestR5R2_MaybeStartNextPendingReply_SkipsGateWhenEmpty(t *testing.T) {
+	sess := newR5R2GateTestSession(t, "vs_r5r2_empty_gate")
+
+	var gateCalls atomic.Int32
+	sess.SetAutoPlaybackGate(func(context.Context) bool {
+		gateCalls.Add(1)
+		return false
+	})
+
+	// Empty queue and no return cue: gate must not be called.
+	sess.mu.Lock()
+	sess.maybeStartNextPendingReplyLocked(context.Background())
+	sess.mu.Unlock()
+	if got := gateCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 autoPlaybackGate calls on empty queue, got %d", got)
+	}
+
+	// Pending return cue: gate must be called once.
+	sess.mu.Lock()
+	sess.returnCuePending = true
+	sess.maybeStartNextPendingReplyLocked(context.Background())
+	sess.returnCuePending = false
+	sess.mu.Unlock()
+	if got := gateCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 autoPlaybackGate call when returnCuePending=true, got %d", got)
+	}
+
+	// Playable pending reply: gate must be called.
+	_, _ = sess.admitDelayedReply(IncomingReply{
+		MessageID: "msg-empty-check", SourceKey: "message:msg-empty-check",
+		Sender: "alpha", SenderAgentID: "ag-alpha", Project: "proj-one",
+		Summary: "Ready.", FrameCount: 2,
+		ParentVerified: true, SensitivityChecked: true,
+	}, false)
+	sess.mu.Lock()
+	sess.pendingReplyPlay = nil
+	sess.replies["msg-empty-check"].AwaitExplicitSelection = false
+	sess.maybeStartNextPendingReplyLocked(context.Background())
+	sess.mu.Unlock()
+	if got := gateCalls.Load(); got != 2 {
+		t.Fatalf("expected 2 autoPlaybackGate calls with playable reply, got %d", got)
+	}
+}
+
+func TestR5R2_PlayReplyGateDenied_PreservesConcurrentStateAndNormalDenial(t *testing.T) {
+	newSessWithReply := func(t *testing.T, msgID string, initialState CardPlaybackState) (*Session, *ReplyRecord) {
+		t.Helper()
+		sess := newR5R2GateTestSession(t, "vs_r5r2_conc_"+msgID)
+		_, _ = sess.AdmitDelayedReply(IncomingReply{
+			MessageID: msgID, SourceKey: "message:" + msgID,
+			Sender: "alpha", SenderAgentID: "ag-alpha", Project: "proj-one",
+			Summary: "Build passed.", FrameCount: 2,
+			ParentVerified: true, SensitivityChecked: true,
+		})
+		sess.mu.Lock()
+		rec := sess.replies[msgID]
+		rec.PlaybackState = initialState
+		sess.mu.Unlock()
+		return sess, rec
+	}
+
+	t.Run("normal_denial_sets_pending_and_await_explicit_for_pending_and_queued", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			state CardPlaybackState
+		}{
+			{name: "from_pending", state: CardPlaybackPending},
+			{name: "from_queued", state: CardPlaybackQueued},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sess, rec := newSessWithReply(t, "msg-norm-"+tc.name, tc.state)
+				sess.SetAutoPlaybackGate(func(context.Context) bool { return false })
+				sess.mu.Lock()
+				sess.playReplyWithOptionsLocked(context.Background(), rec, "", "", false, "")
+				gotState := rec.PlaybackState
+				gotAwait := rec.AwaitExplicitSelection
+				sess.mu.Unlock()
+				if gotState != CardPlaybackPending {
+					t.Fatalf("expected CardPlaybackPending after denial, got %q", gotState)
+				}
+				if !gotAwait {
+					t.Fatalf("expected AwaitExplicitSelection=true after denial")
+				}
+			})
+		}
+	})
+
+	t.Run("pre_synth_concurrent_manual_play_not_clobbered", func(t *testing.T) {
+		sess, rec := newSessWithReply(t, "msg-pre-conc", CardPlaybackQueued)
+		sess.SetAutoPlaybackGate(func(context.Context) bool {
+			// Simulate concurrent manual play advancing state while s.mu is unlocked.
+			sess.mu.Lock()
+			rec.PlaybackState = CardPlaybackPlaying
+			sess.activeCardPlay = &PendingCardPlay{MessageID: rec.MessageID}
+			sess.mu.Unlock()
+			return false
+		})
+		sess.mu.Lock()
+		sess.playReplyWithOptionsLocked(context.Background(), rec, "", "", false, "")
+		gotState := rec.PlaybackState
+		gotAwait := rec.AwaitExplicitSelection
+		sess.mu.Unlock()
+		if gotState != CardPlaybackPlaying {
+			t.Fatalf("concurrent manual play state clobbered: got %q, want %q", gotState, CardPlaybackPlaying)
+		}
+		if gotAwait {
+			t.Fatalf("concurrent manual play must not have AwaitExplicitSelection set to true")
+		}
+	})
+
+	t.Run("post_synth_concurrent_manual_play_not_clobbered", func(t *testing.T) {
+		sess, rec := newSessWithReply(t, "msg-post-conc", CardPlaybackQueued)
+		var calls atomic.Int32
+		sess.SetAutoPlaybackGate(func(context.Context) bool {
+			if calls.Add(1) == 1 {
+				return true // allow pre-synth
+			}
+			// Post-synth pre-emit gate: simulate concurrent manual play while unlocked.
+			sess.mu.Lock()
+			rec.PlaybackState = CardPlaybackPlaying
+			sess.activeCardPlay = &PendingCardPlay{MessageID: rec.MessageID}
+			sess.mu.Unlock()
+			return false
+		})
+		sess.mu.Lock()
+		sess.playReplyWithOptionsLocked(context.Background(), rec, "", "", false, "")
+		gotState := rec.PlaybackState
+		gotAwait := rec.AwaitExplicitSelection
+		sess.mu.Unlock()
+		if calls.Load() != 2 {
+			t.Fatalf("expected 2 gate calls (pre-synth + post-synth), got %d", calls.Load())
+		}
+		if gotState != CardPlaybackPlaying {
+			t.Fatalf("concurrent manual play state clobbered post-synth: got %q, want %q", gotState, CardPlaybackPlaying)
+		}
+		if gotAwait {
+			t.Fatalf("concurrent manual play must not have AwaitExplicitSelection set to true post-synth")
 		}
 	})
 }
