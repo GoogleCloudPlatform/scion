@@ -278,7 +278,23 @@ connection:
      needs Kubernetes 1.29 or later. On older clusters, set it to `false`. The proxy
      then starts unordered alongside the hub, so the hub can crash-loop for the
      first minute of each rollout until the proxy is ready. This recovers on its own.
-   - `cloudsql.privateIp: true` connects over the instance's private IP.
+   - `cloudsql.privateIp: true` connects over the instance's private IP (VPC
+     peering, `--private-ip`).
+   - `cloudsql.psc: true` connects through a Cloud SQL Private Service Connect
+     (PSC) endpoint (`--psc`). It is mutually exclusive with
+     `cloudsql.privateIp: true` (in `scion-relay`, where `cloudsql.privateIp`
+     defaults to `true`, set `cloudsql.privateIp: false` alongside
+     `cloudsql.psc: true`). PSC requires a Cloud DNS private zone in the GKE VPC
+     resolving the instance's `*.sql.goog.` PSC DNS name to its PSC
+     forwarding-rule endpoint IP.
+   - **PostgreSQL 15/16 IAM bootstrap:** after creating the
+     `CLOUD_IAM_SERVICE_ACCOUNT` database user (`<gsa-without-.gserviceaccount.com>`)
+     and database, connect as a superuser and grant schema creation privileges
+     so `AutoMigrate` can create tables:
+     `GRANT ALL PRIVILEGES ON DATABASE "<db>" TO "<role>";` and
+     `GRANT ALL ON SCHEMA public TO "<role>";`. PostgreSQL 15 and 16 no longer
+     grant `CREATE` on `public` to `PUBLIC`, so omitting this step fails startup
+     with `permission denied for schema public`.
 2. **External or in-cluster PostgreSQL (`cloudsql.enabled: false` + `database.existingSecret`):**
    set `database.existingSecret` to a Kubernetes `Secret` you manage holding the
    full PostgreSQL DSN (for example
@@ -300,6 +316,10 @@ required under Postgres.
 The chart grants no IAM. The Google service account named in
 `serviceAccount.gcpServiceAccount` needs the Cloud SQL, GCS, and (with `gcpsm`)
 Secret Manager roles your deployment uses. Granting them is the operator's job.
+When `storage.provider: gcs` is used without a service account key file (the
+default on GKE Workload Identity), the Hub service account also needs
+`iam.serviceAccounts.signBlob` on itself to generate V4 signed GCS URLs — see
+[Deploy on GCP — 2d. Blob Signing on Itself](/scion/hosted/ha/setup-gcp/#2d-hub-runner-sa--blob-signing-on-itself-for-signed-urls).
 
 ### Object storage (GCS or S3-compatible)
 
@@ -769,6 +789,8 @@ refuse to render, with a message naming the value, in cases including:
   `database.auth`) or `database.existingSecret` (with `cloudsql.enabled: false`),
   or combining `database.existingSecret` with `cloudsql.enabled: true` or Cloud
   SQL DSN fields;
+- `cloudsql.psc: true` combined with `cloudsql.privateIp: true` (on both
+  `scion-hub` and `scion-relay`);
 - `conduit.relayMode: external` or `relay.enabled: true` (including
   `server.hub.conduit.relay_mode: external` in `config.extra`) together with
   `database.driver: sqlite`;

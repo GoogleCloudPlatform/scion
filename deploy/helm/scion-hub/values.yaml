@@ -814,8 +814,15 @@ cloudsql:
   nativeSidecar: true
 
   # Connect over the instance's private IP rather than its public IP. Requires
-  # the cluster to be VPC-native and peered to the instance.
+  # the cluster to be VPC-native and peered to the instance. Mutually exclusive
+  # with cloudsql.psc.
   privateIp: false
+
+  # Connect through a Cloud SQL Private Service Connect (PSC) endpoint (--psc)
+  # rather than public IP or VPC peering private IP. Mutually exclusive with
+  # cloudsql.privateIp. Requires a Cloud SQL instance with PSC enabled and a
+  # Private DNS zone resolving *.sql.goog. to the PSC endpoint IP in the VPC.
+  psc: false
 
   # The loopback port the proxy listens on and the hub connects to. It appears
   # in the derived DSN, so the two cannot drift apart.

@@ -4499,7 +4499,15 @@ restartPolicy is added by the CALLER, not here, because it is the single field
 that distinguishes the two placements and putting it inside a conditional here
 would hide the distinction inside the thing being distinguished.
 */}}
+{{- define "scion-hub.assertCloudsqlNetwork" -}}
+{{- $cs := .Values.cloudsql | default dict -}}
+{{- if and $cs.privateIp $cs.psc -}}
+{{- fail "cloudsql.psc and cloudsql.privateIp are mutually exclusive: the Cloud SQL Auth Proxy cannot combine --psc and --private-ip. Set cloudsql.psc: true with cloudsql.privateIp: false for Private Service Connect, or cloudsql.privateIp: true with cloudsql.psc: false for VPC peering private IP." -}}
+{{- end -}}
+{{- end }}
+
 {{- define "scion-hub.cloudsqlProxyContainer" -}}
+{{- include "scion-hub.assertCloudsqlNetwork" . -}}
 {{- $cs := .Values.cloudsql -}}
 {{- $args := list "--structured-logs" -}}
 {{- /*
@@ -4522,6 +4530,9 @@ fails while the proxy is perfectly healthy.
 {{- end -}}
 {{- if $cs.privateIp -}}
 {{- $args = append $args "--private-ip" -}}
+{{- end -}}
+{{- if $cs.psc -}}
+{{- $args = append $args "--psc" -}}
 {{- end -}}
 {{- $args = append $args $cs.instanceConnectionName -}}
 {{- /*
@@ -4659,6 +4670,7 @@ health port onto it gets a conflict with a process they cannot see declared
 anywhere nearby. That is the case this guard is really for.
 */}}
 {{- define "scion-hub.assertCloudsqlPorts" -}}
+{{- include "scion-hub.assertCloudsqlNetwork" . -}}
 {{- if .Values.cloudsql.enabled }}
 {{- $seen := dict }}
 {{- $ports := list
@@ -6344,6 +6356,7 @@ cloudsql.enabled is false. Returns a YAML map {name, key} or empty.
 
 {{/* Cloud SQL Auth Proxy sidecar container for --role relay pods. */}}
 {{- define "scion-hub.relayCloudsqlProxyContainer" -}}
+{{- include "scion-hub.assertCloudsqlNetwork" . -}}
 {{- $cs := .Values.cloudsql -}}
 {{- $auth := include "scion-hub.relayDatabaseAuth" . -}}
 {{- $args := list
@@ -6357,6 +6370,9 @@ cloudsql.enabled is false. Returns a YAML map {name, key} or empty.
 {{- end -}}
 {{- if $cs.privateIp -}}
 {{- $args = append $args "--private-ip" -}}
+{{- end -}}
+{{- if $cs.psc -}}
+{{- $args = append $args "--psc" -}}
 {{- end -}}
 {{- $args = append $args $cs.instanceConnectionName -}}
 {{- range $a := $args -}}

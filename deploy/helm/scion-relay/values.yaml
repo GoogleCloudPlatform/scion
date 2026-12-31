@@ -126,6 +126,10 @@ cloudsql:
   enabled: true
   instanceConnectionName: ""
   privateIp: true
+  # Connect through a Cloud SQL Private Service Connect (PSC) endpoint (--psc).
+  # Mutually exclusive with privateIp: set privateIp: false when enabling psc.
+  # Requires a Private DNS zone resolving *.sql.goog. to the PSC endpoint IP.
+  psc: false
   port: 5432
   healthCheckPort: 9090
   nativeSidecar: true
