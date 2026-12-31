@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/hubfire"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/stretchr/testify/assert"
@@ -90,7 +91,9 @@ func TestScheduler_DefersOverdueMessageAndWakeUntilDispatcherReady(t *testing.T)
 	}, u.ID)
 	require.NoError(t, s.CreateScheduledEvent(ctx, &wakeEvt))
 
-	// Start the scheduler BEFORE SetDispatcher is called.
+	// Start the scheduler BEFORE SetDispatcher is called, with ExpectDispatcher
+	// active (matching cmd/server_foreground.go startup ordering).
+	ExpectDispatcher(srv)
 	schedCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	srv.startScheduler(schedCtx)
@@ -150,6 +153,124 @@ func TestScheduler_DefersOverdueMessageAndWakeUntilDispatcherReady(t *testing.T)
 	}
 	assert.Equal(t, 1, seen["overdue scheduled message"])
 	assert.Equal(t, 1, seen["overdue scheduled wake"])
+
+	t.Run("near-future timer defers while initializing and StopEventTimer prunes cancelled", func(t *testing.T) {
+		srv2, s2, _, target2 := createWakeDMFixtures(t, string(state.PhaseRunning))
+		srv2.scheduler = NewScheduler(s2, slog.Default())
+		srv2.scheduler.srv = srv2
+		srv2.scheduler.MaxJitter = 0
+		u2 := wakeLifecycleUser(t, s2, "sched-nearfuture-user", target2.ProjectID, "agent.message", "agent.read")
+
+		nearFireAt := time.Now().UTC().Add(40 * time.Millisecond)
+		keepPayload, err := json.Marshal(MessageEventPayload{
+			AgentID: target2.ID,
+			Message: "near-future deferred message",
+		})
+		require.NoError(t, err)
+		keepEvt := withSessionRevision(store.ScheduledEvent{
+			ID:        api.NewUUID(),
+			ProjectID: target2.ProjectID,
+			EventType: "message",
+			Payload:   string(keepPayload),
+			FireAt:    nearFireAt,
+			Status:    store.ScheduledEventPending,
+		}, u2.ID)
+		require.NoError(t, s2.CreateScheduledEvent(ctx, &keepEvt))
+
+		cancelPayload, err := json.Marshal(MessageEventPayload{
+			AgentID: target2.ID,
+			Message: "cancelled while deferred",
+		})
+		require.NoError(t, err)
+		cancelEvt := withSessionRevision(store.ScheduledEvent{
+			ID:        api.NewUUID(),
+			ProjectID: target2.ProjectID,
+			EventType: "message",
+			Payload:   string(cancelPayload),
+			FireAt:    time.Now().UTC().Add(-time.Minute),
+			Status:    store.ScheduledEventPending,
+		}, u2.ID)
+		require.NoError(t, s2.CreateScheduledEvent(ctx, &cancelEvt))
+
+		ExpectDispatcher(srv2)
+		schedCtx2, cancel2 := context.WithCancel(ctx)
+		defer cancel2()
+		srv2.startScheduler(schedCtx2)
+		defer srv2.scheduler.Stop()
+
+		// Wait past nearFireAt so the timer callback runs and queues into deferredEvents.
+		time.Sleep(120 * time.Millisecond)
+		gotKeep, err := s2.GetScheduledEvent(ctx, keepEvt.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.ScheduledEventPending, gotKeep.Status,
+			"near-future event must defer while dispatcher is initializing")
+
+		// Cancel the other deferred event and verify StopEventTimer prunes it from deferredEvents.
+		require.NoError(t, srv2.scheduler.CancelEvent(ctx, cancelEvt.ID))
+		srv2.scheduler.mu.Lock()
+		for _, item := range srv2.scheduler.deferredEvents {
+			assert.NotEqual(t, cancelEvt.ID, item.evt.ID, "StopEventTimer must prune cancelled deferred event")
+		}
+		srv2.scheduler.mu.Unlock()
+
+		disp2 := &wakeTrackingDispatcher{}
+		srv2.SetDispatcher(disp2)
+
+		require.Eventually(t, func() bool {
+			g, err := s2.GetScheduledEvent(ctx, keepEvt.ID)
+			return err == nil && g.Status == store.ScheduledEventFired
+		}, 10*time.Second, 25*time.Millisecond, "near-future deferred event must deliver once dispatcher is wired")
+
+		msgs2 := disp2.getMessageCalls()
+		require.Len(t, msgs2, 1)
+		assert.Equal(t, "near-future deferred message", msgs2[0].Message)
+	})
+
+	t.Run("without ExpectDispatcher overdue event fires immediately", func(t *testing.T) {
+		srv3, s3 := testServer(t)
+		srv3.scheduler = NewScheduler(s3, slog.Default())
+		srv3.scheduler.srv = srv3
+		srv3.scheduler.MaxJitter = 0
+
+		fired := make(chan struct{}, 1)
+		srv3.scheduler.RegisterAction(&startupTestFireAction{
+			actionType: "custom_immediate",
+			fireFn: func(_ context.Context, _ hubfire.FireRequest) (hubfire.FireOutcome, error) {
+				fired <- struct{}{}
+				return hubfire.FireOutcome{Status: hubfire.FireStatusFired}, nil
+			},
+		})
+
+		projID := api.NewUUID()
+		require.NoError(t, s3.CreateProject(ctx, &store.Project{
+			ID:   projID,
+			Name: "No ExpectDispatcher Project",
+			Slug: "no-expect-dispatcher-project",
+		}))
+		u3 := wakeLifecycleUser(t, s3, "no-expect-disp-user", projID, "agent.message")
+		evt := withSessionRevision(store.ScheduledEvent{
+			ID:        api.NewUUID(),
+			ProjectID: projID,
+			EventType: "custom_immediate",
+			Payload:   `{}`,
+			FireAt:    time.Now().UTC().Add(-time.Minute),
+			Status:    store.ScheduledEventPending,
+		}, u3.ID)
+		require.NoError(t, s3.CreateScheduledEvent(ctx, &evt))
+
+		// Do NOT call ExpectDispatcher: dispatcher is nil and not initializing,
+		// so overdue events must fire immediately instead of hanging in deferredEvents.
+		schedCtx3, cancel3 := context.WithCancel(ctx)
+		defer cancel3()
+		srv3.scheduler.Start(schedCtx3)
+		defer srv3.scheduler.Stop()
+
+		select {
+		case <-fired:
+		case <-time.After(3 * time.Second):
+			t.Fatal("overdue event hung instead of firing immediately when ExpectDispatcher was not called")
+		}
+	})
 }
 
 // TestAutoSuspend_SkipsBeforeDispatcherReady verifies that internal
@@ -216,6 +337,9 @@ func TestAutoSuspend_SkipsBeforeDispatcherReady(t *testing.T) {
 	require.NoError(t, err)
 
 	logs := captureSlog(t)
+
+	// Mark dispatcher as initializing (matching cmd/server_foreground.go).
+	ExpectDispatcher(srv)
 
 	// Before SetDispatcher: auto-suspend must not run or log "dispatcher is nil".
 	srv.agentIdleSuspendHandler()(ctx)
@@ -315,4 +439,42 @@ func TestMessageRoute_WaitsForExpectedDispatcherAtStartup(t *testing.T) {
 		require.NotNil(t, dmErr)
 		assert.Equal(t, http.StatusServiceUnavailable, dmErr.HTTPStatus)
 	})
+
+	t.Run("returns 503 when dispatcherWaitTimeout expires", func(t *testing.T) {
+		origTimeout := dispatcherWaitTimeout
+		dispatcherWaitTimeout = 50 * time.Millisecond
+		t.Cleanup(func() { dispatcherWaitTimeout = origTimeout })
+
+		ctx := context.Background()
+		srv, _, sender, target := createWakeDMFixtures(t, string(state.PhaseRunning))
+		ExpectDispatcher(srv)
+
+		start := time.Now()
+		dmErr := srv.checkDispatchAvailability(ctx, &AgentDMInput{
+			SenderAgent: sender,
+			TargetAgent: target,
+		})
+		elapsed := time.Since(start)
+		require.NotNil(t, dmErr)
+		assert.Equal(t, http.StatusServiceUnavailable, dmErr.HTTPStatus)
+		assert.GreaterOrEqual(t, elapsed, 40*time.Millisecond, "should wait for dispatcherWaitTimeout before failing 503")
+	})
 }
+
+type startupTestFireAction struct {
+	actionType string
+	fireFn     func(ctx context.Context, req hubfire.FireRequest) (hubfire.FireOutcome, error)
+}
+
+func (a *startupTestFireAction) Type() string       { return a.actionType }
+func (a *startupTestFireAction) Permission() string { return "agent.message" }
+func (a *startupTestFireAction) Validate(_ context.Context, _ Identity, _ string, payload string) (string, error) {
+	return payload, nil
+}
+func (a *startupTestFireAction) Authorize(_ context.Context, _ hubfire.FireRequest, _ FireAuthority, _ Identity) (FireAuthorized, *FireRefusal, error) {
+	return struct{}{}, nil, nil
+}
+func (a *startupTestFireAction) Fire(ctx context.Context, req hubfire.FireRequest, _ FireAuthorized) (hubfire.FireOutcome, error) {
+	return a.fireFn(ctx, req)
+}
+func (a *startupTestFireAction) Detaches(_ hubfire.FireRequest) bool { return false }

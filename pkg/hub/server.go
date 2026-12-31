@@ -6054,6 +6054,20 @@ func ExpectDispatcher(s *Server) {
 	s.dispatcherPending = make(chan struct{})
 }
 
+// dispatcherInitializing reports whether startup has committed to wiring an
+// agent dispatcher (via ExpectDispatcher) and SetDispatcher has not yet
+// installed one. Servers that never call ExpectDispatcher return false so hubs
+// and tests without a dispatcher do not defer or skip work indefinitely.
+func dispatcherInitializing(s *Server) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	init := s.dispatcher == nil && s.dispatcherPending != nil
+	s.mu.RUnlock()
+	return init
+}
+
 // waitForDispatcher returns the configured agent dispatcher, waiting up to
 // dispatcherWaitTimeout (or until ctx is done / the server shuts down) when
 // ExpectDispatcher is pending. When ExpectDispatcher was not called, it
@@ -7601,7 +7615,7 @@ func (s *Server) agentStalledDetectionHandler() func(ctx context.Context) {
 		autoSuspend := s.config.AutoSuspendStalled
 		s.mu.RUnlock()
 
-		if autoSuspend && len(agents) > 0 && s.GetDispatcher() != nil {
+		if autoSuspend && len(agents) > 0 && !dispatcherInitializing(s) {
 			var suspendable []store.Agent
 			for i := range agents {
 				if s.neverSuspendActive(&agents[i]) {
@@ -7627,7 +7641,7 @@ func (s *Server) agentIdleSuspendHandler() func(ctx context.Context) {
 		if !s.experimentEnabled(experiments.IdleSuspend) {
 			return
 		}
-		if s.GetDispatcher() == nil {
+		if dispatcherInitializing(s) {
 			slog.Debug("Scheduler: deferring idle auto-suspend check until dispatcher is configured")
 			return
 		}
@@ -7733,15 +7747,12 @@ func (s *Server) autoSuspendStalledAgents(ctx context.Context, agents []store.Ag
 // slow agent does not cut the ones after it; new agents are started only
 // within autoSuspendStartWindow, and not once ctx is done (server shutdown).
 func (s *Server) autoSuspendAgents(ctx context.Context, items []autoSuspendItem) {
-	s.mu.RLock()
-	dispatcher := s.dispatcher
-	pending := s.dispatcherPending != nil
-	s.mu.RUnlock()
-	if dispatcher == nil && pending {
+	if dispatcherInitializing(s) {
 		slog.Debug("Scheduler: skipping auto-suspend batch while dispatcher is initializing",
 			"count", len(items))
 		return
 	}
+	dispatcher := s.GetDispatcher()
 	suspended := 0
 	windowEnd := time.Now().Add(autoSuspendStartWindow())
 

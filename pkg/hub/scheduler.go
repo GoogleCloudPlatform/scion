@@ -860,11 +860,11 @@ func (s *Scheduler) loadPersistedTimers(ctx context.Context) {
 }
 
 // deferOrFireEvent launches evt immediately unless this scheduler is wired to
-// a Hub Server whose agent dispatcher has not been configured yet; in that
-// case evt is queued in deferredEvents and launched once SetDispatcher calls
-// OnDispatcherReady.
+// a Hub Server whose agent dispatcher is still initializing (ExpectDispatcher
+// was called and SetDispatcher has not yet run); in that case evt is queued in
+// deferredEvents and launched once SetDispatcher calls OnDispatcherReady.
 func (s *Scheduler) deferOrFireEvent(ctx context.Context, evt store.ScheduledEvent, wasExpired bool) {
-	if s.srv != nil && s.srv.GetDispatcher() == nil {
+	if dispatcherInitializing(s.srv) {
 		s.mu.Lock()
 		if !s.stopped && ctx.Err() == nil {
 			s.deferredEvents = append(s.deferredEvents, deferredScheduledEvent{
@@ -982,7 +982,7 @@ func (s *Scheduler) scheduleTimer(ctx context.Context, evt store.ScheduledEvent)
 	timer := time.AfterFunc(delay, func() {
 		defer cancel()
 
-		if s.srv != nil && s.srv.GetDispatcher() == nil {
+		if dispatcherInitializing(s.srv) {
 			s.mu.Lock()
 			if s.timers[evt.ID] == st {
 				delete(s.timers, evt.ID)
@@ -1394,7 +1394,8 @@ func (s *Scheduler) CancelEvent(ctx context.Context, id string) error {
 }
 
 // StopEventTimer stops and forgets the in-memory timer of a scheduled event,
-// if one is armed. It does not change the stored event; a caller that
+// if one is armed, and prunes any pending deferred copy queued while waiting
+// for dispatcher readiness. It does not change the stored event; a caller that
 // cancels the stored event itself calls it after that write commits.
 func (s *Scheduler) StopEventTimer(id string) {
 	s.mu.Lock()
@@ -1405,5 +1406,18 @@ func (s *Scheduler) StopEventTimer(id string) {
 			st.Cancel()
 		}
 		delete(s.timers, id)
+	}
+	if len(s.deferredEvents) > 0 {
+		n := 0
+		for _, item := range s.deferredEvents {
+			if item.evt.ID != id {
+				s.deferredEvents[n] = item
+				n++
+			}
+		}
+		for i := n; i < len(s.deferredEvents); i++ {
+			s.deferredEvents[i] = deferredScheduledEvent{}
+		}
+		s.deferredEvents = s.deferredEvents[:n]
 	}
 }
