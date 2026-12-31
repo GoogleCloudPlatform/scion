@@ -46,8 +46,16 @@ type exactToken struct {
 	tag  clockTag
 }
 
+type exactRawToken struct {
+	text  string
+	seg   int
+	start int
+	end   int
+}
+
 type exactFoldedToken struct {
 	text       string
+	seg        int
 	start      int
 	end        int
 	spokenNum  bool
@@ -60,15 +68,22 @@ type exactFoldedToken struct {
 // synthesized audio to equal the approved text token for token. Case,
 // whitespace, harmless punctuation and spoken-number forms are normalized, but
 // material symbols are never dropped: a sign, percent, plus, currency or any
-// other symbol is a token of its own, with a small table of spoken forms
-// ("minus", "percent", "plus", "dollars") folded onto it. An approved text
-// that needs a symbol the transcript does not carry (as the symbol or its
-// spoken form) is rejected, so "-5" is never confused with "5", "5%" with "5"
-// or "C++" with "C". Unlike VerifyTranscript it allows no omissions,
-// insertions, swaps or reordering, and unlike VerifyOfferTranscript it does
-// not apply the density policy: the approved text is already authorized, the
-// question is only whether the provider said all of it. Any reason other than
-// VerifyOK means the audio must be withheld.
+// other symbol is a token of its own, with spoken forms folded only within
+// intact local spans (no punctuation or line breaks between trigger and
+// operand) in unambiguous numeric contexts (unary signed numbers/amounts/
+// percentages, single-bound currency amounts, numeric postfixes for percent/
+// factorial, and the narrow "C++" pin) so prose words ("negative", "minus",
+// "plus", "dollar"/"dollars", "percent", "factorial") stay literal. Spoken
+// number compounds only fold across horizontal whitespace or a single hyphen
+// in narrow numeric-compound grammar, and intact clock/meridiem expressions
+// carry position-specific structure tags. An approved text that needs a symbol
+// the transcript does not carry (as the symbol or its spoken form) is
+// rejected, so "-5" is never confused with "5", "5%" with "5" or "C++" with
+// "C". Unlike VerifyTranscript it allows no omissions, insertions, swaps or
+// reordering, and unlike VerifyOfferTranscript it does not apply the density
+// policy: the approved text is already authorized, the question is only
+// whether the provider said all of it. Any reason other than VerifyOK means
+// the audio must be withheld.
 func VerifyExactTranscript(approved, transcript string) VerifyReason {
 	got := exactVerifyTaggedTokens(transcript)
 	if len(got) == 0 {
@@ -110,13 +125,26 @@ func exactTokens(s string) []string {
 	return out
 }
 
+// exactVerifyTokens projects exactVerifyTaggedTokens to token text strings for
+// tests inspecting hardened token text without clock tags.
+func exactVerifyTokens(s string) []string {
+	toks := exactVerifyTaggedTokens(s)
+	out := make([]string, len(toks))
+	for i, t := range toks {
+		out[i] = t.text
+	}
+	return out
+}
+
 // exactVerifyTaggedTokens tokenizes for VerifyExactTranscript, preserving a
 // normalized ASCII apostrophe for apostropheHomographWords, keeping commas
 // inside malformed digit groupings while still stripping valid ASCII thousands
-// commas (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$), refusing to fold spoken number
-// compounds across newlines or non-hyphen punctuation, and tagging intact
-// clock/meridiem structures at each position (including compact range and list
-// endpoints).
+// commas (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$), restricting symbol-word folding to
+// intact local spans in unambiguous numeric contexts (plus the narrow "C++"
+// pin) so prose words stay literal and currency binds once to its original
+// amount, refusing to fold spoken number compounds across newlines or
+// non-hyphen punctuation, and tagging intact clock/meridiem structures at each
+// position (including compact range and list endpoints).
 func exactVerifyTaggedTokens(s string) []exactToken {
 	return exactTokensInternal(s, true)
 }
@@ -124,33 +152,36 @@ func exactVerifyTaggedTokens(s string) []exactToken {
 func exactTokensInternal(s string, harden bool) []exactToken {
 	rs := []rune(strings.ToLower(stripPrivate(s)))
 	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	initCap := len(rs) / 4
 	var raw []string
-	var tokStart []int
-	var tokEnd []int
+	var rawH []exactRawToken
+	if harden {
+		rawH = make([]exactRawToken, 0, initCap)
+	} else {
+		raw = make([]string, 0, initCap)
+	}
+	segID := 0
 	var cur []rune
 	var curApos []rune
 	curStart := -1
+	appendRaw := func(tok string, start, end int) {
+		if harden {
+			rawH = append(rawH, exactRawToken{text: tok, seg: segID, start: start, end: end})
+		} else {
+			raw = append(raw, tok)
+		}
+	}
 	flush := func(end int) {
 		if len(cur) > 0 {
 			tok := string(cur)
-			if harden && apostropheHomographWords[tok] {
+			if harden && len(curApos) != len(cur) && apostropheHomographWords[tok] {
 				tok = string(curApos)
 			}
-			raw = append(raw, tok)
-			if harden {
-				tokStart = append(tokStart, curStart)
-				tokEnd = append(tokEnd, end)
-			}
+			appendRaw(tok, curStart, end)
 			cur = cur[:0]
 			curApos = curApos[:0]
 			curStart = -1
 		}
-	}
-	at := func(i int) rune {
-		if i < 0 || i >= len(rs) {
-			return 0
-		}
-		return rs[i]
 	}
 	// Cache the last validated maximal numeric span and multi-comma run so
 	// long comma-grouped numbers and repeated comma runs stay O(n) total time.
@@ -158,8 +189,15 @@ func exactTokensInternal(s string, harden bool) []exactToken {
 	validSpanOK := false
 	commaRunEnd := -1
 	commaRunBetweenDigits := false
+	nRS := len(rs)
 	for i, r := range rs {
-		prev, next := at(i-1), at(i+1)
+		var prev, next rune
+		if i > 0 {
+			prev = rs[i-1]
+		}
+		if i+1 < nRS {
+			next = rs[i+1]
+		}
 		switch {
 		case isWord(r):
 			if len(cur) == 0 {
@@ -197,6 +235,7 @@ func exactTokensInternal(s string, harden bool) []exactToken {
 				curApos = append(curApos, r)
 			} else {
 				flush(i)
+				segID++
 			}
 		case r == '.' && unicode.IsDigit(prev) && unicode.IsDigit(next):
 			cur = append(cur, r) // decimals stay whole
@@ -212,43 +251,52 @@ func exactTokensInternal(s string, harden bool) []exactToken {
 			}
 		case r == '!' && bangIsOperator(rs, i):
 			flush(i)
-			raw = append(raw, "!") // "!=", prefix negation and "3!" are operators, not emphasis
-			if harden {
-				tokStart = append(tokStart, i)
-				tokEnd = append(tokEnd, i+1)
+			if harden && unicode.IsDigit(prev) && next != '=' {
+				appendRaw("!fact", i, i+1)
+			} else {
+				appendRaw("!", i, i+1) // "!=", prefix negation and "3!" are operators, not emphasis
 			}
 		case r == '-' && unicode.IsLetter(prev) && unicode.IsLetter(next):
-			flush(i) // "well-known" reads as two words
-		case unicode.IsSpace(r) || strings.ContainsRune(".,;:!?\"'()[]{}\u2026\u2013\u2014\u201c\u201d\u2018\u2019`", r):
+			flush(i) // "well-known" reads as two words; narrow numeric compounds stay in-span
+			if harden && !isSingleHyphenNumericCompound(rs, i) {
+				segID++
+			}
+		case unicode.IsSpace(r) || isExactHarmlessPunct(r):
 			flush(i)
+			if harden && !isHorizontalSpace(r) {
+				segID++
+			}
 		default:
 			flush(i)
-			raw = append(raw, string(r)) // a material symbol is its own token
-			if harden {
-				tokStart = append(tokStart, i)
-				tokEnd = append(tokEnd, i+1)
-			}
+			appendRaw(string(r), i, i+1) // a material symbol is its own token
 		}
 	}
 	flush(len(rs))
 
-	var out []exactToken
-	if !harden {
-		folded := foldNumbers(raw)
-		out = make([]exactToken, 0, len(folded))
-		for _, t := range folded {
-			out = append(out, exactToken{text: normalizeExactSymbolToken(t)})
-		}
-	} else {
-		folded := foldExactNumbers(raw, rs, tokStart, tokEnd)
+	if harden {
+		folded := foldExactNumbers(rawH, rs)
 		tagExactClocks(folded, rs)
-		out = make([]exactToken, 0, len(folded))
-		for _, f := range folded {
-			out = append(out, exactToken{
-				text: normalizeExactSymbolToken(f.text),
-				tag:  f.tag,
-			})
+		out := make([]exactToken, 0, len(folded))
+		for start := 0; start < len(folded); {
+			end := start + 1
+			for end < len(folded) && folded[end].seg == folded[start].seg {
+				end++
+			}
+			for i := start; i < end; i++ {
+				if strings.HasPrefix(folded[i].text, ".") {
+					folded[i].text = "0" + folded[i].text // ".5" and "0.5" are the same number
+				}
+			}
+			out = appendHardenedSegment(out, folded[start:end])
+			start = end
 		}
+		return out
+	}
+
+	folded := foldNumbers(raw)
+	out := make([]exactToken, 0, len(folded))
+	for _, t := range folded {
+		out = append(out, exactToken{text: normalizeExactSymbolToken(t)})
 	}
 	// "$5" and "5 dollars" are the same amount: put the currency after the number.
 	for i := 0; i+1 < len(out); i++ {
@@ -258,6 +306,15 @@ func exactTokensInternal(s string, harden bool) []exactToken {
 		}
 	}
 	return out
+}
+
+func isExactHarmlessPunct(r rune) bool {
+	switch r {
+	case '.', ',', ';', ':', '!', '?', '"', '\'', '(', ')', '[', ']', '{', '}',
+		'\u2026', '\u2013', '\u2014', '\u201c', '\u201d', '\u2018', '\u2019', '`':
+		return true
+	}
+	return false
 }
 
 func normalizeExactSymbolToken(t string) string {
@@ -280,63 +337,231 @@ func normalizeExactSymbolToken(t string) string {
 	}
 }
 
+// isSingleHyphenNumericCompound reports whether the '-' at rs[i] joins a
+// narrow single-hyphen spoken numeric compound matching foldExactNumbers'
+// compound grammar (twenty..ninety '-' one..nine, or zero..nineteen '-'
+// "hundred") with no intra-word apostrophe or dot attached to either side.
+// Keeping only this grammar inside the same intact local span lets
+// "twenty-five" and "three-hundred" fold before symbol/segment boundaries
+// (including signed and currency contexts) while preserving hyphen boundaries
+// on all other compounds (e.g. "C-plus-plus", "minus-twenty-five",
+// "minus-three-hundred", "twenty-five-percent", "three-hundred-dollars").
+func isSingleHyphenNumericCompound(rs []rune, i int) bool {
+	// Longest onesWords entry ("seventeen") is 9 runes; longest tensWords entry
+	// ("seventy") is 7 runes. Longest right-hand entry ("hundred") is 7 runes;
+	// longest 1..9 word ("three"/"seven"/"eight") is 5 runes.
+	leftStart := i
+	for leftStart > 0 && (unicode.IsLetter(rs[leftStart-1]) || unicode.IsDigit(rs[leftStart-1])) {
+		leftStart--
+		if i-leftStart > 9 {
+			return false
+		}
+	}
+	if leftStart == i {
+		return false
+	}
+	if leftStart >= 2 && (rs[leftStart-1] == '\'' || rs[leftStart-1] == '\u2019' || rs[leftStart-1] == '.') && unicode.IsLetter(rs[leftStart-2]) {
+		return false
+	}
+	rightEnd := i + 1
+	for rightEnd < len(rs) && (unicode.IsLetter(rs[rightEnd]) || unicode.IsDigit(rs[rightEnd])) {
+		rightEnd++
+		if rightEnd-(i+1) > 7 {
+			return false
+		}
+	}
+	if rightEnd == i+1 {
+		return false
+	}
+	if rightEnd+1 < len(rs) && (rs[rightEnd] == '\'' || rs[rightEnd] == '\u2019' || rs[rightEnd] == '.') && unicode.IsLetter(rs[rightEnd+1]) {
+		return false
+	}
+	left := string(rs[leftStart:i])
+	right := string(rs[i+1 : rightEnd])
+	if _, ok := tensWords[left]; ok {
+		u, ok := onesWords[right]
+		return ok && u >= 1 && u <= 9
+	}
+	if _, ok := onesWords[left]; ok {
+		return right == "hundred"
+	}
+	return false
+}
+
+// appendHardenedSegment folds symbol words and their symbolic counterparts
+// symmetrically within a single intact local span (no intervening punctuation
+// or line breaks). Bound forms use internal tokens ("-sgn", "+sgn", "$amt",
+// "%unit", "!fact", "+cpp") that raw tokenization cannot emit, so unbound
+// symbols or words separated by punctuation never collide with bound forms and
+// currency binds once to its original amount without migrating to a later
+// number. Position-specific clock tags from tagExactClocks are preserved and
+// prevent clock endpoints/meridiems from participating in unary/unit symbol
+// folding (for example, a range hyphen in "3:15 PM-4:30 PM").
+func appendHardenedSegment(out []exactToken, seg []exactFoldedToken) []exactToken {
+	segStart := len(out)
+	prevOutIsPureNumber := func() bool {
+		if len(out) <= segStart {
+			return false
+		}
+		prev := out[len(out)-1]
+		return prev.tag == clockTagNone && isPureNumberToken(prev.text)
+	}
+	for i := 0; i < len(seg); i++ {
+		t := seg[i].text
+		tag := seg[i].tag
+		switch t {
+		case "-", "minus", "negative":
+			if isSignedNumericStart(seg, i) {
+				t = "-sgn"
+			}
+		case "+", "plus":
+			if isCPPPlusPlus(seg, i) {
+				out = append(out, exactToken{text: "+cpp"}, exactToken{text: "+cpp"})
+				i++
+				continue
+			}
+			if isSignedNumericStart(seg, i) {
+				t = "+sgn"
+			}
+		case "%", "percent":
+			if prevOutIsPureNumber() {
+				t = "%unit"
+			}
+		case "factorial":
+			if prevOutIsPureNumber() {
+				t = "!fact"
+			}
+		case "$":
+			if i+1 < len(seg) && seg[i+1].tag == clockTagNone && isPureNumberToken(seg[i+1].text) {
+				out = append(out, exactToken{text: seg[i+1].text}, exactToken{text: "$amt"})
+				i++
+				continue
+			}
+		case "dollar", "dollars":
+			if prevOutIsPureNumber() {
+				t = "$amt"
+			}
+		}
+		out = append(out, exactToken{text: t, tag: tag})
+	}
+	return out
+}
+
+// isSignedNumericStart reports whether seg[i] ("-", "+", "minus", "negative",
+// or "plus") introduces an unambiguous unary signed numeric value within its
+// intact local span such as "-5", "+3.2", "-5%", "+5%", "-$12", or "+$5".
+// Binary/range forms preceded in the same span by a number, clock meridiem, or
+// numeric postfix ("5 minus 10", "5% minus 3%", "5 dollars minus 3 dollars",
+// "3! - 1", "3:15 PM-4:30 PM") and stacked signs ("minus -5", "minus minus 5")
+// are excluded. Prefix logical-not ("!-1") is allowed so dropping "!" remains
+// VerifyPartial.
+func isSignedNumericStart(seg []exactFoldedToken, i int) bool {
+	if i > 0 {
+		prev := seg[i-1]
+		if prev.tag != clockTagNone || isNumberToken(prev.text) {
+			return false
+		}
+		switch prev.text {
+		case "%", "$", "!fact", "-", "+",
+			"percent", "dollar", "dollars", "factorial",
+			"minus", "negative", "plus":
+			return false
+		}
+	}
+	if i+1 < len(seg) && seg[i+1].tag == clockTagNone && isPureNumberToken(seg[i+1].text) {
+		return true
+	}
+	if i+2 < len(seg) && seg[i+1].text == "$" && seg[i+2].tag == clockTagNone && isPureNumberToken(seg[i+2].text) {
+		return true
+	}
+	return false
+}
+
+// isCPPPlusPlus reports whether seg[i] begins the committed "C++" / "C plus
+// plus" alias within an intact local span (token "c" immediately followed by
+// either two "+" tokens or two "plus" tokens, not followed by another "+" or
+// "plus").
+func isCPPPlusPlus(seg []exactFoldedToken, i int) bool {
+	if i == 0 || seg[i-1].text != "c" || i+1 >= len(seg) {
+		return false
+	}
+	if !((seg[i].text == "plus" && seg[i+1].text == "plus") || (seg[i].text == "+" && seg[i+1].text == "+")) {
+		return false
+	}
+	if i+2 < len(seg) && (seg[i+2].text == "plus" || seg[i+2].text == "+") {
+		return false
+	}
+	return true
+}
+
 // foldExactNumbers performs the same tens+ones and ones+"hundred" folding as
 // foldNumbers, but only combines adjacent spoken number words when their raw
 // spellings are contiguous and separated by a valid compound number gap
 // (horizontal whitespace or a single hyphen — never line breaks or other
 // punctuation such as "three\nhundred", "three, hundred", "three. hundred",
 // "three; hundred", or "three: hundred"). Runs in O(n) time.
-func foldExactNumbers(raw []string, rs []rune, tokStart, tokEnd []int) []exactFoldedToken {
+func foldExactNumbers(raw []exactRawToken, rs []rune) []exactFoldedToken {
 	out := make([]exactFoldedToken, 0, len(raw))
 	for i := 0; i < len(raw); i++ {
-		w := raw[i]
-		if n, ok := tensWords[w]; ok && hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], w) {
-			start := tokStart[i]
-			end := tokEnd[i]
-			if i+1 < len(raw) {
-				if u, ok := onesWords[raw[i+1]]; ok && u >= 1 && u <= 9 &&
-					isValidCompoundNumberGap(rs, tokEnd[i], tokStart[i+1]) &&
-					hasContiguousRawSpelling(rs, tokStart[i+1], tokEnd[i+1], raw[i+1]) {
-					n += u
-					end = tokEnd[i+1]
-					i++
+		rt := raw[i]
+		w := rt.text
+		if len(w) >= 3 && len(w) <= 9 && w[0] >= 'a' && w[0] <= 'z' {
+			if len(w) >= 5 && len(w) <= 7 {
+				if n, ok := tensWords[w]; ok && hasContiguousRawSpelling(rs, rt.start, rt.end, w) {
+					start := rt.start
+					end := rt.end
+					if i+1 < len(raw) && raw[i+1].seg == rt.seg {
+						nxt := raw[i+1]
+						if u, ok := onesWords[nxt.text]; ok && u >= 1 && u <= 9 &&
+							isValidCompoundNumberGap(rs, rt.end, nxt.start) &&
+							hasContiguousRawSpelling(rs, nxt.start, nxt.end, nxt.text) {
+							n += u
+							end = nxt.end
+							i++
+						}
+					}
+					out = append(out, exactFoldedToken{
+						text:      strconv.Itoa(n),
+						seg:       rt.seg,
+						start:     start,
+						end:       end,
+						spokenNum: true,
+						spokenVal: n,
+					})
+					continue
 				}
 			}
-			out = append(out, exactFoldedToken{
-				text:      strconv.Itoa(n),
-				start:     start,
-				end:       end,
-				spokenNum: true,
-				spokenVal: n,
-			})
-			continue
-		}
-		if n, ok := onesWords[w]; ok && hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], w) {
-			start := tokStart[i]
-			end := tokEnd[i]
-			hadHundred := false
-			if i+1 < len(raw) && raw[i+1] == "hundred" &&
-				isValidCompoundNumberGap(rs, tokEnd[i], tokStart[i+1]) &&
-				hasContiguousRawSpelling(rs, tokStart[i+1], tokEnd[i+1], "hundred") {
-				n *= 100
-				end = tokEnd[i+1]
-				hadHundred = true
-				i++
+			if n, ok := onesWords[w]; ok && hasContiguousRawSpelling(rs, rt.start, rt.end, w) {
+				start := rt.start
+				end := rt.end
+				hadHundred := false
+				if i+1 < len(raw) && raw[i+1].seg == rt.seg && raw[i+1].text == "hundred" {
+					nxt := raw[i+1]
+					if isValidCompoundNumberGap(rs, rt.end, nxt.start) &&
+						hasContiguousRawSpelling(rs, nxt.start, nxt.end, "hundred") {
+						n *= 100
+						end = nxt.end
+						hadHundred = true
+						i++
+					}
+				}
+				out = append(out, exactFoldedToken{
+					text:       strconv.Itoa(n),
+					seg:        rt.seg,
+					start:      start,
+					end:        end,
+					spokenNum:  true,
+					spokenVal:  n,
+					hadHundred: hadHundred,
+				})
+				continue
 			}
-			out = append(out, exactFoldedToken{
-				text:       strconv.Itoa(n),
-				start:      start,
-				end:        end,
-				spokenNum:  true,
-				spokenVal:  n,
-				hadHundred: hadHundred,
-			})
-			continue
 		}
 		out = append(out, exactFoldedToken{
 			text:  w,
-			start: tokStart[i],
-			end:   tokEnd[i],
+			seg:   rt.seg,
+			start: rt.start,
+			end:   rt.end,
 		})
 	}
 	return out
@@ -653,7 +878,8 @@ func tagExactClocks(folded []exactFoldedToken, rs []rune) {
 		}
 
 		// 4. Hour-only meridiem: "3 PM", "3 p.m.", "three PM", "three p.m."
-		if i+1 < len(folded) && hasStandaloneTimeLeftBoundary(rs, folded[i].start) {
+		if i+1 < len(folded) && (folded[i+1].text == "am" || folded[i+1].text == "pm") &&
+			hasStandaloneTimeLeftBoundary(rs, folded[i].start) {
 			hourOK := false
 			if !folded[i].spokenNum {
 				hourOK = isValidClockHourSpan(rs, folded[i].start, folded[i].end)
