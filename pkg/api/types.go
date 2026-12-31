@@ -1190,12 +1190,15 @@ type SecretKeyInfo struct {
 // ResolvedSecret represents a secret that has been resolved from the Hub
 // and is ready for projection into an agent container.
 type ResolvedSecret struct {
-	Name   string `json:"name"`          // Secret key name
-	Type   string `json:"type"`          // environment, file
-	Target string `json:"target"`        // Projection target (env var name or file path)
-	Value  string `json:"value"`         // Decrypted secret value
-	Source string `json:"source"`        // Scope that provided this secret (user, project, runtime_broker)
-	Ref    string `json:"ref,omitempty"` // External secret reference (e.g., "gcpsm:projects/123/secrets/name")
+	Name            string    `json:"name"`                      // Secret key name
+	Type            string    `json:"type"`                      // environment, file
+	Target          string    `json:"target"`                    // Projection target (env var name or file path)
+	Value           string    `json:"value"`                     // Decrypted secret value
+	Source          string    `json:"source"`                    // Scope that provided this secret (user, project, runtime_broker)
+	Ref             string    `json:"ref,omitempty"`             // External secret reference (e.g., "gcpsm:projects/123/secrets/name")
+	UpdatedAt       time.Time `json:"updatedAt,omitzero"`        // Hub secret last-modified timestamp
+	Version         int       `json:"version,omitempty"`         // Hub secret version
+	PreserveIfNewer bool      `json:"preserveIfNewer,omitempty"` // Preserve newer valid in-container file on resume
 }
 
 // EnvKind classifies the origin and delivery channel of an environment

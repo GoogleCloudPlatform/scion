@@ -57,6 +57,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 import tomllib
 from typing import Any
@@ -108,8 +109,70 @@ def _write_codex_auth_json(api_key: str) -> None:
     os.replace(tmp, target)
 
 
+_MAX_PRESERVE_JSON_BYTES = 64 * 1024
+
+
+def _preserve_if_newer_enabled(ctx: scion_harness.ProvisionContext, key: str) -> bool:
+    """Return True when auth-candidates.json enables non-overwriting resume for key."""
+    candidates = getattr(ctx, "candidates", None)
+    if not isinstance(candidates, dict):
+        return False
+    per_file = candidates.get("preserve_if_newer_files")
+    if isinstance(per_file, dict) and key in per_file:
+        return bool(per_file[key])
+    if isinstance(per_file, list) and key in per_file:
+        return True
+    return bool(candidates.get("preserve_if_newer"))
+
+
+def _should_preserve_existing_json_file(
+    staged_path: str, target_path: str, *, allow_mtime_preserve: bool = False
+) -> bool:
+    """Return True if target_path is already the staged file (broker mode) or,
+    when allow_mtime_preserve is True, a newer, non-empty, <=64 KiB regular
+    valid-JSON file that should not be overwritten."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(target_path, flags)
+    except OSError:
+        return False
+    try:
+        target_stat = os.fstat(fd)
+        if not stat.S_ISREG(target_stat.st_mode):
+            return False
+        if staged_path and os.path.exists(staged_path) and os.path.samefile(staged_path, target_path):
+            return True
+        if not allow_mtime_preserve:
+            return False
+        if not staged_path or not os.path.exists(staged_path):
+            return False
+        staged_stat = os.stat(staged_path)
+        if target_stat.st_size <= 0 or target_stat.st_size > _MAX_PRESERVE_JSON_BYTES:
+            return False
+        if target_stat.st_mtime <= staged_stat.st_mtime:
+            return False
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            raw = f.read(_MAX_PRESERVE_JSON_BYTES + 1)
+        if len(raw) > _MAX_PRESERVE_JSON_BYTES:
+            return False
+        existing = raw.decode("utf-8")
+        if not existing.strip():
+            return False
+        if not isinstance(json.loads(existing), dict):
+            return False
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        return False
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return True
+
+
 def _write_codex_auth_file(ctx: scion_harness.ProvisionContext) -> None:
     """Write ~/.codex/auth.json from a staged CODEX_AUTH file secret."""
+    raw_staged = ctx.file_secret_files.get("CODEX_AUTH", "")
+    staged_path = scion_harness.expand_path(raw_staged) if raw_staged else ""
     auth_content = _read_file_secret(ctx, "CODEX_AUTH")
     if not auth_content:
         return
@@ -124,6 +187,13 @@ def _write_codex_auth_file(ctx: scion_harness.ProvisionContext) -> None:
     auth_dir = scion_harness.expand_path("~/.codex")
     os.makedirs(auth_dir, exist_ok=True)
     target = os.path.join(auth_dir, "auth.json")
+    if _should_preserve_existing_json_file(
+        staged_path,
+        target,
+        allow_mtime_preserve=_preserve_if_newer_enabled(ctx, "CODEX_AUTH"),
+    ):
+        ctx.info(f"{target} already up to date; keeping existing auth file")
+        return
     tmp = target + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(auth_content)

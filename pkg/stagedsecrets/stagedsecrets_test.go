@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 )
@@ -719,6 +720,305 @@ func TestWrite_ScionSecretsSubdirAndUnwritableTargetDiagnostic(t *testing.T) {
 					t.Errorf("error leaked secret material: %q", msg)
 				}
 			})
+		}
+	})
+}
+
+func TestWriteWithReport_PreserveIfNewer(t *testing.T) {
+	t.Parallel()
+
+	hubTime := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	newerLocalTime := hubTime.Add(2 * time.Hour)
+	olderLocalTime := hubTime.Add(-2 * time.Hour)
+
+	hubJSON := `{"access_token":"hub-token","refresh_token":"hub-refresh"}`
+	localJSON := `{"access_token":"refreshed-local","refresh_token":"refreshed-refresh"}`
+	hubEnc := base64.StdEncoding.EncodeToString([]byte(hubJSON))
+
+	t.Run("preserves newer valid JSON file under home on resume", func(t *testing.T) {
+		home := t.TempDir()
+		target := filepath.Join(home, ".codex", "auth.json")
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(localJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(target, newerLocalTime, newerLocalTime); err != nil {
+			t.Fatal(err)
+		}
+
+		report, err := WriteWithReport(home, &Staged{
+			FileSecrets: []FileSecret{{
+				Name:            "CODEX_AUTH",
+				Target:          target,
+				Value:           hubEnc,
+				UpdatedAt:       hubTime,
+				PreserveIfNewer: true,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("WriteWithReport: %v", err)
+		}
+		if len(report.Kept) != 1 || report.Kept[0].Name != "CODEX_AUTH" || report.Kept[0].Target != target {
+			t.Fatalf("report.Kept = %+v, want CODEX_AUTH at %s", report.Kept, target)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != localJSON {
+			t.Errorf("target content = %q, want preserved %q", string(got), localJSON)
+		}
+	})
+
+	t.Run("overwrites when Hub UpdatedAt is newer than local mtime", func(t *testing.T) {
+		home := t.TempDir()
+		target := filepath.Join(home, ".codex", "auth.json")
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(localJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(target, olderLocalTime, olderLocalTime); err != nil {
+			t.Fatal(err)
+		}
+
+		report, err := WriteWithReport(home, &Staged{
+			FileSecrets: []FileSecret{{
+				Name:            "CODEX_AUTH",
+				Target:          target,
+				Value:           hubEnc,
+				UpdatedAt:       hubTime,
+				PreserveIfNewer: true,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("WriteWithReport: %v", err)
+		}
+		if len(report.Kept) != 0 {
+			t.Fatalf("report.Kept = %+v, want empty", report.Kept)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != hubJSON {
+			t.Errorf("target content = %q, want Hub %q", string(got), hubJSON)
+		}
+	})
+
+	t.Run("refuses symlink at target failing closed", func(t *testing.T) {
+		home := t.TempDir()
+		outside := filepath.Join(t.TempDir(), "victim.json")
+		if err := os.WriteFile(outside, []byte(localJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(outside, newerLocalTime, newerLocalTime); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(home, ".codex", "auth.json")
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, target); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := WriteWithReport(home, &Staged{
+			FileSecrets: []FileSecret{{
+				Name:            "CODEX_AUTH",
+				Target:          target,
+				Value:           hubEnc,
+				UpdatedAt:       hubTime,
+				PreserveIfNewer: true,
+			}},
+		})
+		if err == nil {
+			t.Fatal("WriteWithReport succeeded on symlink target, want refusal")
+		}
+		victim, err := os.ReadFile(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(victim) != localJSON {
+			t.Errorf("symlink target modified: got %q", string(victim))
+		}
+	})
+
+	t.Run("overwrites corrupt JSON local file even if newer", func(t *testing.T) {
+		home := t.TempDir()
+		target := filepath.Join(home, ".codex", "auth.json")
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(`{"access_token": truncated`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(target, newerLocalTime, newerLocalTime); err != nil {
+			t.Fatal(err)
+		}
+
+		report, err := WriteWithReport(home, &Staged{
+			FileSecrets: []FileSecret{{
+				Name:            "CODEX_AUTH",
+				Target:          target,
+				Value:           hubEnc,
+				UpdatedAt:       hubTime,
+				PreserveIfNewer: true,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("WriteWithReport: %v", err)
+		}
+		if len(report.Kept) != 0 {
+			t.Fatalf("report.Kept = %+v, want empty on corrupt JSON", report.Kept)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != hubJSON {
+			t.Errorf("target content = %q, want Hub %q", string(got), hubJSON)
+		}
+	})
+
+	t.Run("overwrites empty local file even if newer", func(t *testing.T) {
+		home := t.TempDir()
+		target := filepath.Join(home, ".codex", "auth.json")
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(target, newerLocalTime, newerLocalTime); err != nil {
+			t.Fatal(err)
+		}
+
+		report, err := WriteWithReport(home, &Staged{
+			FileSecrets: []FileSecret{{
+				Name:            "CODEX_AUTH",
+				Target:          target,
+				Value:           hubEnc,
+				UpdatedAt:       hubTime,
+				PreserveIfNewer: true,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("WriteWithReport: %v", err)
+		}
+		if len(report.Kept) != 0 {
+			t.Fatalf("report.Kept = %+v, want empty on empty file", report.Kept)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != hubJSON {
+			t.Errorf("target content = %q, want Hub %q", string(got), hubJSON)
+		}
+	})
+
+	t.Run("experiment off (PreserveIfNewer=false) always overwrites", func(t *testing.T) {
+		home := t.TempDir()
+		target := filepath.Join(home, ".codex", "auth.json")
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(localJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(target, newerLocalTime, newerLocalTime); err != nil {
+			t.Fatal(err)
+		}
+
+		report, err := WriteWithReport(home, &Staged{
+			FileSecrets: []FileSecret{{
+				Name:            "CODEX_AUTH",
+				Target:          target,
+				Value:           hubEnc,
+				UpdatedAt:       hubTime,
+				PreserveIfNewer: false,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("WriteWithReport: %v", err)
+		}
+		if len(report.Kept) != 0 {
+			t.Fatalf("report.Kept = %+v, want empty", report.Kept)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != hubJSON {
+			t.Errorf("target content = %q, want Hub %q", string(got), hubJSON)
+		}
+	})
+
+	t.Run("missing UpdatedAt always overwrites", func(t *testing.T) {
+		home := t.TempDir()
+		target := filepath.Join(home, ".codex", "auth.json")
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(localJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(target, newerLocalTime, newerLocalTime); err != nil {
+			t.Fatal(err)
+		}
+
+		report, err := WriteWithReport(home, &Staged{
+			FileSecrets: []FileSecret{{
+				Name:            "CODEX_AUTH",
+				Target:          target,
+				Value:           hubEnc,
+				PreserveIfNewer: true,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("WriteWithReport: %v", err)
+		}
+		if len(report.Kept) != 0 {
+			t.Fatalf("report.Kept = %+v, want empty", report.Kept)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != hubJSON {
+			t.Errorf("target content = %q, want Hub %q", string(got), hubJSON)
+		}
+	})
+
+	t.Run("creates missing target normally when PreserveIfNewer is true", func(t *testing.T) {
+		home := t.TempDir()
+		target := filepath.Join(home, ".codex", "auth.json")
+
+		report, err := WriteWithReport(home, &Staged{
+			FileSecrets: []FileSecret{{
+				Name:            "CODEX_AUTH",
+				Target:          target,
+				Value:           hubEnc,
+				UpdatedAt:       hubTime,
+				PreserveIfNewer: true,
+			}},
+		})
+		if err != nil {
+			t.Fatalf("WriteWithReport: %v", err)
+		}
+		if len(report.Kept) != 0 {
+			t.Fatalf("report.Kept = %+v, want empty", report.Kept)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != hubJSON {
+			t.Errorf("target content = %q, want Hub %q", string(got), hubJSON)
 		}
 	})
 }

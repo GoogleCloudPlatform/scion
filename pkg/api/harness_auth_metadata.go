@@ -52,18 +52,49 @@ func (a *HarnessAuthMetadata) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ApplyHarnessAuthMetadataDefaults fills in auth.autodetect.env entries implied
-// by auth.types that cannot live in bundled config.yaml without failing
+// defaultRefreshableAuthFileNames lists the bundled JSON OAuth credential file
+// secret names that harnesses refresh in place and that cannot declare
+// `refreshable: true` inside bundled harnesses/*/config.yaml without breaking
+// pre-#3698 schema validation (TestHarnessConfigs_ValidateAgainstPre3698Schema).
+// Static credentials (gcloud-adc) and SQLite-backed stores (OPENCODE_AUTH) are
+// intentionally excluded.
+var defaultRefreshableAuthFileNames = map[string]bool{
+	"CODEX_AUTH":         true,
+	"CLAUDE_AUTH":        true,
+	"GEMINI_OAUTH_CREDS": true,
+	"AGY_TOKEN":          true,
+	"COPILOT_CONFIG":     true,
+	"PI_AUTH":            true,
+	"GROK_AUTH":          true,
+}
+
+// ApplyHarnessAuthMetadataDefaults fills in auth metadata defaults implied by
+// auth.types that cannot live in bundled config.yaml without failing
 // pre-#3698 schema validation.
 //
-// When auth.types declares "bedrock" requiring AWS_BEARER_TOKEN_BEDROCK,
-// auth.autodetect.env maps AWS_BEARER_TOKEN_BEDROCK -> "bedrock" unless that
-// key is already mapped. CLAUDE_CODE_USE_BEDROCK is intentionally excluded
-// (matching CLAUDE_CODE_USE_VERTEX) so falsy values like "0" or "false" never
-// falsely trigger Bedrock auto-detection or get classified as secrets.
+//   - When auth.types declares "bedrock" requiring AWS_BEARER_TOKEN_BEDROCK,
+//     auth.autodetect.env maps AWS_BEARER_TOKEN_BEDROCK -> "bedrock" unless
+//     that key is already mapped. CLAUDE_CODE_USE_BEDROCK is intentionally
+//     excluded (matching CLAUDE_CODE_USE_VERTEX) so falsy values like "0" or
+//     "false" never falsely trigger Bedrock auto-detection or get classified
+//     as secrets.
+//   - Any required_files entry whose Name is one of the 7 bundled JSON OAuth
+//     credentials (defaultRefreshableAuthFileNames) gets Refreshable = true.
 func ApplyHarnessAuthMetadataDefaults(a *HarnessAuthMetadata) {
 	if a == nil {
 		return
+	}
+	for typeName, tm := range a.Types {
+		changed := false
+		for i := range tm.RequiredFiles {
+			if !tm.RequiredFiles[i].Refreshable && defaultRefreshableAuthFileNames[tm.RequiredFiles[i].Name] {
+				tm.RequiredFiles[i].Refreshable = true
+				changed = true
+			}
+		}
+		if changed {
+			a.Types[typeName] = tm
+		}
 	}
 	bedrockType, hasBedrock := a.Types["bedrock"]
 	if !hasBedrock {
@@ -127,6 +158,12 @@ type HarnessAuthFileRequirement struct {
 	// type uses it, but the broker is not responsible for sourcing it (the
 	// user mounts a locally-resolved file).
 	Required bool `json:"required,omitempty" yaml:"required,omitempty" koanf:"required"`
+	// Refreshable marks a harness-managed credential file that the harness
+	// updates in place (e.g., OAuth access/refresh token JSON). When true
+	// and hub.preserve_refreshed_auth_on_resume is enabled, resume staging
+	// preserves an existing in-container file whose mtime is newer than the
+	// Hub secret's UpdatedAt timestamp.
+	Refreshable bool `json:"refreshable,omitempty" yaml:"refreshable,omitempty" koanf:"refreshable"`
 }
 
 type HarnessAuthAutodetect struct {

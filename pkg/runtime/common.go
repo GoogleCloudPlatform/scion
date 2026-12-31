@@ -3300,9 +3300,11 @@ func buildStaged(containerHome string, secrets []api.ResolvedSecret, extras stag
 		}
 
 		entry := stagedsecrets.FileSecret{
-			Name:   s.Name,
-			Target: target,
-			Value:  base64.StdEncoding.EncodeToString(data),
+			Name:            s.Name,
+			Target:          target,
+			Value:           base64.StdEncoding.EncodeToString(data),
+			UpdatedAt:       s.UpdatedAt,
+			PreserveIfNewer: s.PreserveIfNewer,
 		}
 
 		if idx, exists := targetIndex[target]; exists {

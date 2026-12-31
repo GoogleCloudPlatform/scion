@@ -441,6 +441,10 @@ type HTTPAgentDispatcher struct {
 	// agentSecretsEnabledProvider reports whether the hub.agent_secrets
 	// experiment is enabled, read at each dispatch. Nil means disabled.
 	agentSecretsEnabledProvider func() bool
+	// preserveRefreshedAuthOnResumeEnabledProvider reports whether the
+	// hub.preserve_refreshed_auth_on_resume experiment is enabled, read at
+	// each dispatch. Nil means disabled.
+	preserveRefreshedAuthOnResumeEnabledProvider func() bool
 	// projectSSHKeyEnabledProvider reports whether the git.project_ssh_key
 	// experiment is enabled, read at each dispatch. Nil means disabled.
 	projectSSHKeyEnabledProvider func() bool
@@ -728,6 +732,53 @@ func (d *HTTPAgentDispatcher) agentSecretsEnabled() bool {
 		return false
 	}
 	return d.agentSecretsEnabledProvider()
+}
+
+// SetPreserveRefreshedAuthOnResumeEnabledProvider registers the accessor
+// reporting whether hub.preserve_refreshed_auth_on_resume is enabled at
+// dispatch time.
+func (d *HTTPAgentDispatcher) SetPreserveRefreshedAuthOnResumeEnabledProvider(fn func() bool) {
+	d.preserveRefreshedAuthOnResumeEnabledProvider = fn
+}
+
+// preserveRefreshedAuthOnResumeEnabled reports whether
+// hub.preserve_refreshed_auth_on_resume is enabled for this dispatcher.
+func (d *HTTPAgentDispatcher) preserveRefreshedAuthOnResumeEnabled() bool {
+	if d.preserveRefreshedAuthOnResumeEnabledProvider == nil {
+		return false
+	}
+	return d.preserveRefreshedAuthOnResumeEnabledProvider()
+}
+
+// shouldPreserveRefreshedAuthOnResume reports whether file secrets on this
+// dispatch should carry PreserveIfNewer=true: only on resume dispatches when
+// hub.preserve_refreshed_auth_on_resume is enabled and the target agent is not
+// a shell execution container.
+func (d *HTTPAgentDispatcher) shouldPreserveRefreshedAuthOnResume(agent *store.Agent, resume bool) bool {
+	return resume && d.preserveRefreshedAuthOnResumeEnabled() && !isShellAgent(agent)
+}
+
+// applyPreserveIfNewerForResume returns secrets with PreserveIfNewer=true on
+// file-type entries when preserve is true. Non-file secrets and non-resume /
+// shell / experiment-off dispatches leave the slice unchanged.
+func applyPreserveIfNewerForResume(secrets []ResolvedSecret, preserve bool) []ResolvedSecret {
+	if !preserve || len(secrets) == 0 {
+		return secrets
+	}
+	var cloned []ResolvedSecret
+	for i, s := range secrets {
+		if s.Type != store.SecretTypeFile {
+			continue
+		}
+		if cloned == nil {
+			cloned = append([]ResolvedSecret(nil), secrets...)
+		}
+		cloned[i].PreserveIfNewer = true
+	}
+	if cloned != nil {
+		return cloned
+	}
+	return secrets
 }
 
 // SetProjectSSHKeyEnabledProvider registers the accessor reporting whether the
@@ -5056,7 +5107,10 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 	}
 	resolvedEnv := startEnv.env
 	envClassifications := startEnv.classifications
-	resolvedSecrets := startEnv.secrets
+	resolvedSecrets := applyPreserveIfNewerForResume(
+		startEnv.secrets,
+		d.shouldPreserveRefreshedAuthOnResume(agent, resume),
+	)
 	projectInfo := startEnv.projectInfo
 	projectPath := projectInfo.projectPath
 	projectSlug := projectInfo.projectSlug
@@ -7255,14 +7309,19 @@ func (d *HTTPAgentDispatcher) resolveSecrets(ctx context.Context, agent *store.A
 			}
 			continue
 		}
-		result = append(result, ResolvedSecret{
+		rs := ResolvedSecret{
 			Name:   sv.Name,
 			Type:   sv.SecretType,
 			Target: sv.Target,
 			Value:  sv.Value,
 			Source: sv.Scope,
 			Ref:    sv.SecretRef,
-		})
+		}
+		if sv.SecretType == store.SecretTypeFile {
+			rs.UpdatedAt = sv.Updated
+			rs.Version = sv.Version
+		}
+		result = append(result, rs)
 	}
 	if d.debug {
 		names := make([]string, len(result))

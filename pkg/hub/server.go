@@ -2305,12 +2305,15 @@ type RemoteCreateAgentRequest struct {
 
 // ResolvedSecret represents a secret resolved by the Hub for projection into an agent container.
 type ResolvedSecret struct {
-	Name   string `json:"name"`          // Secret key name
-	Type   string `json:"type"`          // environment, variable, file
-	Target string `json:"target"`        // Projection target
-	Value  string `json:"value"`         // Decrypted secret value
-	Source string `json:"source"`        // Scope that provided this secret
-	Ref    string `json:"ref,omitempty"` // External secret reference: for GCP Secret Manager the resource path "projects/123/secrets/name" (no "gcpsm:" prefix), which brokers mount as <ref>/versions/latest
+	Name            string    `json:"name"`                      // Secret key name
+	Type            string    `json:"type"`                      // environment, variable, file
+	Target          string    `json:"target"`                    // Projection target
+	Value           string    `json:"value"`                     // Decrypted secret value
+	Source          string    `json:"source"`                    // Scope that provided this secret
+	Ref             string    `json:"ref,omitempty"`             // External secret reference: for GCP Secret Manager the resource path "projects/123/secrets/name" (no "gcpsm:" prefix), which brokers mount as <ref>/versions/latest
+	UpdatedAt       time.Time `json:"updatedAt,omitzero"`        // Hub secret last-modified timestamp
+	Version         int       `json:"version,omitempty"`         // Hub secret version
+	PreserveIfNewer bool      `json:"preserveIfNewer,omitempty"` // Preserve newer valid in-container file on resume
 }
 
 // RemoteAgentConfig contains agent configuration for remote creation.
@@ -6002,6 +6005,7 @@ func (s *Server) SetDispatcher(d AgentDispatcher) {
 		hd.SetLifecycleCounters(s.lifecycleCounters)
 		hd.SetAttachmentIssuer(s.attachmentDelivery())
 		hd.SetProjectSSHKeyEnabledProvider(func() bool { return s.experimentEnabled(experiments.ProjectSSHKey) })
+		hd.SetPreserveRefreshedAuthOnResumeEnabledProvider(func() bool { return s.experimentEnabled(experiments.PreserveRefreshedAuthOnResume) })
 		hd.SetApplicationsEnabledProvider(func() bool { return s.applicationsEnabled() })
 	}
 	s.mu.Lock()
@@ -7385,6 +7389,7 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	dispatcher.SetAutoExposePortsDefaultProvider(s.autoExposePortsDefault)
 	dispatcher.SetDispatchExperimentsProvider(s.dispatchExperiments)
 	dispatcher.SetAgentSecretsEnabledProvider(func() bool { return s.experimentEnabled(experiments.AgentSecrets) })
+	dispatcher.SetPreserveRefreshedAuthOnResumeEnabledProvider(func() bool { return s.experimentEnabled(experiments.PreserveRefreshedAuthOnResume) })
 	dispatcher.SetProjectSSHKeyEnabledProvider(func() bool { return s.experimentEnabled(experiments.ProjectSSHKey) })
 	dispatcher.SetApplicationsEnabledProvider(func() bool { return s.applicationsEnabled() })
 	dispatcher.SetSCMMultiProviderEnabledProvider(func() bool { return s.experimentEnabled(experiments.SCMMultiProvider) })

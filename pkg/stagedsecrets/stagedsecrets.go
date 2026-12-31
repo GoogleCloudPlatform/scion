@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
@@ -37,11 +38,30 @@ const EnvVar = "SCION_STAGED_SECRETS"
 // runtimes reserve the name: an environment-type secret never supplies it.
 const HubTokenStagedEnvVar = "SCION_HUB_TOKEN_STAGED"
 
+// maxPreserveAuthFileBytes caps the existing file read when validating a
+// preserved refreshable credential file on resume.
+const maxPreserveAuthFileBytes = 64 * 1024
+
 // FileSecret describes a single file-type secret in the staged blob.
 type FileSecret struct {
-	Name   string `json:"name"`
-	Target string `json:"target"` // container-side path (tilde already expanded)
-	Value  string `json:"value"`  // base64-encoded file content
+	Name            string    `json:"name"`
+	Target          string    `json:"target"`                      // container-side path (tilde already expanded)
+	Value           string    `json:"value"`                       // base64-encoded file content
+	UpdatedAt       time.Time `json:"updated_at,omitzero"`         // Hub secret last-modified timestamp
+	PreserveIfNewer bool      `json:"preserve_if_newer,omitempty"` // preserve newer valid existing file under home
+}
+
+// KeptFileSecret records a file secret whose existing in-container copy was
+// preserved because it was newer and valid. It never carries secret values.
+type KeptFileSecret struct {
+	Name   string
+	Target string
+}
+
+// WriteReport summarizes the outcome of WriteWithReport without exposing
+// secret content.
+type WriteReport struct {
+	Kept []KeptFileSecret
 }
 
 // Staged is the top-level structure serialized into SCION_STAGED_SECRETS.
@@ -134,8 +154,15 @@ func Decode(encoded string) (*Staged, error) {
 // through ordinary system aliases still works while a workload-plantable
 // redirection still fails closed.
 func Write(homeDir string, staged *Staged) error {
+	_, err := WriteWithReport(homeDir, staged)
+	return err
+}
+
+// WriteWithReport is Write that also returns a report of any existing
+// refreshed credential files preserved on resume.
+func WriteWithReport(homeDir string, staged *Staged) (*WriteReport, error) {
 	uid, gid := workloadIDs()
-	return writeAs(homeDir, staged, uid, gid)
+	return writeAsWithReport(homeDir, staged, uid, gid)
 }
 
 // workloadIDs returns the workload uid and gid from SCION_HOST_UID and
@@ -163,10 +190,16 @@ func workloadIDs() (uid, gid int) {
 // Write's own os.Getuid() == 0 gate would otherwise ever pass uid/gid
 // through at all.
 func writeAs(homeDir string, staged *Staged, uid, gid int) error {
+	_, err := writeAsWithReport(homeDir, staged, uid, gid)
+	return err
+}
+
+func writeAsWithReport(homeDir string, staged *Staged, uid, gid int) (*WriteReport, error) {
+	report := &WriteReport{}
 	for _, fs := range staged.FileSecrets {
 		data, err := base64.StdEncoding.DecodeString(fs.Value)
 		if err != nil {
-			return fmt.Errorf("failed to base64-decode secret %s: %w", fs.Name, err)
+			return report, fmt.Errorf("failed to base64-decode secret %s: %w", fs.Name, err)
 		}
 
 		// Reject a Target with no real leaf name — a trailing path
@@ -184,18 +217,18 @@ func writeAs(homeDir string, staged *Staged, uid, gid int) error {
 		// cleaned path with the leaf as a plain file) rather than refusing
 		// it.
 		if strings.HasSuffix(fs.Target, "/") {
-			return fmt.Errorf("secret %s: target %q ends in a path separator, not a file name", fs.Name, fs.Target)
+			return report, fmt.Errorf("secret %s: target %q ends in a path separator, not a file name", fs.Name, fs.Target)
 		}
 		switch filepath.Base(fs.Target) {
 		case ".", "..":
-			return fmt.Errorf("secret %s: target %q has no usable file name", fs.Name, fs.Target)
+			return report, fmt.Errorf("secret %s: target %q has no usable file name", fs.Name, fs.Target)
 		}
 		target := filepath.Clean(fs.Target)
 
 		dir := filepath.Dir(target)
 		dirFd, underHome, derr := dirfd.EnsureDirNoFollowUnderRoot(homeDir, dir, 0755, uid, gid)
 		if derr != nil {
-			return fmt.Errorf("failed to create directory for secret %s (%s): %w", fs.Name, target, derr)
+			return report, fmt.Errorf("failed to create directory for secret %s (%s): %w", fs.Name, target, derr)
 		}
 		fileUID, fileGID := uid, gid
 		if !underHome {
@@ -219,10 +252,20 @@ func writeAs(homeDir string, staged *Staged, uid, gid int) error {
 			var ferr error
 			dirFd, ferr = dirfd.EnsureDirTrustedAncestorFollow(dir)
 			if ferr != nil {
-				return fmt.Errorf("failed to create directory for secret %s (%s): %w", fs.Name, target, ferr)
+				return report, fmt.Errorf("failed to create directory for secret %s (%s): %w", fs.Name, target, ferr)
 			}
 			fileUID, fileGID = 0, 0
 		}
+
+		leaf := filepath.Base(target)
+		if fs.PreserveIfNewer && !fs.UpdatedAt.IsZero() && underHome {
+			if shouldPreserveExistingFile(dirFd, leaf, fs.UpdatedAt, data) {
+				_ = dirfd.Close(dirFd)
+				report.Kept = append(report.Kept, KeptFileSecret{Name: fs.Name, Target: target})
+				continue
+			}
+		}
+
 		// The leaf write is anchored at dirFd — the fd EnsureDirNoFollowUnderRoot
 		// or EnsureDirTrustedAncestorFollow just resolved above — never by
 		// re-resolving target as a string: either walk may have followed
@@ -234,12 +277,36 @@ func writeAs(homeDir string, staged *Staged, uid, gid int) error {
 		// created file over a bind-mounted regular file's directory entry
 		// fails EBUSY, so this leaf is written in place when it already
 		// exists as a regular file rather than replaced via create+rename.
-		werr := dirfd.WriteAtNoFollowWithChown(dirFd, filepath.Base(target), target, data, 0600, fileUID, fileGID, dirfd.TruncateInPlaceOrCreate, dirfd.Fchown)
+		werr := dirfd.WriteAtNoFollowWithChown(dirFd, leaf, target, data, 0600, fileUID, fileGID, dirfd.TruncateInPlaceOrCreate, dirfd.Fchown)
 		_ = dirfd.Close(dirFd)
 		if werr != nil {
-			return fmt.Errorf("failed to write secret file %s: %w", fs.Name, werr)
+			return report, fmt.Errorf("failed to write secret file %s: %w", fs.Name, werr)
 		}
 	}
 
-	return nil
+	return report, nil
+}
+
+// shouldPreserveExistingFile inspects leaf relative to dirFd without following
+// symlinks and reports whether an existing single-link regular file should be
+// kept in place instead of overwritten. Any error (missing file, symlink,
+// non-regular or hardlinked file, size > 64 KiB) returns false so the caller
+// falls through to WriteAtNoFollowWithChown (which creates missing files,
+// refuses symlinks/non-regulars failing closed, and overwrites stale/empty/
+// corrupt files).
+func shouldPreserveExistingFile(dirFd int, leaf string, updatedAt time.Time, stagedData []byte) bool {
+	existing, info, err := dirfd.ReadAtNoFollowInfo(dirFd, leaf, maxPreserveAuthFileBytes)
+	if err != nil {
+		return false
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 {
+		return false
+	}
+	if !info.ModTime().After(updatedAt) {
+		return false
+	}
+	if json.Valid(stagedData) && !json.Valid(existing) {
+		return false
+	}
+	return true
 }

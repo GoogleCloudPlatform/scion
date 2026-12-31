@@ -2354,5 +2354,112 @@ class NativeSystemPromptTest(unittest.TestCase):
                 self.assertFalse(os.path.isfile(target))
 
 
+class TestGrokAuthFilePreserve(unittest.TestCase):
+    """Layer 1 non-overwriting auth.json guards in grok-build/provision.py."""
+
+    def _make_auth_ctx(
+        self,
+        home: str,
+        staged_path: str,
+        *,
+        preserve_if_newer_files: list[str] | None = None,
+    ) -> scion_harness.ProvisionContext:
+        bundle = os.path.join(home, ".scion", "harness")
+        os.makedirs(os.path.join(bundle, "inputs"), exist_ok=True)
+        os.makedirs(os.path.join(bundle, "outputs"), exist_ok=True)
+        candidates: dict[str, Any] = {"file_secret_files": {"GROK_AUTH": staged_path}}
+        if preserve_if_newer_files is not None:
+            candidates["preserve_if_newer_files"] = preserve_if_newer_files
+        with open(
+            os.path.join(bundle, "inputs", "auth-candidates.json"), "w", encoding="utf-8"
+        ) as f:
+            json.dump(candidates, f)
+        return scion_harness.ProvisionContext(
+            "grok-build",
+            {
+                "bundle_dir": bundle,
+                "agent_home": home,
+                "inputs_dir": os.path.join(bundle, "inputs"),
+                "outputs_dir": os.path.join(bundle, "outputs"),
+            },
+        )
+
+    def test_broker_mode_samefile_skips_rewrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+            grok_dir = os.path.join(tmp, ".grok")
+            os.makedirs(grok_dir, exist_ok=True)
+            target = os.path.join(grok_dir, "auth.json")
+            payload = '{"access_token": "refreshed"}'
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(payload)
+            orig_ino = os.stat(target).st_ino
+            provision._write_auth_file(self._make_auth_ctx(tmp, target))
+            self.assertEqual(os.stat(target).st_ino, orig_ino)
+            with open(target, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), payload)
+
+    def test_local_mode_overwrites_newer_target_when_flag_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+            staged = os.path.join(tmp, "staged-grok.json")
+            with open(staged, "w", encoding="utf-8") as f:
+                f.write('{"access_token": "staged"}')
+            os.utime(staged, (1_700_000_000, 1_700_000_000))
+
+            grok_dir = os.path.join(tmp, ".grok")
+            os.makedirs(grok_dir, exist_ok=True)
+            target = os.path.join(grok_dir, "auth.json")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write('{"access_token": "newer"}')
+            os.utime(target, (1_700_003_600, 1_700_003_600))
+
+            provision._write_auth_file(self._make_auth_ctx(tmp, staged))
+            with open(target, "r", encoding="utf-8") as f:
+                self.assertEqual(json.loads(f.read())["access_token"], "staged")
+
+    def test_local_mode_preserves_newer_valid_json_when_flag_set(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+            staged = os.path.join(tmp, "staged-grok.json")
+            with open(staged, "w", encoding="utf-8") as f:
+                f.write('{"access_token": "old"}')
+            os.utime(staged, (1_700_000_000, 1_700_000_000))
+
+            grok_dir = os.path.join(tmp, ".grok")
+            os.makedirs(grok_dir, exist_ok=True)
+            target = os.path.join(grok_dir, "auth.json")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write('{"access_token": "newer"}')
+            os.utime(target, (1_700_003_600, 1_700_003_600))
+
+            provision._write_auth_file(
+                self._make_auth_ctx(tmp, staged, preserve_if_newer_files=["GROK_AUTH"])
+            )
+            with open(target, "r", encoding="utf-8") as f:
+                self.assertEqual(json.loads(f.read())["access_token"], "newer")
+
+    def test_local_mode_overwrites_oversized_and_deep_json_when_flag_set(self) -> None:
+        for bad in (
+            '{"pad": "' + ("a" * (65 * 1024)) + '"}',
+            ("[" * 2000) + ("]" * 2000),
+        ):
+            with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+                staged = os.path.join(tmp, "staged-grok.json")
+                with open(staged, "w", encoding="utf-8") as f:
+                    f.write('{"access_token": "valid"}')
+                os.utime(staged, (1_700_000_000, 1_700_000_000))
+
+                grok_dir = os.path.join(tmp, ".grok")
+                os.makedirs(grok_dir, exist_ok=True)
+                target = os.path.join(grok_dir, "auth.json")
+                with open(target, "w", encoding="utf-8") as f:
+                    f.write(bad)
+                os.utime(target, (1_700_003_600, 1_700_003_600))
+
+                provision._write_auth_file(
+                    self._make_auth_ctx(tmp, staged, preserve_if_newer_files=["GROK_AUTH"])
+                )
+                with open(target, "r", encoding="utf-8") as f:
+                    self.assertEqual(json.loads(f.read())["access_token"], "valid")
+
+
 if __name__ == "__main__":
     unittest.main()

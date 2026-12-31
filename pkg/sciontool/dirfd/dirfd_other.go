@@ -91,6 +91,10 @@ func ReadAtNoFollowStat(dirFd int, name string, max int64) ([]byte, Stat, error)
 	return nil, Stat{}, unsupported("ReadAtNoFollowStat", name)
 }
 
+func ReadAtNoFollowInfo(dirFd int, name string, max int64) ([]byte, os.FileInfo, error) {
+	return nil, nil, unsupported("ReadAtNoFollowInfo", name)
+}
+
 func ReadFileNoFollow(path string, max int64) ([]byte, error) {
 	return nil, unsupported("ReadFileNoFollow", path)
 }

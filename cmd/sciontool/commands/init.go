@@ -704,7 +704,8 @@ func RunInit(args []string, opts InitRunOptions) int {
 			reportInitFailure(agentHome, fmt.Errorf("failed to decode staged secrets: %w", err))
 			return 1
 		}
-		if err := stagedsecrets.Write(agentHome, staged); err != nil {
+		writeReport, err := stagedsecrets.WriteWithReport(agentHome, staged)
+		if err != nil {
 			// On runtimes whose hub credential travels in the staged blob
 			// (Cloud Run), stage it best-effort before reporting the failure so
 			// reportInitFailure can reach the Hub instead of exiting with an
@@ -726,6 +727,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 			log.Error("Failed to write staged secrets: %v", err)
 			reportInitFailure(agentHome, fmt.Errorf("failed to write staged secrets: %w", err))
 			return 1
+		}
+		for _, kept := range writeReport.Kept {
+			log.Info("Kept existing refreshed secret file (name=%s, target=%s)", kept.Name, kept.Target)
 		}
 		// A runtime whose instance cannot see the broker-written token file
 		// (Cloud Run) stages the hub-issued credential instead. It is
