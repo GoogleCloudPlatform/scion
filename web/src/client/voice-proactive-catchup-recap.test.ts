@@ -844,37 +844,69 @@ describe('proactive_catchup_recap_v1 capability guard and playback invariants', 
     expect(reconnH.audio.enqueuedFrames.length).toBe(framesBefore);
   });
 
-  it('retains unrelated reply playback behavior unchanged even when muted or recap token not granted', async () => {
+  it('cancels automatic reply when muted while preserving intentional manual reply playback even when muted or recap token not granted', async () => {
     const { controller, audio, sock } = await createConnectedHarness({
       grantedCapabilities: ['spoken_confirm_v1', 'proactive'],
       deviceMuted: true,
     });
     sock.sent = [];
 
+    // Automatic reply (no attempt_id / no manual card selection) is cancelled while muted.
     sock.receiveControl({
       type: 'playback.start',
       epoch: 1,
-      playback_id: 'pb_reply_1',
+      playback_id: 'pb_reply_auto',
       stream_id: 1,
       generation: 1,
       kind: 'reply',
-      message_ids: ['msg_1'],
+      message_ids: ['msg_auto'],
       audio: defaultAudioFormat(),
       start_seq: 0,
     });
     sock.receivePlaybackFrame(1, 1, 0, 0x33);
+    expect(controller.getState().playbackActive).toBe(false);
+    expect(audio.enqueuedFrames).toHaveLength(0);
+    expect(
+      sock
+        .sentJson()
+        .filter(
+          (m) =>
+            m.type === 'session.cancel' &&
+            m.playback_id === 'pb_reply_auto' &&
+            m.reason === 'device_muted'
+        )
+    ).toHaveLength(1);
+
+    sock.sent = [];
+
+    // Intentional manual reply (Hub user_initiated: true + attempt_id) still plays and completes
+    // even when muted and proactive_catchup_recap_v1 is not granted.
+    sock.receiveControl({
+      type: 'playback.start',
+      epoch: 1,
+      playback_id: 'pb_reply_1',
+      stream_id: 2,
+      generation: 2,
+      kind: 'reply',
+      attempt_id: 'att_manual_1',
+      user_initiated: true,
+      message_ids: ['msg_1'],
+      audio: defaultAudioFormat(),
+      start_seq: 0,
+    });
+    sock.receivePlaybackFrame(1, 2, 0, 0x33);
     sock.receiveControl({
       type: 'playback.end',
       epoch: 1,
       playback_id: 'pb_reply_1',
-      generation: 1,
+      generation: 2,
       reason: 'generated',
       last_sent_seq: 0,
     });
 
     expect(controller.getState().playbackActive).toBe(true);
     expect(audio.enqueuedFrames).toHaveLength(1);
-    audio.renderFrame(1, 0);
+    audio.renderFrame(2, 0);
     expect(controller.getState().playbackActive).toBe(false);
     expect(
       sock

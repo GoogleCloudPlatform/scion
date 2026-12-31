@@ -26,7 +26,11 @@
 
 import { apiFetch } from './api.js';
 import { ACCOUNT_TEARDOWN_EVENT } from '../utils/auth.js';
-import { VoiceDiagnosticsStore, type VoiceDiagnosticsSnapshot } from './voice-diagnostics.js';
+import {
+  VoiceDiagnosticsStore,
+  type DiagPlaybackKind,
+  type VoiceDiagnosticsSnapshot,
+} from './voice-diagnostics.js';
 import { stateManager } from './state.js';
 import {
   createVoiceMemory,
@@ -88,6 +92,7 @@ import {
 } from './voice-controller-loader.js';
 import {
   BrowserVoiceAudioEngine,
+  PLAYBACK_RESUME_TIMEOUT_MS,
   VoiceAudioError,
   VoicePlaybackFrameCounter,
   type VoiceAudioCaptureSession,
@@ -393,6 +398,9 @@ export interface VoiceCatchupRecap {
   readonly text: string;
   readonly status: RecapStatus;
   readonly audioSuppressed: boolean;
+  readonly epoch?: number;
+  readonly playbackId?: string;
+  readonly generation?: number;
 }
 
 /** Content-free measured playback buffering metrics; integers (or null when unobserved) only. */
@@ -424,6 +432,8 @@ export interface VoiceControllerState {
   readonly sessionId: string | null;
   readonly epoch: number;
   readonly playbackActive: boolean;
+  /** True only after actual audio output progress (first rendered playback frame accepted). */
+  readonly playbackProgressActive?: boolean;
   /** Id of the stream currently playing, or null. Lets a caption show Playing only for its own stream. */
   readonly activePlaybackId?: string | null;
   /** Reply message_ids currently playing when playbackActive && activePlaybackKind === 'reply'. */
@@ -449,6 +459,7 @@ export interface VoiceControllerState {
   readonly catchupNotice: VoiceOfferNotice | null;
   readonly remainderNotices: Readonly<Record<string, VoiceOfferNotice>>;
   readonly catchupRecap: VoiceCatchupRecap | null;
+  readonly visibilityRevision?: number;
   readonly feedItems: readonly VoiceFeedItem[];
   /** Pending replies (first individual playback not yet completed). */
   readonly pendingItems: readonly VoiceFeedReplyEntry[];
@@ -806,6 +817,12 @@ export class VoiceController {
   private clearedRecapIds = new Set<string>();
   /** Recap IDs explicitly stopped so late playing/completed captions cannot regress or mark cards summarized. */
   private stoppedRecapIds = new Set<string>();
+  /** Content-free `(epoch:recapId:playbackId:generation)` tuples already acknowledged via `recap.presented`. */
+  private presentedRecapKeys = new Set<string>();
+  /** Latest foreground visibility value already transmitted to the Hub on the active socket. */
+  private lastSentVisible = false;
+  /** Monotonic counter bumped after sending a foreground activity.update so mounted views re-check presentation. */
+  private visibilityRevision = 0;
   private feedOrderCounter = 1;
   private captions: VoiceCaptionEntry[] = [];
   private answerSources: Record<string, VoiceAnswerSourceRecord> = {};
@@ -907,6 +924,7 @@ export class VoiceController {
   // must keep draining if the next reply's playback.start follows immediately.
   private cueDrainGeneration = 0;
   private activePlaybackKind: string | null = null;
+  private activePlaybackAutoMutedEligible = false;
   private activePlaybackMessageIds: readonly string[] = [];
   private activeProactivePlaybackUpdateIds: readonly string[] = [];
   private activePlaybackAttemptId: string | null = null;
@@ -971,15 +989,48 @@ export class VoiceController {
   private hubAudioReadySyncNeeded = false;
   /** Monotonic token invalidating any late-settling manual-Play output unlock. */
   private manualPlayUnlockSeq = 0;
+  /** Monotonic token invalidating any late-settling gesture output verification. */
+  private outputVerifySeq = 0;
+  /**
+   * Tracks an explicit Connect / Listen-here gesture whose `AudioContext.resume()`
+   * was still pending when the gesture ran. Coordinates deferred ownership claims
+   * and one-shot sibling handoffs whether `resume()` settles between `hello` and
+   * `ready` or after `ready`.
+   */
+  private pendingGestureClaim: {
+    attemptId: number;
+    verifySeq: number;
+    interruptionSeq: number;
+    outputVerified: boolean;
+    readySeen: boolean;
+    claimSent: boolean;
+  } | null = null;
 
   private get audioReady(): boolean {
-    return this.audioReadyValue;
+    if (!this.audioReadyValue) return false;
+    if (typeof this.audioEngine.isOutputRunning === 'function') {
+      return this.audioEngine.isOutputRunning() === true;
+    }
+    return true;
   }
 
   private set audioReady(value: boolean) {
-    if (!value) this.outputInterrupted = false;
-    const rising = value && !this.audioReadyValue;
-    this.audioReadyValue = value;
+    if (!value) {
+      this.outputInterrupted = false;
+      this.audioReadyValue = false;
+      return;
+    }
+    if (
+      typeof this.audioEngine.isOutputRunning === 'function' &&
+      this.audioEngine.isOutputRunning() !== true
+    ) {
+      this.audioReadyValue = false;
+      this.outputInterrupted = true;
+      return;
+    }
+    this.outputInterrupted = false;
+    const rising = !this.audioReadyValue;
+    this.audioReadyValue = true;
     if (rising) this.sendReadiness();
   }
   private reconcileDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1057,10 +1108,44 @@ export class VoiceController {
             resumed,
           });
           const playbackClaimGranted = this.handleContinuityReady(ready);
+          let handedOffToSiblings = false;
           if (claimedForConnect && playbackClaimGranted && !readinessLostSinceHello) {
             this.proactiveStore().claimListenHere(false);
+            handedOffToSiblings = true;
           }
           this.startReadinessRenewal();
+          const pendingClaim = this.pendingGestureClaim;
+          if (pendingClaim && pendingClaim.attemptId === this.connectAttemptSeq) {
+            const gestureStillValid =
+              visibleNow &&
+              !this.awayWhileHidden &&
+              this.outputInterruptionSeq === pendingClaim.interruptionSeq;
+            if (handedOffToSiblings || !gestureStillValid) {
+              this.pendingGestureClaim = null;
+            } else if (pendingClaim.outputVerified && this.audioReady) {
+              // Timing 1: deferred resume() resolved between session.hello and session.ready.
+              this.wsClient.sendActivityUpdate('active', this.micState, this.currentRoutePath(), {
+                visible: true,
+                audio_ready: true,
+                user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
+              });
+              this.hubAudioReadySyncNeeded = false;
+              this.sendReadiness();
+              if (playbackClaimGranted) {
+                this.pendingGestureClaim = null;
+                this.proactiveStore().claimListenHere(false);
+              } else if (this.wsClient.continuityGranted && !this.continuityDegraded) {
+                pendingClaim.readySeen = true;
+                pendingClaim.claimSent = true;
+                this.wsClient.sendPlaybackClaim('claim');
+              } else {
+                this.pendingGestureClaim = null;
+              }
+            } else {
+              // Timing 2: deferred resume() is still pending; let it claim once it resolves.
+              pendingClaim.readySeen = true;
+            }
+          }
           if (helloSentAudioReady && readinessLostSinceHello) {
             if (interruptedSinceHello) {
               this.audioReadyValue = false;
@@ -1164,6 +1249,7 @@ export class VoiceController {
               'play_retry_v1',
               'diag_v1',
               'catchup_recap_v1',
+              'recap_present_ack_v1',
               'recall',
               'recall_focus_v1',
               'reply_renderer_v1',
@@ -1186,29 +1272,34 @@ export class VoiceController {
             }
             return caps;
           }),
-        getContinuityHello:
-          options.wsOptions?.getContinuityHello ??
-          (() => {
-            const visible =
-              typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
-            const requestedClaim = this.nextConnectClaimPlayback;
-            this.nextConnectClaimPlayback = false;
-            const audioReady = visible && this.audioReady;
-            const claimPlayback = requestedClaim && audioReady;
-            this.connectHelloInterruptionSeq = this.outputInterruptionSeq;
-            this.connectHelloSentAudioReady = audioReady;
-            if (!claimPlayback) {
-              this.connectAttemptClaimPlayback = false;
-            }
-            return {
-              continuation_id: this.continuityStorage.getContinuationId() ?? undefined,
-              device_id: this.continuityStorage.getDeviceId(),
-              installation_id: this.continuityStorage.getInstallationId(),
-              claim_playback: claimPlayback,
-              visible,
-              audio_ready: audioReady,
-            };
-          }),
+        getContinuityHello: () => {
+          const custom = options.wsOptions?.getContinuityHello;
+          if (custom) {
+            const res = custom();
+            this.lastSentVisible = res?.visible === true;
+            return res;
+          }
+          const visible =
+            typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
+          this.lastSentVisible = visible;
+          const requestedClaim = this.nextConnectClaimPlayback;
+          this.nextConnectClaimPlayback = false;
+          const audioReady = visible && this.audioReady;
+          const claimPlayback = requestedClaim && audioReady;
+          this.connectHelloInterruptionSeq = this.outputInterruptionSeq;
+          this.connectHelloSentAudioReady = audioReady;
+          if (!claimPlayback) {
+            this.connectAttemptClaimPlayback = false;
+          }
+          return {
+            continuation_id: this.continuityStorage.getContinuationId() ?? undefined,
+            device_id: this.continuityStorage.getDeviceId(),
+            installation_id: this.continuityStorage.getInstallationId(),
+            claim_playback: claimPlayback,
+            visible,
+            audio_ready: audioReady,
+          };
+        },
       }
     );
     this.audioEngine.setOutputInterruptionListener?.(() => {
@@ -1312,6 +1403,7 @@ export class VoiceController {
       sessionId: this.wsClient.currentSessionId,
       epoch: this.wsClient.currentEpoch,
       playbackActive: this.playbackActive,
+      playbackProgressActive: this.playbackActive && this.activePlaybackFirstFrameAccepted,
       activePlaybackId: this.playbackActive ? this.activePlaybackId : null,
       activeReplyPlaybackMessageIds:
         this.playbackActive && this.activePlaybackKind === 'reply'
@@ -1358,6 +1450,7 @@ export class VoiceController {
       catchupNotice: this.catchupNotice,
       remainderNotices: this.remainderNotices,
       catchupRecap: this.catchupRecap,
+      visibilityRevision: this.visibilityRevision,
       feedItems,
       pendingItems,
       previouslyPlayedItems,
@@ -1419,6 +1512,8 @@ export class VoiceController {
   /** Clears bounded tab diagnostics on account change / sign-out. */
   clearDiagnosticsForAccountChange(): void {
     this.connectAttemptSeq++;
+    this.outputVerifySeq++;
+    this.pendingGestureClaim = null;
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
     this.connectHelloInterruptionSeq = null;
@@ -1666,8 +1761,37 @@ export class VoiceController {
       if (r.id) {
         this.recordReplyIdMapping(r.messageId, r.id);
       }
-      if (this.dismissedCardIds.has(r.messageId) || this.isMessageCompleted(r.messageId)) {
+      if (this.dismissedCardIds.has(r.messageId)) {
         continue;
+      }
+      if (this.isMessageCompleted(r.messageId)) {
+        // A verified full original completion survives stale pending snapshots.
+        // Only a strictly newer pending revision (created_revision > updatedRevision)
+        // on a hydrated history entry may supersede it.
+        const prevMeta = this.replyMeta[r.messageId];
+        const pendingRev = typeof r.created_revision === 'number' ? r.created_revision : undefined;
+        const completedRev = prevMeta?.updatedRevision;
+        const strictlyNewerPending =
+          pendingRev !== undefined && completedRev !== undefined && pendingRev > completedRev;
+        if (
+          this.hydratedHistoryReplyIds.has(r.messageId) &&
+          !settled.has(r.messageId) &&
+          strictlyNewerPending
+        ) {
+          this.hydratedHistoryReplyIds.delete(r.messageId);
+          this.completedCardIds.delete(r.messageId);
+          if (prevMeta?.firstCompletedAt) {
+            const { firstCompletedAt: _dropped, ...restMeta } = prevMeta;
+            this.replyMeta[r.messageId] = restMeta;
+          }
+          this.replyCards = this.replyCards.map((c) =>
+            c.message_id === r.messageId
+              ? { ...c, playback_state: r.state === 'presented' ? 'interrupted' : 'pending' }
+              : c
+          );
+        } else {
+          continue;
+        }
       }
       returnedPendingMsgIds.add(r.messageId);
       const existingMeta = this.replyMeta[r.messageId];
@@ -1851,6 +1975,31 @@ export class VoiceController {
       ) {
         continue;
       }
+      const existingCard = this.replyCards.find((c) => c.message_id === r.messageId);
+      const existingPendingMeta = this.replyMeta[r.messageId];
+      const existingPendingRev = existingPendingMeta?.createdRevision;
+      const completedRev = typeof r.updated_revision === 'number' ? r.updated_revision : undefined;
+      const pendingIsStrictlyNewer =
+        existingPendingRev !== undefined &&
+        completedRev !== undefined &&
+        existingPendingRev > completedRev;
+      if (
+        existingCard &&
+        existingCard.playback_state !== 'completed' &&
+        !this.completedCardIds.has(r.messageId) &&
+        pendingIsStrictlyNewer
+      ) {
+        // A strictly newer pending revision supersedes an older completed history snapshot,
+        // whereas a verified full completion (>= pending revision) survives stale pending snapshots.
+        continue;
+      }
+      if (existingCard && existingCard.playback_state !== 'completed' && !pendingIsStrictlyNewer) {
+        // Verified full original completion survives a stale pending snapshot.
+        this.completedCardIds.add(r.messageId);
+        this.replyCards = this.replyCards.map((c) =>
+          c.message_id === r.messageId ? { ...c, playback_state: 'completed' } : c
+        );
+      }
       returnedCompletedMsgIds.add(r.messageId);
       if (r.id) {
         this.recordReplyIdMapping(r.messageId, r.id);
@@ -1978,13 +2127,27 @@ export class VoiceController {
       return;
     }
     const attemptId = ++this.connectAttemptSeq;
+    this.outputVerifySeq++;
+    this.pendingGestureClaim = null;
     const claimPlayback = Boolean(opts.claimPlayback);
     this.nextConnectClaimPlayback = claimPlayback;
     this.connectAttemptClaimPlayback = claimPlayback;
     if (claimPlayback) {
-      this.audioReady = true;
       if (!opts.skipUnlock) {
         this.audioEngine.unlockPlayback?.();
+      }
+      this.audioReady = true;
+      if (!this.audioReady && typeof this.audioEngine.resumePlaybackOutput === 'function') {
+        const pending = {
+          attemptId,
+          verifySeq: ++this.outputVerifySeq,
+          interruptionSeq: this.outputInterruptionSeq,
+          outputVerified: false,
+          readySeen: false,
+          claimSent: false,
+        };
+        this.pendingGestureClaim = pending;
+        this.verifyOutputRunningAfterGesture(pending);
       }
     }
     this.error = null;
@@ -2013,6 +2176,12 @@ export class VoiceController {
           this.connectAttemptClaimPlayback = false;
           this.connectHelloInterruptionSeq = null;
           this.connectHelloSentAudioReady = false;
+          if (
+            this.connectionState !== 'connected' &&
+            this.pendingGestureClaim?.attemptId === attemptId
+          ) {
+            this.pendingGestureClaim = null;
+          }
         }
         if (this.connectInFlight === attempt) {
           this.connectInFlight = null;
@@ -2077,6 +2246,8 @@ export class VoiceController {
 
   private cancelReconnectPreflight(): void {
     this.connectAttemptSeq++;
+    this.outputVerifySeq++;
+    this.pendingGestureClaim = null;
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
     this.connectHelloInterruptionSeq = null;
@@ -2100,6 +2271,8 @@ export class VoiceController {
   disconnect(): void {
     this.explicitDisconnectEpoch++;
     this.connectAttemptSeq++;
+    this.outputVerifySeq++;
+    this.pendingGestureClaim = null;
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
     this.connectHelloInterruptionSeq = null;
@@ -2185,10 +2358,41 @@ export class VoiceController {
   claimPlayback(): void {
     if (this.connectionState !== 'connected' && this.refuseWhileAccessCheckNeeded()) return;
     this.audioEngine.unlockPlayback?.();
+    const outputRunning =
+      typeof this.audioEngine.isOutputRunning !== 'function' ||
+      this.audioEngine.isOutputRunning() === true;
     if (this.connectionState === 'connected') {
       const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
       if (this.micState === 'mic_off') {
         this.lastUserHesitating = false;
+      }
+      if (!outputRunning) {
+        this.audioReady = false;
+        this.outputInterrupted = visible && !this.awayWhileHidden;
+        this.hubAudioReadySyncNeeded = true;
+        this.wsClient.sendActivityUpdate(
+          visible ? 'active' : 'background',
+          this.micState,
+          this.currentRoutePath(),
+          {
+            visible,
+            audio_ready: false,
+            user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
+          }
+        );
+        if (typeof this.audioEngine.resumePlaybackOutput === 'function') {
+          const pending = {
+            attemptId: this.connectAttemptSeq,
+            verifySeq: ++this.outputVerifySeq,
+            interruptionSeq: this.outputInterruptionSeq,
+            outputVerified: false,
+            readySeen: true,
+            claimSent: false,
+          };
+          this.pendingGestureClaim = pending;
+          this.verifyOutputRunningAfterGesture(pending);
+        }
+        return;
       }
       this.wsClient.sendActivityUpdate(
         visible ? 'active' : 'background',
@@ -2213,7 +2417,118 @@ export class VoiceController {
     if (this.connectionState === 'disconnected') {
       if (this.refuseWhileAccessCheckNeeded()) return;
       void this.connect({ claimPlayback: true });
+    } else if (!outputRunning && typeof this.audioEngine.resumePlaybackOutput === 'function') {
+      const pending = {
+        attemptId: this.connectAttemptSeq,
+        verifySeq: ++this.outputVerifySeq,
+        interruptionSeq: this.outputInterruptionSeq,
+        outputVerified: false,
+        readySeen: false,
+        claimSent: false,
+      };
+      this.pendingGestureClaim = pending;
+      this.verifyOutputRunningAfterGesture(pending);
     }
+  }
+
+  /**
+   * Verifies that a playback `AudioContext` that was still suspended after
+   * synchronous `unlockPlayback()` actually reaches `'running'` within a
+   * bounded timeout before marking `audioReady = true`, claiming playback
+   * ownership, or yielding sibling tabs.
+   */
+  private verifyOutputRunningAfterGesture(pending: {
+    attemptId: number;
+    verifySeq: number;
+    interruptionSeq: number;
+    outputVerified: boolean;
+    readySeen: boolean;
+    claimSent: boolean;
+  }): void {
+    if (typeof this.audioEngine.resumePlaybackOutput !== 'function') return;
+    const disconnectEpoch = this.explicitDisconnectEpoch;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
+    const resumePromise = Promise.resolve(this.audioEngine.resumePlaybackOutput()).catch(
+      () => false
+    );
+    const bounded = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        timer = null;
+        resolve(false);
+      }, PLAYBACK_RESUME_TIMEOUT_MS);
+      void resumePromise.then((ok) => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (!timedOut) resolve(Boolean(ok));
+      });
+    });
+
+    void bounded.then((resumed) => {
+      if (
+        this.pendingGestureClaim !== pending ||
+        pending.verifySeq !== this.outputVerifySeq ||
+        pending.attemptId !== this.connectAttemptSeq ||
+        disconnectEpoch !== this.explicitDisconnectEpoch ||
+        this.outputInterruptionSeq !== pending.interruptionSeq
+      ) {
+        return;
+      }
+      const running =
+        resumed &&
+        (typeof this.audioEngine.isOutputRunning !== 'function' ||
+          this.audioEngine.isOutputRunning() === true);
+      if (!running) {
+        this.pendingGestureClaim = null;
+        this.audioReady = false;
+        if (this.connectionState === 'connected') {
+          const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+          this.hubAudioReadySyncNeeded = true;
+          this.wsClient.sendActivityUpdate(
+            visible ? 'active' : 'background',
+            this.micState,
+            this.currentRoutePath(),
+            {
+              visible,
+              audio_ready: false,
+              user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
+            }
+          );
+          if (this.wsClient.appReadinessGranted) {
+            this.wsClient.sendAppReadiness(visible, false, this.micState);
+          }
+        }
+        return;
+      }
+      const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      if (!visible || this.awayWhileHidden) {
+        this.pendingGestureClaim = null;
+        return;
+      }
+      pending.outputVerified = true;
+      this.audioReady = true;
+      if (this.connectionState !== 'connected') {
+        // Timing 1: session.ready has not arrived yet; onReady will complete the claim/handoff.
+        return;
+      }
+      // Timing 2: session.ready already arrived while resume() was pending.
+      this.wsClient.sendActivityUpdate('active', this.micState, this.currentRoutePath(), {
+        visible: true,
+        audio_ready: true,
+        user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
+      });
+      this.hubAudioReadySyncNeeded = false;
+      this.sendReadiness();
+      if (!this.wsClient.continuityGranted || this.continuityDegraded) {
+        this.pendingGestureClaim = null;
+        return;
+      }
+      pending.claimSent = true;
+      this.wsClient.sendPlaybackClaim('claim');
+    });
   }
 
   /** Alias for claimPlayback() used by unified Listen here controls. */
@@ -4318,6 +4633,80 @@ export class VoiceController {
   }
 
   /**
+   * Confirms rendered availability of a playing catch-up recap after the
+   * mounted visible Voice page has committed `.catchup-recap-body` to the DOM.
+   * Re-verifies capability negotiation, active epoch, foreground visibility sync,
+   * and exact `(epoch, recapId, playbackId, generation)` identity match against
+   * live controller state before emitting `recap.presented` at most once.
+   */
+  confirmCatchupRecapPresented(rendered: {
+    readonly epoch: number;
+    readonly recapId: string;
+    readonly playbackId: string;
+    readonly generation: number;
+    readonly renderedText: string;
+  }): boolean {
+    if (!this.wsClient.recapPresentAckGranted) return false;
+    const liveEpoch = this.wsClient.currentEpoch;
+    if (
+      this.connectionState !== 'connected' ||
+      liveEpoch < 1 ||
+      !Number.isInteger(rendered.epoch) ||
+      rendered.epoch !== liveEpoch
+    ) {
+      return false;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return false;
+    }
+    if (!this.lastSentVisible) {
+      return false;
+    }
+    const recap = this.catchupRecap;
+    if (!recap || recap.status !== 'playing') return false;
+    if (this.clearedRecapIds.has(recap.recapId) || this.stoppedRecapIds.has(recap.recapId)) {
+      return false;
+    }
+    const renderedTrimmed = rendered.renderedText.trim();
+    const expectedTrimmed = recap.text.trim();
+    if (!renderedTrimmed || !expectedTrimmed || renderedTrimmed !== expectedTrimmed) {
+      return false;
+    }
+    if (
+      recap.epoch === undefined ||
+      recap.epoch !== rendered.epoch ||
+      recap.recapId !== rendered.recapId ||
+      !recap.playbackId ||
+      recap.playbackId !== rendered.playbackId ||
+      recap.generation === undefined ||
+      recap.generation !== rendered.generation
+    ) {
+      return false;
+    }
+    if (
+      !this.playbackActive ||
+      this.activePlaybackKind !== 'catchup_recap' ||
+      this.activePlaybackEpoch !== rendered.epoch ||
+      this.activePlaybackId !== rendered.playbackId ||
+      this.activePlaybackGeneration !== rendered.generation
+    ) {
+      return false;
+    }
+    const key = `${rendered.epoch}:${rendered.recapId}:${rendered.playbackId}:${rendered.generation}`;
+    if (this.presentedRecapKeys.has(key)) return false;
+    const sent = this.wsClient.sendRecapPresented(
+      rendered.epoch,
+      rendered.recapId,
+      rendered.playbackId,
+      rendered.generation
+    );
+    if (sent) {
+      this.presentedRecapKeys.add(key);
+    }
+    return sent;
+  }
+
+  /**
    * Stops active local audio immediately (0 ms, works offline) without dismissing
    * any pending replies and without queuing a bulk dismissal on reconnect.
    */
@@ -5361,20 +5750,41 @@ export class VoiceController {
     this.clearPlaybackWatchdog();
     this.settledPlaybackAttemptToken = attemptToken;
     const targetIds = this.activePlaybackKind === 'reply' ? [...this.activePlaybackMessageIds] : [];
-    const diagKind =
-      this.activePlaybackKind === 'cue' ||
-      this.activePlaybackKind === 'reply' ||
-      this.activePlaybackKind === 'receipt'
-        ? this.activePlaybackKind
-        : 'none';
+    const diagKind = toDiagPlaybackKind(this.activePlaybackKind);
     this.diagnosticsStore.recordPlaybackEnded(diagKind, 'failed');
     this.reportDebugPlayback(diagKind, 'failed', classifyDebugPlaybackEnqueueReason(err));
-    if (diagKind === 'reply') {
+    if (diagKind !== 'cue' && diagKind !== 'none') {
       this.diagnosticsStore.recordSpeechFailed('browser_playback_failed', 'browser');
     }
     const nextMinGen = generation + 1;
     this.flushPlaybackOutput(nextMinGen);
     this.playbackActive = false;
+
+    const outputSuspended =
+      (err instanceof VoiceAudioError && err.code === 'output_suspended') ||
+      (typeof this.audioEngine.isOutputRunning === 'function' &&
+        this.audioEngine.isOutputRunning() !== true);
+    if (outputSuspended) {
+      this.pendingGestureClaim = null;
+      this.audioReady = false;
+      this.hubAudioReadySyncNeeded = true;
+      if (this.connectionState === 'connected') {
+        const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+        this.wsClient.sendActivityUpdate(
+          visible ? 'active' : 'background',
+          this.micState,
+          this.currentRoutePath(),
+          {
+            visible,
+            audio_ready: false,
+            user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
+          }
+        );
+        if (this.wsClient.appReadinessGranted) {
+          this.wsClient.sendAppReadiness(visible, false, this.micState);
+        }
+      }
+    }
 
     this.wsClient.ackPlayback(playbackId, generation, this.lastAckedSeq, 'interrupted', 0);
     this.wsClient.sendSessionCancel(generation, 'playback_error', playbackId);
@@ -5402,6 +5812,8 @@ export class VoiceController {
 
   /** Tears down controller on logout/auth-expiry or tab unload. */
   teardown(reason: VoiceTeardownReason): void {
+    this.outputVerifySeq++;
+    this.pendingGestureClaim = null;
     if (this.hotwordArmed || (this.acquiringMic && this.activeTrigger === 'hotword')) {
       this.disarmHotword('teardown');
     }
@@ -5469,6 +5881,7 @@ export class VoiceController {
       this.catchupRecap = null;
       this.clearedRecapIds.clear();
       this.stoppedRecapIds.clear();
+      this.presentedRecapKeys.clear();
       this.captions = [];
       this.resetRecallState();
       this.clearAllCardPlayTimers();
@@ -6112,8 +6525,10 @@ export class VoiceController {
         }
         const existingMeta = this.replyMeta[msg.message_id];
         if (!existingMeta) {
+          const nowMs = Date.now();
           this.replyMeta[msg.message_id] = {
-            receivedAtMs: Date.now(),
+            receivedAtMs: nowMs,
+            createdAt: new Date(nowMs).toISOString(),
             orderSeq: this.feedOrderCounter++,
             ...(cardCreatedRevision !== undefined ? { createdRevision: cardCreatedRevision } : {}),
             ...(cardRevision !== undefined ? { updatedRevision: cardRevision } : {}),
@@ -6862,7 +7277,8 @@ export class VoiceController {
       this.wsClient.fencePlaybackGeneration(msg.generation + 1);
       return;
     }
-    if (this.isProactivePlaybackKind(msg.kind) && this.proactiveStore().getState().muted) {
+    const autoMutedEligible = this.isAutomaticMutedPlaybackStart(msg);
+    if (autoMutedEligible && this.proactiveStore().getState().muted) {
       if (msg.kind === 'proactive_update' || msg.kind === 'proactive_digest') {
         const mutedTargetId =
           Array.isArray(msg.message_ids) && typeof msg.message_ids[0] === 'string'
@@ -6907,6 +7323,7 @@ export class VoiceController {
     this.playbackBufferNonEmptySinceMs = 0;
     this.playbackLastRealProgressAtMs = 0;
     this.activePlaybackKind = msg.kind;
+    this.activePlaybackAutoMutedEligible = autoMutedEligible;
     this.activePlaybackMessageIds =
       msg.kind === 'reply' && Array.isArray(msg.message_ids) ? [...msg.message_ids] : [];
     this.activeProactivePlaybackUpdateIds =
@@ -7015,8 +7432,7 @@ export class VoiceController {
     this.playbackLastSentSeq = -1;
     this.playbackActive = true;
     this.playbackFirstFrameRecorded = false;
-    const diagKind =
-      msg.kind === 'cue' || msg.kind === 'reply' || msg.kind === 'receipt' ? msg.kind : 'none';
+    const diagKind = toDiagPlaybackKind(msg.kind);
     this.diagnosticsStore.recordPlaybackStarted(diagKind);
     this.schedulePlaybackWatchdog(startedAtMs);
     this.notify();
@@ -7030,14 +7446,52 @@ export class VoiceController {
     );
   }
 
+  private isPositivelyCorrelatedManualReplyStart(msg: PlaybackStartMessage): boolean {
+    if (msg.kind !== 'reply') return false;
+    const msgAttemptId =
+      typeof msg.attempt_id === 'string' && msg.attempt_id.trim().length > 0
+        ? msg.attempt_id.trim()
+        : null;
+    if (
+      msgAttemptId !== null &&
+      (this.supersededAttemptIds.has(msgAttemptId) || this.failedAttemptIds.has(msgAttemptId))
+    ) {
+      return false;
+    }
+    if (msgAttemptId !== null && Array.isArray(msg.message_ids) && msg.message_ids.length > 0) {
+      for (const msgId of msg.message_ids) {
+        const playState = this.cardPlayStates[msgId];
+        if (
+          playState &&
+          (playState.phase === 'preparing' || playState.phase === 'playing') &&
+          playState.attemptId !== null &&
+          playState.attemptId === msgAttemptId
+        ) {
+          return true;
+        }
+      }
+    }
+    return msg.user_initiated === true;
+  }
+
+  private isAutomaticMutedPlaybackStart(msg: PlaybackStartMessage): boolean {
+    if (this.isProactivePlaybackKind(msg.kind)) {
+      return true;
+    }
+    if (msg.kind === 'reply') {
+      return !this.isPositivelyCorrelatedManualReplyStart(msg);
+    }
+    if (msg.kind === 'catchup_recap') {
+      return msg.user_initiated !== true;
+    }
+    return false;
+  }
+
   private handlePlaybackFrame(frame: AudioFrame): void {
     if (frame.generation < this.activePlaybackGeneration) return;
     // Nothing is played while the tab is hidden in hands-free mode.
     if (this.awayWhileHidden) return;
-    if (
-      this.isProactivePlaybackKind(this.activePlaybackKind) &&
-      this.proactiveStore().getState().muted
-    ) {
+    if (this.activePlaybackAutoMutedEligible && this.proactiveStore().getState().muted) {
       this.interruptPlayback('device_muted');
       return;
     }
@@ -7055,12 +7509,7 @@ export class VoiceController {
     if (!playbackId) return;
     if (!this.playbackFirstFrameRecorded) {
       this.playbackFirstFrameRecorded = true;
-      const diagKind =
-        this.activePlaybackKind === 'cue' ||
-        this.activePlaybackKind === 'reply' ||
-        this.activePlaybackKind === 'receipt'
-          ? this.activePlaybackKind
-          : 'none';
+      const diagKind = toDiagPlaybackKind(this.activePlaybackKind);
       this.diagnosticsStore.recordPlaybackFirstFrame(diagKind);
     }
 
@@ -7155,12 +7604,7 @@ export class VoiceController {
     }
     this.flushPlaybackOutput(msg.generation + 1);
     this.playbackActive = false;
-    const diagKind =
-      this.activePlaybackKind === 'cue' ||
-      this.activePlaybackKind === 'reply' ||
-      this.activePlaybackKind === 'receipt'
-        ? this.activePlaybackKind
-        : 'none';
+    const diagKind = toDiagPlaybackKind(this.activePlaybackKind);
     this.diagnosticsStore.recordPlaybackEnded(
       diagKind,
       msg.reason === 'error' ? 'failed' : 'interrupted'
@@ -7284,7 +7728,7 @@ export class VoiceController {
    * Requires both the WS lease and the debug controller gate; otherwise a no-op.
    */
   private reportDebugPlayback(
-    kind: 'cue' | 'reply' | 'receipt' | 'none',
+    kind: DiagPlaybackKind,
     outcome: 'ok' | 'interrupted' | 'failed',
     reason?: DebugPlaybackReason
   ): void {
@@ -7332,12 +7776,7 @@ export class VoiceController {
       this.audioEngine.endPlaybackAttempt?.(generation);
     }
     this.playbackActive = false;
-    const diagKind =
-      this.activePlaybackKind === 'cue' ||
-      this.activePlaybackKind === 'reply' ||
-      this.activePlaybackKind === 'receipt'
-        ? this.activePlaybackKind
-        : 'none';
+    const diagKind = toDiagPlaybackKind(this.activePlaybackKind);
     this.diagnosticsStore.recordPlaybackEnded(diagKind, 'ok');
     this.reportDebugPlayback(diagKind, 'ok');
     if (this.activePlaybackKind === 'reply') {
@@ -7377,7 +7816,6 @@ export class VoiceController {
     this.clearPlaybackWatchdog();
     if (
       !this.playbackActive ||
-      this.activePlaybackKind === 'cue' ||
       !this.activePlaybackId ||
       this.activePlaybackGeneration < 1 ||
       this.settledPlaybackAttemptToken === this.playbackAttemptToken
@@ -7431,7 +7869,6 @@ export class VoiceController {
     this.playbackWatchdogTimer = null;
     if (
       !this.playbackActive ||
-      this.activePlaybackKind === 'cue' ||
       this.wsClient.currentSessionId !== scope.sessionId ||
       this.activePlaybackEpoch !== scope.epoch ||
       this.wsClient.currentEpoch !== scope.epoch ||
@@ -7481,12 +7918,14 @@ export class VoiceController {
     this.playbackFrameCounter.reset();
     this.cueDrainGeneration = 0;
     this.activePlaybackKind = null;
+    this.activePlaybackAutoMutedEligible = false;
     this.activePlaybackMessageIds = [];
     this.activeProactivePlaybackUpdateIds = [];
     this.activePlaybackAttemptId = null;
     this.activePlaybackRendition = null;
     this.activePlaybackFirstFrameAccepted = false;
     this.activePlaybackId = null;
+    this.activePlaybackEpoch = 0;
     this.activePlaybackGeneration = 0;
     this.lastAckedSeq = -1;
     this.committedSeq = -1;
@@ -7992,7 +8431,24 @@ export class VoiceController {
 
     const messageIds = [...rawMessageIds];
     const resolvedText =
-      text || (this.catchupRecap?.recapId === recapId ? this.catchupRecap.text : '');
+      status === 'playing'
+        ? text
+        : text || (this.catchupRecap?.recapId === recapId ? this.catchupRecap.text : '');
+
+    // Never inherit missing playback tuple fields from sameRecap; presentation
+    // confirmation requires explicit (epoch, recap_id, playback_id, generation).
+    const explicitEpoch =
+      typeof msg.epoch === 'number' && Number.isInteger(msg.epoch) && msg.epoch >= 1
+        ? msg.epoch
+        : undefined;
+    const explicitPlaybackId =
+      typeof msg.playback_id === 'string' && msg.playback_id.trim().length > 0
+        ? msg.playback_id.trim()
+        : undefined;
+    const explicitGeneration =
+      typeof msg.generation === 'number' && Number.isInteger(msg.generation) && msg.generation >= 1
+        ? msg.generation
+        : undefined;
 
     this.catchupRecap = {
       recapId,
@@ -8000,6 +8456,9 @@ export class VoiceController {
       text: resolvedText,
       status,
       audioSuppressed: status === 'count_only',
+      ...(explicitEpoch !== undefined ? { epoch: explicitEpoch } : {}),
+      ...(explicitPlaybackId !== undefined ? { playbackId: explicitPlaybackId } : {}),
+      ...(explicitGeneration !== undefined ? { generation: explicitGeneration } : {}),
     };
 
     if (status === 'completed' && messageIds.length > 0) {
@@ -8048,6 +8507,8 @@ export class VoiceController {
       this.clearedRecapIds.add(this.catchupRecap.recapId);
       this.catchupRecap = null;
     }
+    this.presentedRecapKeys.clear();
+    this.lastSentVisible = false;
     this.transitionPlayingReplyCards('interrupted');
     // End any in-flight card play attempts promptly on disconnect.
     for (const [id, state] of Object.entries(this.cardPlayStates)) {
@@ -8078,6 +8539,8 @@ export class VoiceController {
   }
 
   private handleTransportClose(info: VoiceCloseInfo): void {
+    this.outputVerifySeq++;
+    this.pendingGestureClaim = null;
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
     this.connectHelloInterruptionSeq = null;
@@ -8196,6 +8659,7 @@ export class VoiceController {
           audio_ready: false,
           user_hesitating: false,
         });
+        this.lastSentVisible = false;
       } else if (this.awayWhileHidden) {
         this.awayWhileHidden = false;
         if (this.micState === 'mic_off') {
@@ -8206,8 +8670,11 @@ export class VoiceController {
           audio_ready: this.audioReady,
           user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
         });
+        this.lastSentVisible = true;
         // Foreground state is restored; give the Hub fresh proof right away.
         this.syncReadinessAfterVisibility(true);
+        this.visibilityRevision++;
+        this.notify();
       }
       return;
     }
@@ -8224,7 +8691,12 @@ export class VoiceController {
         user_hesitating: this.micState === 'mic_off' ? false : this.lastUserHesitating,
       }
     );
+    this.lastSentVisible = visible;
     this.syncReadinessAfterVisibility(visible);
+    if (visible) {
+      this.visibilityRevision++;
+      this.notify();
+    }
     if (hidden) {
       if (this.hotwordArmed || (this.acquiringMic && this.activeTrigger === 'hotword')) {
         this.disarmHotword('hidden');
@@ -8262,6 +8734,7 @@ export class VoiceController {
    */
   private invalidateReadinessOnOutputLoss(): void {
     this.outputInterruptionSeq++;
+    this.pendingGestureClaim = null;
     // Only an already-armed, renewing tab may auto-rearm after the context
     // recovers; a stale interruption must never arm anything else.
     const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
@@ -8621,6 +9094,23 @@ export class VoiceController {
         this.playbackLeaseAnnouncement = '';
       }
     }
+    if (this.pendingGestureClaim?.claimSent) {
+      const pending = this.pendingGestureClaim;
+      this.pendingGestureClaim = null;
+      const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      if (
+        msg.owner === true &&
+        msg.generation > 0 &&
+        this.wsClient.continuityGranted &&
+        !this.continuityDegraded &&
+        this.outputInterruptionSeq === pending.interruptionSeq &&
+        this.audioReady &&
+        visible &&
+        !this.awayWhileHidden
+      ) {
+        this.proactiveStore().claimListenHere(false);
+      }
+    }
   }
 
   /** Fail-closed ownership state for degraded continuity; drops stale holder evidence. */
@@ -8906,6 +9396,21 @@ export function onVoiceAccountTeardown(listener: () => void): () => void {
   return () => {
     accountTeardownListeners.delete(listener);
   };
+}
+
+function toDiagPlaybackKind(kind: string | null | undefined): DiagPlaybackKind {
+  switch (kind) {
+    case 'cue':
+    case 'reply':
+    case 'receipt':
+    case 'catchup_recap':
+    case 'proactive_digest':
+    case 'proactive_update':
+    case 'proactive_catchup_recap':
+      return kind;
+    default:
+      return 'none';
+  }
 }
 
 function classifyDebugPlaybackEnqueueReason(err: unknown): DebugPlaybackReason | undefined {

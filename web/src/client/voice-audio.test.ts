@@ -15,7 +15,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BrowserVoiceAudioEngine, type VoicePlaybackRenderedMeta } from './voice-audio.js';
+import {
+  BrowserVoiceAudioEngine,
+  PLAYBACK_RESUME_TIMEOUT_MS,
+  VoiceAudioError,
+  type VoicePlaybackRenderedMeta,
+} from './voice-audio.js';
 import { defaultAudioFormat } from './voice-protocol.js';
 
 let nodes: FakeNode[] = [];
@@ -168,6 +173,77 @@ describe('BrowserVoiceAudioEngine playback unlock', () => {
     resolveLate();
     expect(await pending).toBe(false);
     expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('rejects enqueuePlaybackFrame with output_suspended when ctx.resume() hangs past timeout or resolves while still suspended', async () => {
+    vi.useFakeTimers();
+    try {
+      // REPRO-2A: ctx.resume() hangs indefinitely (autoplay-blocked without gesture).
+      const engineHang = new BrowserVoiceAudioEngine();
+      engineHang.unlockPlayback();
+      contexts[0].state = 'suspended';
+      contexts[0].resume = vi.fn(() => new Promise<void>(() => {}));
+
+      const hangPromise = engineHang.enqueuePlaybackFrame(
+        1,
+        0,
+        new Uint8Array(960),
+        defaultAudioFormat(),
+        () => {}
+      );
+      const settledHang = hangPromise.then(
+        () => ({ ok: true as const }),
+        (err: unknown) => ({ ok: false as const, err })
+      );
+      await vi.advanceTimersByTimeAsync(PLAYBACK_RESUME_TIMEOUT_MS);
+      const resHang = await settledHang;
+      expect(resHang.ok).toBe(false);
+      if (!resHang.ok) {
+        expect(resHang.err).toBeInstanceOf(VoiceAudioError);
+        expect((resHang.err as VoiceAudioError).code).toBe('output_suspended');
+      }
+      expect(nodes).toHaveLength(0);
+
+      // REPRO-2B: ctx.resume() resolves while ctx.state remains 'suspended'.
+      const engineStillSuspended = new BrowserVoiceAudioEngine();
+      engineStillSuspended.unlockPlayback();
+      const ctx2 = contexts[1];
+      ctx2.state = 'suspended';
+      ctx2.resume = vi.fn().mockResolvedValue(undefined);
+
+      await expect(
+        engineStillSuspended.enqueuePlaybackFrame(
+          1,
+          0,
+          new Uint8Array(960),
+          defaultAudioFormat(),
+          () => {}
+        )
+      ).rejects.toMatchObject({ name: 'VoiceAudioError', code: 'output_suspended' });
+      expect(nodes).toHaveLength(0);
+
+      // Context suspends mid-worklet load -> must not post frames to suspended worklet.
+      const engineMidLoad = new BrowserVoiceAudioEngine();
+      engineMidLoad.unlockPlayback();
+      const ctx3 = contexts[2];
+      ctx3.state = 'running';
+      ctx3.audioWorklet.addModule = vi.fn().mockImplementation(() => {
+        ctx3.state = 'suspended';
+        return Promise.resolve();
+      });
+      await expect(
+        engineMidLoad.enqueuePlaybackFrame(
+          1,
+          0,
+          new Uint8Array(960),
+          defaultAudioFormat(),
+          () => {}
+        )
+      ).rejects.toMatchObject({ name: 'VoiceAudioError', code: 'output_suspended' });
+      expect(nodes).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

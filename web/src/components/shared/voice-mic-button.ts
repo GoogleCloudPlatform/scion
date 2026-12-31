@@ -296,6 +296,13 @@ export class ScionVoiceMicButton extends LitElement {
   @property({ type: Boolean })
   inertHost = false;
 
+  /**
+   * When true, suppresses the header Stop button because the active Live page
+   * already provides a sticky session-wide Stop control.
+   */
+  @property({ type: Boolean, attribute: 'suppress-stop' })
+  suppressStop = false;
+
   /** Injectable proactive store seam for unit tests; defaults to app singleton. */
   @property({ attribute: false })
   proactiveStore: VoiceProactiveStore | null = null;
@@ -1040,7 +1047,7 @@ export class ScionVoiceMicButton extends LitElement {
     if (p.noProvider) return this.renderNoProvider(p);
     const proactive = this.proactiveState;
     const showProactiveStrip = voiceModeEnabled() && !p.handsFree;
-    const showStop = this.voiceChrome.playbackActive;
+    const showStop = this.voiceChrome.playbackActive && !this.suppressStop;
     const showListenHere =
       this.voiceChrome.connectionState === 'connected' &&
       proactive.allowAnnouncements &&

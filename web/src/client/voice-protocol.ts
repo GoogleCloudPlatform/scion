@@ -421,6 +421,7 @@ export type VoiceSessionCapability =
   | 'play_retry_v1'
   | 'diag_v1'
   | 'catchup_recap_v1'
+  | 'recap_present_ack_v1'
   | 'memory'
   | 'reply_renderer_v1'
   | 'reply_state_v1'
@@ -447,6 +448,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'play_retry_v1',
   'diag_v1',
   'catchup_recap_v1',
+  'recap_present_ack_v1',
   'memory',
   'reply_renderer_v1',
   'reply_state_v1',
@@ -632,12 +634,22 @@ export interface PlaybackClaimMessage {
   action: PlaybackClaimAction;
 }
 
+export interface RecapPresentedMessage {
+  v: 1;
+  type: 'recap.presented';
+  epoch: number;
+  recap_id: string;
+  playback_id: string;
+  generation: number;
+}
+
 export type ClientVoiceMessage =
   | SessionHelloMessage
   | InputStartMessage
   | InputEndMessage
   | PlaybackAckMessage
   | PlaybackClaimMessage
+  | RecapPresentedMessage
   | CardActionMessage
   | DraftActionMessage
   | ActivityUpdateMessage
@@ -988,6 +1000,8 @@ export interface PlaybackStartMessage {
   speech_failed_reason?: string;
   /** Spoken rendition for reply playback (reply_renderer_v1). */
   rendition?: RenditionKind;
+  /** Hub-asserted positive signal that a reply or catchup_recap stream was explicitly user-initiated (ext subprotocol). */
+  user_initiated?: boolean;
 }
 
 export interface PlaybackEndMessage {
@@ -1424,6 +1438,29 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       if (msg.credit_grant !== undefined && msg.credit_grant > 0) {
         out.credit_grant = Math.min(MAX_CREDIT_WINDOW_FRAMES, Math.floor(msg.credit_grant));
       }
+      return JSON.stringify(out);
+    }
+    case 'recap.presented': {
+      const recapId = trimId(msg.recap_id);
+      const playbackId = trimId(msg.playback_id);
+      if (
+        !Number.isInteger(msg.epoch) ||
+        msg.epoch < 1 ||
+        !recapId ||
+        !playbackId ||
+        !Number.isInteger(msg.generation) ||
+        msg.generation < 1
+      ) {
+        throw new Error('Invalid recap.presented parameters');
+      }
+      const out: RecapPresentedMessage = {
+        v: VOICE_PROTOCOL_VERSION,
+        type: 'recap.presented',
+        epoch: msg.epoch,
+        recap_id: recapId,
+        playback_id: playbackId,
+        generation: msg.generation,
+      };
       return JSON.stringify(out);
     }
     case 'playback.claim': {
@@ -2168,6 +2205,9 @@ export function decodeServerMessage(
       }
       if (obj.rendition !== undefined && obj.rendition !== 'summary' && obj.rendition !== 'full') {
         throw new Error('playback.start invalid rendition');
+      }
+      if (obj.user_initiated !== undefined && typeof obj.user_initiated !== 'boolean') {
+        throw new Error('playback.start invalid user_initiated');
       }
       return m;
     }

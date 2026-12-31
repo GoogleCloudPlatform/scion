@@ -3406,6 +3406,9 @@ describe('VoiceController', () => {
         text: 'The garden planner picked basil for the window, mint for the patio, and thyme for the border.',
         status: 'playing',
         audioSuppressed: false,
+        epoch: 1,
+        playbackId: 'pb_recap_1',
+        generation: 1,
       });
       // No card has recap_outcome while still playing, and no card has duplicated captions.
       expect(st.replyCards.every((c) => c.recap_outcome === undefined)).toBe(true);
@@ -3965,8 +3968,24 @@ describe('VoiceController', () => {
         text: 'You have 3 replies waiting from garden planner in the yard project. Select a reply to play it.',
         status: 'count_only',
         audioSuppressed: true,
+        epoch: 1,
       });
       expect(st.replyCards.every((c) => c.recap_outcome === undefined)).toBe(true);
+      expect(
+        controller.confirmCatchupRecapPresented({
+          epoch: 1,
+          recapId: 'recap_cnt',
+          playbackId: '',
+          generation: 0,
+          renderedText:
+            'You have 3 replies waiting from garden planner in the yard project. Select a reply to play it.',
+        })
+      ).toBe(false);
+      const sentRecapPresented = sock.sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((s) => JSON.parse(s) as { type: string })
+        .filter((m) => m.type === 'recap.presented');
+      expect(sentRecapPresented).toHaveLength(0);
       controller.destroyForTests();
     });
 

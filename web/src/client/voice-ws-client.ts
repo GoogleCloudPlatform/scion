@@ -546,6 +546,7 @@ export class VoiceWSClient {
   private playRetryV1 = false;
   private diagV1 = false;
   private catchupRecapV1 = false;
+  private recapPresentAckV1 = false;
   private replyRendererV1 = false;
   private replyStateV1 = false;
   private spokenConfirm = false;
@@ -611,6 +612,15 @@ export class VoiceWSClient {
   /** True only when the Hub echoed the catchup_recap_v1 capability for this session. */
   get catchupRecapGranted(): boolean {
     return this.catchupRecapV1;
+  }
+
+  /** True only when the Hub granted recap_present_ack_v1 for the current epoch on ext subprotocol. */
+  get recapPresentAckGranted(): boolean {
+    return (
+      this.recapPresentAckV1 &&
+      this.catchupRecapV1 &&
+      this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL
+    );
   }
 
   /** True only when the Hub echoed the reply_renderer_v1 capability for this session. */
@@ -774,6 +784,7 @@ export class VoiceWSClient {
     this.lastFatalError = undefined;
     this.lastCloseReason = undefined;
     this.diagV1 = false;
+    this.recapPresentAckV1 = false;
     this.supportRef = null;
     this.clientInitiatedClose = false;
     const requestedCapabilities = this.getCapabilities();
@@ -794,7 +805,8 @@ export class VoiceWSClient {
       requestedCaps.includes('continuity') ||
       requestedCaps.includes(DEBUG_TRANSCRIPT_CAPABILITY) ||
       requestedCaps.includes('proactive_catchup_recap_v1') ||
-      requestedCaps.includes('app_readiness_ack_v1')
+      requestedCaps.includes('app_readiness_ack_v1') ||
+      requestedCaps.includes('recap_present_ack_v1')
         ? [...VOICE_WS_EXT_SUBPROTOCOLS]
         : [...VOICE_WS_SUBPROTOCOLS];
     let socket: WebSocket;
@@ -822,6 +834,9 @@ export class VoiceWSClient {
       // (proactive_catchup_recap_v1 requires proactive; app_readiness_ack_v1 also requires app_readiness_v1).
       const capabilities = rawCapabilities.filter((c) => {
         if (c === DEBUG_TRANSCRIPT_CAPABILITY) return isExtSubprotocol;
+        if (c === 'recap_present_ack_v1') {
+          return isExtSubprotocol && rawCapabilities.includes('catchup_recap_v1');
+        }
         if (c === 'proactive_catchup_recap_v1') return isExtSubprotocol && hasProactive;
         if (c === 'app_readiness_ack_v1') {
           return isExtSubprotocol && hasProactive && hasAppReadiness;
@@ -934,6 +949,7 @@ export class VoiceWSClient {
       this.replyRendererV1 = false;
       this.replyStateV1 = false;
       this.diagV1 = false;
+      this.recapPresentAckV1 = false;
       this.supportRef = null;
       this.grantedCapabilities = [];
       this.settleAllPendingReadinessAcks(false);
@@ -1001,6 +1017,7 @@ export class VoiceWSClient {
     this.replyRendererV1 = false;
     this.replyStateV1 = false;
     this.diagV1 = false;
+    this.recapPresentAckV1 = false;
     this.supportRef = null;
     this.lastCloseReason = undefined;
     this.clientInitiatedClose = false;
@@ -1282,6 +1299,31 @@ export class VoiceWSClient {
   }
 
   /**
+   * Confirms that the active mounted visible Voice page committed the matching
+   * playing catch-up recap banner to the DOM. Strictly content-free and gated
+   * on per-epoch `recap_present_ack_v1` negotiation.
+   */
+  sendRecapPresented(
+    epoch: number,
+    recapId: string,
+    playbackId: string,
+    generation: number
+  ): boolean {
+    if (!this.isReady() || !this.recapPresentAckGranted) return false;
+    if (!Number.isInteger(epoch) || epoch < 1 || epoch !== this.epoch) return false;
+    if (!recapId || !playbackId || !Number.isInteger(generation) || generation < 1) return false;
+    if (generation < this.activePlaybackGeneration) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'recap.presented',
+      epoch,
+      recap_id: recapId,
+      playback_id: playbackId,
+      generation,
+    });
+  }
+
+  /**
    * Records a rendered playback frame and sends batched playback.ack progress
    * messages (or immediate completion/interruption acks) to pace the Hub's
    * bounded credit window.
@@ -1404,6 +1446,10 @@ export class VoiceWSClient {
       this.playRetryV1 = msg.play_retry_v1 === true;
       this.diagV1 = msg.diag_v1 === true;
       this.catchupRecapV1 = msg.catchup_recap_v1 === true;
+      this.recapPresentAckV1 =
+        this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL &&
+        this.catchupRecapV1 &&
+        grantedCaps.includes('recap_present_ack_v1');
       this.replyRendererV1 =
         msg.reply_renderer_v1 === true || grantedCaps.includes('reply_renderer_v1');
       this.replyStateV1 = grantedCaps.includes('reply_state_v1');

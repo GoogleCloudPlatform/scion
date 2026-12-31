@@ -350,7 +350,9 @@ describe('Live feed presentation', () => {
     const root = el.shadowRoot!;
     expect(root.querySelector('[data-reply-card="reply_a"]')).not.toBeNull();
     expect(root.querySelector('[data-reply-card="reply_b"]')).not.toBeNull();
-    expect(root.querySelector('[data-pending-heading]')!.textContent).toContain('(2)');
+    expect(root.querySelector('[data-interactions-pending-jump]')!.textContent).toContain(
+      '2 pending'
+    );
   });
 
   it('gives same-recipient, same-minute history entries unique accessible names', async () => {
@@ -403,7 +405,7 @@ describe('Live feed presentation', () => {
     send(sockets[0], warn(1));
     await el.updateComplete;
     expect(root.querySelector('[data-feed-history]')).toBeNull();
-    expect(root.activeElement).toBe(root.querySelector('[data-pending-heading]'));
+    expect(root.activeElement).toBe(root.querySelector('[data-interactions-heading]'));
   });
 
   it('keeps focus and expansion on an ordinary arrival and never steals focus elsewhere', async () => {
@@ -420,7 +422,7 @@ describe('Live feed presentation', () => {
     expect(root.activeElement).toBe(summary);
     expect(root.querySelector<HTMLDetailsElement>('[data-feed-history]')!.open).toBe(true);
     // Focus elsewhere is left alone when History changes.
-    const other = root.querySelector<HTMLElement>('[data-pending-heading]')!;
+    const other = root.querySelector<HTMLElement>('[data-interactions-heading]')!;
     other.focus();
     send(sockets[0], warn(2));
     await el.updateComplete;
@@ -481,7 +483,7 @@ describe('Live feed presentation', () => {
     // History emptied, focus returned to stable heading, announcement spoken, zero deletion calls.
     expect(sections(root).history).toBeNull();
     expect(fetchMock.mock.calls.length).toBe(fetchCallsBefore);
-    expect(root.activeElement).toBe(root.querySelector('[data-pending-heading]'));
+    expect(root.activeElement).toBe(root.querySelector('[data-interactions-heading]'));
     expect(root.querySelector('[data-feed-history-announcer]')!.textContent!.trim()).toBe(
       'Cleared completed history on this device.'
     );
