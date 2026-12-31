@@ -2293,5 +2293,132 @@ class TestCodexAuthFilePreserve(unittest.TestCase):
                     self.assertEqual(json.loads(f.read())["access_token"], "valid-staged")
 
 
+class WorkspaceTrustProvisionTest(unittest.TestCase):
+    """Verify provision() marks ctx.workspace trusted in ~/.codex/config.toml."""
+
+    def _run_provision(
+        self,
+        home: str,
+        agent_workspace: str | None,
+        *,
+        seed_config: bool = True,
+    ) -> dict[str, Any]:
+        bundle = os.path.join(home, ".scion", "harness")
+        inputs = os.path.join(bundle, "inputs")
+        secrets = os.path.join(bundle, "secrets")
+        os.makedirs(inputs, exist_ok=True)
+        os.makedirs(secrets, exist_ok=True)
+
+        key_path = os.path.join(secrets, "OPENAI_API_KEY")
+        with open(key_path, "w", encoding="utf-8") as f:
+            f.write("sk-test-key")
+        with open(os.path.join(inputs, "auth-candidates.json"), "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "env_vars": ["OPENAI_API_KEY"],
+                    "env_secret_files": {"OPENAI_API_KEY": key_path},
+                },
+                f,
+            )
+
+        codex_dir = os.path.join(home, ".codex")
+        os.makedirs(codex_dir, exist_ok=True)
+        config_path = os.path.join(codex_dir, "config.toml")
+        if seed_config:
+            seed_path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "home",
+                ".codex",
+                "config.toml",
+            )
+            with open(seed_path, "r", encoding="utf-8") as src, open(
+                config_path, "w", encoding="utf-8"
+            ) as dst:
+                dst.write(src.read())
+
+        manifest: dict[str, Any] = {
+            "harness_bundle_dir": bundle,
+            "harness_config": {},
+        }
+        if agent_workspace is not None:
+            manifest["agent_workspace"] = agent_workspace
+
+        with temporary_home(home):
+            ctx = scion_harness.ProvisionContext("codex", manifest)
+            provision.provision(ctx)
+
+        with open(config_path, "rb") as f:
+            return tomllib.load(f)
+
+    def test_provision_pretrusts_non_default_agent_workspace(self) -> None:
+        ws = "/repo-root/.scion-worktrees/agent-1"
+        with tempfile.TemporaryDirectory() as tmp:
+            data = self._run_provision(tmp, agent_workspace=ws, seed_config=True)
+
+        self.assertEqual(data["projects"][ws]["trust_level"], "trusted")
+        self.assertEqual(data["projects"]["/workspace"]["trust_level"], "trusted")
+
+    def test_provision_defaults_to_workspace_when_manifest_omits_agent_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data = self._run_provision(tmp, agent_workspace=None, seed_config=False)
+
+        self.assertEqual(data["projects"]["/workspace"]["trust_level"], "trusted")
+
+    def test_ensure_workspace_trust_is_idempotent_and_preserves_other_projects(self) -> None:
+        ws = "/repo-root/.scion-worktrees/agent-2"
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+            codex_dir = os.path.join(tmp, ".codex")
+            os.makedirs(codex_dir, exist_ok=True)
+            config_path = os.path.join(codex_dir, "config.toml")
+            with open(config_path, "w", encoding="utf-8") as f:
+                f.write(
+                    '[projects."/other/repo"]\n'
+                    'trust_level = "trusted"\n'
+                )
+
+            ctx = scion_harness.ProvisionContext(
+                "codex",
+                {"harness_bundle_dir": tmp, "harness_config": {}, "agent_workspace": ws},
+            )
+            provision._ensure_workspace_trust(ctx)
+            with open(config_path, "r", encoding="utf-8") as f:
+                after_first = f.read()
+
+            provision._ensure_workspace_trust(ctx)
+            with open(config_path, "r", encoding="utf-8") as f:
+                after_second = f.read()
+
+            data = tomllib.loads(after_second)
+
+        self.assertEqual(after_first, after_second)
+        self.assertEqual(data["projects"][ws]["trust_level"], "trusted")
+        self.assertEqual(data["projects"]["/other/repo"]["trust_level"], "trusted")
+
+    def test_ensure_workspace_trust_replaces_untrusted_entry_for_workspace(self) -> None:
+        ws = "/repo-root/.scion-worktrees/agent-3"
+        with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
+            codex_dir = os.path.join(tmp, ".codex")
+            os.makedirs(codex_dir, exist_ok=True)
+            config_path = os.path.join(codex_dir, "config.toml")
+            with open(config_path, "w", encoding="utf-8") as f:
+                f.write(
+                    '[projects."/other/repo"]\n'
+                    'trust_level = "untrusted"\n\n'
+                    f'[projects."{ws}"]\n'
+                    'trust_level = "untrusted"\n'
+                )
+
+            ctx = scion_harness.ProvisionContext(
+                "codex",
+                {"harness_bundle_dir": tmp, "harness_config": {}, "agent_workspace": ws},
+            )
+            provision._ensure_workspace_trust(ctx)
+            with open(config_path, "rb") as f:
+                data = tomllib.load(f)
+
+        self.assertEqual(data["projects"][ws]["trust_level"], "trusted")
+        self.assertEqual(data["projects"]["/other/repo"]["trust_level"], "untrusted")
+
+
 if __name__ == "__main__":
     unittest.main()
