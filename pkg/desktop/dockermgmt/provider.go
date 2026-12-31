@@ -207,6 +207,133 @@ func (p *Provider) Inventory(ctx context.Context) ([]desktop.ManagementInventory
 	return out, nil
 }
 
+type containerLifecycleState int
+
+const (
+	containerStateInvalid containerLifecycleState = iota
+	containerStateCreated
+	containerStateRunning
+	containerStateStopped
+)
+
+func classifyContainerState(status string, running bool) containerLifecycleState {
+	switch status {
+	case "created":
+		if !running {
+			return containerStateCreated
+		}
+		return containerStateInvalid
+	case "running":
+		if running {
+			return containerStateRunning
+		}
+		return containerStateInvalid
+	case "exited", "dead":
+		if !running {
+			return containerStateStopped
+		}
+		return containerStateInvalid
+	default:
+		return containerStateInvalid
+	}
+}
+
+func (p *Provider) buildBaseStatus(info *containerInspect, state containerLifecycleState) desktop.ManagementInstanceStatus {
+	inc, _ := strconv.ParseInt(info.Config.Labels[LabelIncarnation], 10, 64)
+	return desktop.ManagementInstanceStatus{
+		InstanceID:   info.ID,
+		AllocationID: info.Config.Labels[LabelAllocationID],
+		DesktopID:    info.Config.Labels[LabelDesktopID],
+		ProjectID:    info.Config.Labels[LabelProjectID],
+		Incarnation:  inc,
+		OperationID:  info.Config.Labels[LabelOperationID],
+		Name:         info.Config.Labels[LabelName],
+		Present:      true,
+		Running:      state == containerStateRunning,
+	}
+}
+
+func (p *Provider) matchesCreateIdentity(info *containerInspect, expectedID string, req desktop.ManagementCreateRequest) bool {
+	if info == nil || info.ID == "" {
+		return false
+	}
+	if expectedID != "" && info.ID != expectedID {
+		return false
+	}
+	inc, err := strconv.ParseInt(info.Config.Labels[LabelIncarnation], 10, 64)
+	if err != nil {
+		return false
+	}
+	return info.Image == p.cfg.ImageID &&
+		info.Config.Labels[LabelManaged] == "true" &&
+		info.Config.Labels[LabelRunID] == p.cfg.RunID &&
+		info.Config.Labels[LabelProjectID] == req.ProjectID &&
+		info.Config.Labels[LabelDesktopID] == req.DesktopID &&
+		info.Config.Labels[LabelAllocationID] == req.AllocationID &&
+		info.Config.Labels[LabelOperationID] == req.OperationID &&
+		inc == req.Incarnation
+}
+
+func (p *Provider) probeRunningReadiness(ctx context.Context, instanceID string, st *desktop.ManagementInstanceStatus) error {
+	// Read-only exec 1 as 10002:10002: verify display alias + Sway tree + /proc/<pid>/status.
+	svcOut, _, svcExit, err := p.client.runExecAttached(ctx, instanceID, execCreateRequest{
+		User: serviceUserSpec,
+		Env: []string{
+			"HOME=/home/scion-capture",
+			"XDG_RUNTIME_DIR=/run/user/10002",
+		},
+		Cmd: []string{"/usr/bin/python3", "-c", serviceInspectScript},
+	})
+	if err != nil {
+		return fmt.Errorf("service inspect exec: %w", err)
+	}
+	if svcExit != 0 {
+		return fmt.Errorf("service inspect exec exited with status %d", svcExit)
+	}
+	svcRes, err := parseServiceInspect(svcOut)
+	if err != nil {
+		return err
+	}
+
+	// Collect candidate mapped PIDs for read-only exec 2 as 10001:10003.
+	var procRes appProcInspectResult
+	if svcRes.DisplayReady && svcRes.SwayIPCOK && len(svcRes.Nodes) > 0 {
+		pidStrs := make([]string, 0, len(svcRes.Nodes))
+		seen := make(map[int]struct{}, len(svcRes.Nodes))
+		for _, n := range svcRes.Nodes {
+			if n.PID > 0 {
+				if _, ok := seen[n.PID]; !ok {
+					seen[n.PID] = struct{}{}
+					pidStrs = append(pidStrs, strconv.Itoa(n.PID))
+				}
+			}
+		}
+		if len(pidStrs) > 0 {
+			appOut, _, appExit, err := p.client.runExecAttached(ctx, instanceID, execCreateRequest{
+				User: appUserSpec,
+				Env: []string{
+					"HOME=/home/desktop",
+					"XDG_RUNTIME_DIR=/run/user/10001",
+				},
+				Cmd: []string{"/usr/bin/python3", "-c", appProcInspectScript, strings.Join(pidStrs, ",")},
+			})
+			if err != nil {
+				return fmt.Errorf("app proc inspect exec: %w", err)
+			}
+			if appExit != 0 {
+				return fmt.Errorf("app proc inspect exec exited with status %d", appExit)
+			}
+			procRes, err = parseAppProcInspect(appOut)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	st.ProtectedDisplayReady, st.NonRootApp, st.InteractiveAppRunning, st.ReasonCode = evaluateInspection(svcRes, procRes)
+	return nil
+}
+
 // Inspect performs an exact-instance observation of instanceID: verifies the
 // exact container ID, pinned immutable image ID, identity labels, protected
 // Wayland display alias, Sway window tree, and live non-root UID 10001
@@ -230,18 +357,8 @@ func (p *Provider) Inspect(ctx context.Context, instanceID string) (desktop.Mana
 		return desktop.ManagementInstanceStatus{}, err
 	}
 
-	inc, _ := strconv.ParseInt(info.Config.Labels[LabelIncarnation], 10, 64)
-	st := desktop.ManagementInstanceStatus{
-		InstanceID:   info.ID,
-		AllocationID: info.Config.Labels[LabelAllocationID],
-		DesktopID:    info.Config.Labels[LabelDesktopID],
-		ProjectID:    info.Config.Labels[LabelProjectID],
-		Incarnation:  inc,
-		OperationID:  info.Config.Labels[LabelOperationID],
-		Name:         info.Config.Labels[LabelName],
-		Present:      true,
-		Running:      info.State.Running,
-	}
+	state := classifyContainerState(info.State.Status, info.State.Running)
+	st := p.buildBaseStatus(info, state)
 
 	// Verify exact immutable ID, managed marker, run scope, and pinned immutable image ID.
 	if info.ID != instanceID ||
@@ -251,67 +368,14 @@ func (p *Provider) Inspect(ctx context.Context, instanceID string) (desktop.Mana
 		st.ReasonCode = desktop.ReasonIdentityMismatch
 		return st, nil
 	}
-	if !info.State.Running {
+	if state != containerStateRunning {
 		st.ReasonCode = desktop.ReasonInstanceNotRunning
 		return st, nil
 	}
 
-	// Read-only exec 1 as 10002:10002: verify display alias + Sway tree + /proc/<pid>/status.
-	svcOut, _, svcExit, err := p.client.runExecAttached(inspCtx, instanceID, execCreateRequest{
-		User: serviceUserSpec,
-		Env: []string{
-			"HOME=/home/scion-capture",
-			"XDG_RUNTIME_DIR=/run/user/10002",
-		},
-		Cmd: []string{"/usr/bin/python3", "-c", serviceInspectScript},
-	})
-	if err != nil {
-		return desktop.ManagementInstanceStatus{}, fmt.Errorf("service inspect exec: %w", err)
-	}
-	if svcExit != 0 {
-		return desktop.ManagementInstanceStatus{}, fmt.Errorf("service inspect exec exited with status %d", svcExit)
-	}
-	svcRes, err := parseServiceInspect(svcOut)
-	if err != nil {
+	if err := p.probeRunningReadiness(inspCtx, instanceID, &st); err != nil {
 		return desktop.ManagementInstanceStatus{}, err
 	}
-
-	// Collect candidate mapped PIDs for read-only exec 2 as 10001:10003.
-	var procRes appProcInspectResult
-	if svcRes.DisplayReady && svcRes.SwayIPCOK && len(svcRes.Nodes) > 0 {
-		pidStrs := make([]string, 0, len(svcRes.Nodes))
-		seen := make(map[int]struct{}, len(svcRes.Nodes))
-		for _, n := range svcRes.Nodes {
-			if n.PID > 0 {
-				if _, ok := seen[n.PID]; !ok {
-					seen[n.PID] = struct{}{}
-					pidStrs = append(pidStrs, strconv.Itoa(n.PID))
-				}
-			}
-		}
-		if len(pidStrs) > 0 {
-			appOut, _, appExit, err := p.client.runExecAttached(inspCtx, instanceID, execCreateRequest{
-				User: appUserSpec,
-				Env: []string{
-					"HOME=/home/desktop",
-					"XDG_RUNTIME_DIR=/run/user/10001",
-				},
-				Cmd: []string{"/usr/bin/python3", "-c", appProcInspectScript, strings.Join(pidStrs, ",")},
-			})
-			if err != nil {
-				return desktop.ManagementInstanceStatus{}, fmt.Errorf("app proc inspect exec: %w", err)
-			}
-			if appExit != 0 {
-				return desktop.ManagementInstanceStatus{}, fmt.Errorf("app proc inspect exec exited with status %d", appExit)
-			}
-			procRes, err = parseAppProcInspect(appOut)
-			if err != nil {
-				return desktop.ManagementInstanceStatus{}, err
-			}
-		}
-	}
-
-	st.ProtectedDisplayReady, st.NonRootApp, st.InteractiveAppRunning, st.ReasonCode = evaluateInspection(svcRes, procRes)
 	return st, nil
 }
 
@@ -417,7 +481,7 @@ func (p *Provider) Create(ctx context.Context, req desktop.ManagementCreateReque
 		}
 	}
 
-	return p.waitForMappedApp(createCtx, containerID, req)
+	return p.waitForMappedApp(createCtx, containerID, req, false)
 }
 
 func (p *Provider) observeConflictingContainer(ctx context.Context, name string, req desktop.ManagementCreateRequest) (desktop.ManagementInstanceStatus, error) {
@@ -426,10 +490,12 @@ func (p *Provider) observeConflictingContainer(ctx context.Context, name string,
 	if err != nil {
 		return desktop.ManagementInstanceStatus{}, fmt.Errorf("%w: inventory after name conflict: %v", desktop.ErrProviderUnconfirmed, err)
 	}
+	var matchedEntry *desktop.ManagementInventoryEntry
 	matches := 0
-	for _, e := range entries {
-		if e.AllocationID == req.AllocationID {
+	for i := range entries {
+		if entries[i].AllocationID == req.AllocationID {
 			matches++
+			matchedEntry = &entries[i]
 		}
 	}
 	if matches > 1 {
@@ -440,24 +506,30 @@ func (p *Provider) observeConflictingContainer(ctx context.Context, name string,
 	if err != nil {
 		return desktop.ManagementInstanceStatus{}, fmt.Errorf("%w: inspect conflicting container: %v", desktop.ErrProviderUnconfirmed, err)
 	}
-	if info.ID == "" {
-		return desktop.ManagementInstanceStatus{}, fmt.Errorf("%w: conflicting container has empty ID", desktop.ErrProviderUnconfirmed)
-	}
-	inc, err := strconv.ParseInt(info.Config.Labels[LabelIncarnation], 10, 64)
-	if err != nil ||
-		info.Image != p.cfg.ImageID ||
-		info.Config.Labels[LabelManaged] != "true" ||
-		info.Config.Labels[LabelRunID] != p.cfg.RunID ||
-		info.Config.Labels[LabelProjectID] != req.ProjectID ||
-		info.Config.Labels[LabelDesktopID] != req.DesktopID ||
-		info.Config.Labels[LabelAllocationID] != req.AllocationID ||
-		info.Config.Labels[LabelOperationID] != req.OperationID ||
-		inc != req.Incarnation {
+	if !p.matchesCreateIdentity(info, "", req) {
 		return desktop.ManagementInstanceStatus{}, fmt.Errorf("%w: conflicting container %s has mismatched identity or image", desktop.ErrProviderUnconfirmed, info.ID)
 	}
+	if matchedEntry != nil && matchedEntry.InstanceID != info.ID {
+		return desktop.ManagementInstanceStatus{}, fmt.Errorf("%w: conflicting container ID changed from inventory %s to name inspect %s", desktop.ErrProviderUnconfirmed, matchedEntry.InstanceID, info.ID)
+	}
 
-	// Inspection ONLY: never launch an app on a conflicting container.
-	return p.waitForMappedApp(ctx, info.ID, req)
+	initState := classifyContainerState(info.State.Status, info.State.Running)
+	st := p.buildBaseStatus(info, initState)
+	switch initState {
+	case containerStateCreated:
+		if matchedEntry != nil && matchedEntry.Running {
+			st.ReasonCode = desktop.ReasonInstanceNotRunning
+			return st, fmt.Errorf("%w: conflicting container %s regressed from running to created (%s)", desktop.ErrProviderUnconfirmed, info.ID, st.ReasonCode)
+		}
+		// Inspection ONLY: never start the container or launch an app on a conflicting container.
+		return p.waitForMappedApp(ctx, info.ID, req, true)
+	case containerStateRunning:
+		// Inspection ONLY: already observed running, so created is never permitted hereafter.
+		return p.waitForMappedApp(ctx, info.ID, req, false)
+	default:
+		st.ReasonCode = desktop.ReasonInstanceNotRunning
+		return st, fmt.Errorf("%w: conflicting container %s is not running (%s)", desktop.ErrProviderUnconfirmed, info.ID, st.ReasonCode)
+	}
 }
 
 func (p *Provider) waitForProtectedDisplay(ctx context.Context, containerID string) error {
@@ -473,7 +545,7 @@ func (p *Provider) waitForProtectedDisplay(ctx context.Context, containerID stri
 			if waitCtx.Err() != nil {
 				return fmt.Errorf("protected display wait timed out: %w", waitCtx.Err())
 			}
-		} else if !info.State.Running {
+		} else if classifyContainerState(info.State.Status, info.State.Running) != containerStateRunning {
 			return fmt.Errorf("container %s exited before protected display became ready", containerID)
 		} else {
 			svcOut, _, exitCode, execErr := p.client.runExecAttached(waitCtx, containerID, execCreateRequest{
@@ -499,34 +571,85 @@ func (p *Provider) waitForProtectedDisplay(ctx context.Context, containerID stri
 	}
 }
 
-func (p *Provider) waitForMappedApp(ctx context.Context, containerID string, req desktop.ManagementCreateRequest) (desktop.ManagementInstanceStatus, error) {
+func (p *Provider) waitForMappedApp(ctx context.Context, containerID string, req desktop.ManagementCreateRequest, allowPendingCreated bool) (desktop.ManagementInstanceStatus, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, p.cfg.AppMapTimeout)
 	defer cancel()
 
 	ticker := time.NewTicker(p.cfg.PollInterval)
 	defer ticker.Stop()
 
+	seenRunning := !allowPendingCreated
 	var lastStatus desktop.ManagementInstanceStatus
 	lastStatus.InstanceID = containerID
 	var lastErr error
 
 	for {
-		st, err := p.Inspect(waitCtx, containerID)
-		if err == nil {
-			lastStatus = st
-			if st.Present && st.Running && st.NonRootApp && st.ProtectedDisplayReady && st.InteractiveAppRunning &&
-				st.InstanceID == containerID &&
-				st.ProjectID == req.ProjectID && st.DesktopID == req.DesktopID &&
-				st.AllocationID == req.AllocationID && st.OperationID == req.OperationID &&
-				st.Incarnation == req.Incarnation {
-				return st, nil
-			}
-			if !st.Present || !st.Running {
+		inspCtx, inspCancel := context.WithTimeout(waitCtx, p.cfg.InspectTimeout)
+		info, err := p.client.inspectContainer(inspCtx, containerID)
+		if err != nil {
+			inspCancel()
+			if isStatus(err, http.StatusNotFound) {
+				st := desktop.ManagementInstanceStatus{
+					InstanceID: containerID,
+					Present:    false,
+					ReasonCode: desktop.ReasonInstanceAbsent,
+				}
 				return st, fmt.Errorf("%w: container %s is not running (%s)", desktop.ErrProviderUnconfirmed, containerID, st.ReasonCode)
 			}
-			lastErr = fmt.Errorf("reason=%s", st.ReasonCode)
-		} else {
+			if waitCtx.Err() != nil {
+				return lastStatus, fmt.Errorf("%w: interactive app not mapped for %s: %v", desktop.ErrProviderUnconfirmed, containerID, waitCtx.Err())
+			}
 			lastErr = err
+		} else {
+			state := classifyContainerState(info.State.Status, info.State.Running)
+			st := p.buildBaseStatus(info, state)
+			lastStatus = st
+
+			// Validate exact requested identity before any readiness exec or state transition.
+			if !p.matchesCreateIdentity(info, containerID, req) {
+				inspCancel()
+				st.ReasonCode = desktop.ReasonIdentityMismatch
+				return st, fmt.Errorf("%w: container %s identity mismatch (%s)", desktop.ErrProviderUnconfirmed, containerID, st.ReasonCode)
+			}
+
+			switch state {
+			case containerStateCreated:
+				inspCancel()
+				st.ReasonCode = desktop.ReasonInstanceNotRunning
+				if !allowPendingCreated || seenRunning {
+					return st, fmt.Errorf("%w: container %s is not running (%s)", desktop.ErrProviderUnconfirmed, containerID, st.ReasonCode)
+				}
+				lastStatus = st
+				lastErr = fmt.Errorf("reason=%s", st.ReasonCode)
+
+			case containerStateRunning:
+				// Latch verified running state before readiness probes so a probe error
+				// cannot forget that the container has already been observed running.
+				seenRunning = true
+				probeErr := p.probeRunningReadiness(inspCtx, containerID, &st)
+				inspCancel()
+				if probeErr != nil {
+					if waitCtx.Err() != nil {
+						return lastStatus, fmt.Errorf("%w: interactive app not mapped for %s: %v", desktop.ErrProviderUnconfirmed, containerID, waitCtx.Err())
+					}
+					lastErr = probeErr
+				} else {
+					lastStatus = st
+					if st.Present && st.Running && st.NonRootApp && st.ProtectedDisplayReady && st.InteractiveAppRunning &&
+						st.InstanceID == containerID &&
+						st.ProjectID == req.ProjectID && st.DesktopID == req.DesktopID &&
+						st.AllocationID == req.AllocationID && st.OperationID == req.OperationID &&
+						st.Incarnation == req.Incarnation {
+						return st, nil
+					}
+					lastErr = fmt.Errorf("reason=%s", st.ReasonCode)
+				}
+
+			default:
+				inspCancel()
+				st.ReasonCode = desktop.ReasonInstanceNotRunning
+				return st, fmt.Errorf("%w: container %s is not running (%s)", desktop.ErrProviderUnconfirmed, containerID, st.ReasonCode)
+			}
 		}
 
 		select {

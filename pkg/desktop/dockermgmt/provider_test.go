@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -45,6 +46,7 @@ type mockContainer struct {
 	cmd           []string
 	labels        map[string]string
 	hostConfig    containerHostConfig
+	status        string
 	running       bool
 	svcInspect    serviceInspectResult
 	appInspect    appProcInspectResult
@@ -72,6 +74,7 @@ type mockDockerEngine struct {
 	createStatus int // optional forced status on POST /containers/create
 	delay        time.Duration
 	deleteCalls  []string
+	startCalls   int
 	totalExecs   int
 	appExecCalls int
 	onAppExec    func(c *mockContainer)
@@ -203,9 +206,13 @@ func (m *mockDockerEngine) handleList(w http.ResponseWriter, r *http.Request) {
 		if !match {
 			continue
 		}
-		state := "exited"
-		if c.running {
-			state = "running"
+		state := c.status
+		if state == "" {
+			if c.running {
+				state = "running"
+			} else {
+				state = "exited"
+			}
 		}
 		out = append(out, containerSummary{
 			ID:      c.id,
@@ -254,6 +261,7 @@ func (m *mockDockerEngine) handleCreate(w http.ResponseWriter, r *http.Request) 
 		cmd:        req.Cmd,
 		labels:     labels,
 		hostConfig: req.HostConfig,
+		status:     "created",
 		running:    false,
 		svcInspect: serviceInspectResult{DisplayReady: true, SwayIPCOK: true},
 	}
@@ -289,11 +297,7 @@ func (m *mockDockerEngine) handleInspect(w http.ResponseWriter, idOrName string)
 	resp.Image = c.image
 	resp.Name = "/" + c.name
 	resp.State.Running = c.running
-	if c.running {
-		resp.State.Status = "running"
-	} else {
-		resp.State.Status = "exited"
-	}
+	resp.State.Status = c.status
 	resp.Config.Image = c.image
 	resp.Config.User = c.user
 	resp.Config.Labels = c.labels
@@ -308,7 +312,9 @@ func (m *mockDockerEngine) handleStart(w http.ResponseWriter, id string) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	c.status = "running"
 	c.running = true
+	m.startCalls++
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -575,6 +581,7 @@ func TestCreate_NameConflict_ObserverInspectsOnlyAndRejectsMismatch(t *testing.T
 			id:      dupID,
 			name:    "rogue-dup",
 			image:   testPinnedImageID,
+			status:  "running",
 			running: true,
 			labels: map[string]string{
 				LabelManaged:      "true",
@@ -628,6 +635,7 @@ func TestCreate_ConcurrentDuplicateAttempts_SingleAppLaunch(t *testing.T) {
 	}
 	eng.mu.Lock()
 	assert.Len(t, eng.containers, 1)
+	assert.Equal(t, 1, eng.startCalls, "only the winning container creator may start the container")
 	assert.Equal(t, 1, eng.appExecCalls, "only the winning container creator may launch foot")
 	eng.mu.Unlock()
 }
@@ -818,6 +826,7 @@ func TestInventory_LightweightAndScopedToRunID(t *testing.T) {
 		id:      otherID,
 		name:    "other-run",
 		image:   testPinnedImageID,
+		status:  "running",
 		running: true,
 		labels: map[string]string{
 			LabelManaged:      "true",
@@ -967,4 +976,1023 @@ func TestOwnershipGuards_RequireManagedLabel(t *testing.T) {
 	eng.mu.Lock()
 	assert.Empty(t, eng.deleteCalls)
 	eng.mu.Unlock()
+}
+
+type recordedHTTPCall struct {
+	Method string
+	Path   string
+	Status int
+	Body   []byte
+}
+
+type testRecordingTransport struct {
+	base    http.RoundTripper
+	mu      sync.Mutex
+	calls   []recordedHTTPCall
+	onAfter func(method, path string, status int, body []byte)
+}
+
+func (rt *testRecordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	body, rerr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if rerr != nil {
+		return nil, rerr
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+
+	rt.mu.Lock()
+	rt.calls = append(rt.calls, recordedHTTPCall{
+		Method: req.Method,
+		Path:   req.URL.Path,
+		Status: resp.StatusCode,
+		Body:   append([]byte(nil), body...),
+	})
+	cb := rt.onAfter
+	rt.mu.Unlock()
+
+	if cb != nil {
+		cb(req.Method, req.URL.Path, resp.StatusCode, body)
+	}
+	return resp, nil
+}
+
+func (rt *testRecordingTransport) snapshot() []recordedHTTPCall {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	out := make([]recordedHTTPCall, len(rt.calls))
+	copy(out, rt.calls)
+	return out
+}
+
+func TestCreate_ConflictObserver_PreStartCreated_DeterministicRecovery(t *testing.T) {
+	eng := newMockDockerEngine(t)
+	req := testCreateReq()
+	expectedName := ContainerName("run-1", req.AllocationID)
+
+	createdCh := make(chan string, 1)
+	releaseStartCh := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseStart := func() { releaseOnce.Do(func() { close(releaseStartCh) }) }
+
+	var (
+		sawListCreated         bool
+		sawNameInspectCreated  bool
+		sawExactInspectCreated bool
+		obsMu                  sync.Mutex
+	)
+
+	winnerRT := &testRecordingTransport{base: eng.srv.Client().Transport}
+	observerRT := &testRecordingTransport{
+		base: eng.srv.Client().Transport,
+		onAfter: func(method, path string, status int, body []byte) {
+			if method != http.MethodGet || status != http.StatusOK {
+				return
+			}
+			if strings.HasSuffix(path, "/containers/json") {
+				var list []containerSummary
+				if json.Unmarshal(body, &list) == nil && len(list) == 1 && list[0].State == "created" {
+					obsMu.Lock()
+					sawListCreated = true
+					obsMu.Unlock()
+				}
+				return
+			}
+			if strings.HasSuffix(path, "/json") {
+				var insp containerInspect
+				if json.Unmarshal(body, &insp) == nil && insp.State.Status == "created" && !insp.State.Running {
+					obsMu.Lock()
+					if strings.Contains(path, "/containers/"+expectedName+"/json") {
+						sawNameInspectCreated = true
+					} else if insp.ID != "" && strings.Contains(path, "/containers/"+insp.ID+"/json") {
+						sawExactInspectCreated = true
+						obsMu.Unlock()
+						releaseStart()
+						return
+					}
+					obsMu.Unlock()
+				}
+			}
+		},
+	}
+
+	winnerProvider := newTestProvider(t, eng, func(c *Config) {
+		c.HTTPClient = &http.Client{Transport: winnerRT}
+		c.OnContainerCreated = func(containerID string) {
+			createdCh <- containerID
+			select {
+			case <-releaseStartCh:
+			case <-time.After(1 * time.Second):
+			}
+		}
+	})
+	observerProvider := newTestProvider(t, eng, func(c *Config) {
+		c.HTTPClient = &http.Client{Transport: observerRT}
+	})
+
+	var wg sync.WaitGroup
+	var winSt, obsSt desktop.ManagementInstanceStatus
+	var winErr, obsErr error
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		winSt, winErr = winnerProvider.Create(context.Background(), req)
+	}()
+
+	createdID := <-createdCh
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		obsSt, obsErr = observerProvider.Create(context.Background(), req)
+		releaseStart()
+	}()
+
+	wg.Wait()
+
+	require.NoError(t, winErr)
+	require.NoError(t, obsErr)
+	assert.Equal(t, createdID, winSt.InstanceID)
+	assert.Equal(t, createdID, obsSt.InstanceID)
+	assert.True(t, obsSt.Present)
+	assert.True(t, obsSt.Running)
+	assert.True(t, obsSt.NonRootApp)
+	assert.True(t, obsSt.ProtectedDisplayReady)
+	assert.True(t, obsSt.InteractiveAppRunning)
+
+	obsMu.Lock()
+	assert.True(t, sawListCreated, "observer must observe State=created on /containers/json")
+	assert.True(t, sawNameInspectCreated, "observer must observe Status=created on initial name inspect")
+	assert.True(t, sawExactInspectCreated, "observer must observe Status=created on exact-ID inspect before winner starts")
+	obsMu.Unlock()
+
+	// Verify observer performed zero mutations (no /start, no /usr/bin/foot exec)
+	// and never re-inspected by container name after the initial name lookup.
+	nameInspects := 0
+	exactIDInspects := 0
+	for _, call := range observerRT.snapshot() {
+		assert.False(t, call.Method == http.MethodPost && strings.HasSuffix(call.Path, "/start") && strings.Contains(call.Path, "/containers/"),
+			"observer must never start the container")
+		if call.Method == http.MethodGet && strings.Contains(call.Path, "/containers/"+expectedName+"/json") {
+			nameInspects++
+		}
+		if call.Method == http.MethodGet && strings.Contains(call.Path, "/containers/"+createdID+"/json") {
+			exactIDInspects++
+		}
+	}
+	assert.Equal(t, 1, nameInspects, "observer must inspect by name exactly once")
+	assert.GreaterOrEqual(t, exactIDInspects, 2, "observer must inspect by exact immutable ID before returning ready")
+
+	eng.mu.Lock()
+	assert.Len(t, eng.containers, 1)
+	assert.Equal(t, 1, eng.startCalls, "only the winning creator may start the container")
+	assert.Equal(t, 1, eng.appExecCalls, "only the winning creator may dispatch /usr/bin/foot")
+	eng.mu.Unlock()
+}
+
+func TestCreate_ConflictObserver_ZeroInventoryMatches_PositiveNameInspectSucceeds(t *testing.T) {
+	eng := newMockDockerEngine(t)
+	req := testCreateReq()
+
+	// Pre-create container in "created" state without starting it.
+	eng.mu.Lock()
+	id := fmt.Sprintf("%064x", 10)
+	name := ContainerName("run-1", req.AllocationID)
+	eng.containers[id] = &mockContainer{
+		id:         id,
+		name:       name,
+		image:      testPinnedImageID,
+		user:       serviceUserSpec,
+		cmd:        []string{"service"},
+		status:     "created",
+		running:    false,
+		svcInspect: defaultHealthyServiceInspect(),
+		appInspect: defaultHealthyAppInspect(),
+		labels: map[string]string{
+			LabelManaged:      "true",
+			LabelRunID:        "run-1",
+			LabelProjectID:    req.ProjectID,
+			LabelDesktopID:    req.DesktopID,
+			LabelAllocationID: req.AllocationID,
+			LabelOperationID:  req.OperationID,
+			LabelIncarnation:  "1",
+			LabelName:         req.Name,
+		},
+	}
+	eng.byName[name] = id
+	eng.mu.Unlock()
+
+	var exactInspects int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		if idx := strings.Index(path, "/containers"); idx >= 0 {
+			path = path[idx:]
+		}
+		if r.Method == http.MethodGet && path == "/containers/json" {
+			// Simulate zero inventory matches.
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		if r.Method == http.MethodGet && path == "/containers/"+id+"/json" {
+			mu.Lock()
+			exactInspects++
+			n := exactInspects
+			mu.Unlock()
+			if n >= 2 {
+				eng.mu.Lock()
+				eng.containers[id].status = "running"
+				eng.containers[id].running = true
+				eng.mu.Unlock()
+			}
+		}
+		eng.handle(w, r)
+	}))
+	defer srv.Close()
+
+	p, err := New(Config{
+		RunID:        "run-1",
+		ImageID:      testPinnedImageID,
+		HTTPClient:   srv.Client(),
+		BaseURL:      srv.URL,
+		PollInterval: 5 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	st, err := p.Create(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, id, st.InstanceID)
+	assert.True(t, st.Running)
+	assert.True(t, st.InteractiveAppRunning)
+	eng.mu.Lock()
+	assert.Equal(t, 0, eng.startCalls)
+	assert.Equal(t, 0, eng.appExecCalls)
+	eng.mu.Unlock()
+}
+
+func TestCreate_ConflictObserver_InventoryToNameContinuity(t *testing.T) {
+	req := testCreateReq()
+	name := ContainerName("run-1", req.AllocationID)
+	idA := fmt.Sprintf("%064x", 0xaa)
+	idB := fmt.Sprintf("%064x", 0xbb)
+	labels := map[string]string{
+		LabelManaged:      "true",
+		LabelRunID:        "run-1",
+		LabelProjectID:    req.ProjectID,
+		LabelDesktopID:    req.DesktopID,
+		LabelAllocationID: req.AllocationID,
+		LabelOperationID:  req.OperationID,
+		LabelIncarnation:  "1",
+		LabelName:         req.Name,
+	}
+
+	t.Run("inventory_id_A_to_name_id_B_rejected", func(t *testing.T) {
+		var exactInspects, execs, starts int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Path
+			if idx := strings.Index(path, "/containers"); idx >= 0 {
+				path = path[idx:]
+			}
+			switch {
+			case r.Method == http.MethodPost && path == "/containers/create":
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"message":"Conflict"}`))
+			case r.Method == http.MethodGet && path == "/containers/json":
+				_ = json.NewEncoder(w).Encode([]containerSummary{{
+					ID: idA, Names: []string{"/" + name}, Image: testPinnedImageID, ImageID: testPinnedImageID, State: "created", Labels: labels,
+				}})
+			case r.Method == http.MethodGet && path == "/containers/"+name+"/json":
+				var insp containerInspect
+				insp.ID = idB
+				insp.Image = testPinnedImageID
+				insp.Name = "/" + name
+				insp.State.Status = "created"
+				insp.State.Running = false
+				insp.Config.Labels = labels
+				_ = json.NewEncoder(w).Encode(insp)
+			case r.Method == http.MethodGet && strings.HasSuffix(path, "/json"):
+				exactInspects++
+				w.WriteHeader(http.StatusInternalServerError)
+			case r.Method == http.MethodPost && strings.HasSuffix(path, "/start"):
+				starts++
+				w.WriteHeader(http.StatusInternalServerError)
+			default:
+				execs++
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		}))
+		defer srv.Close()
+
+		p, err := New(Config{
+			RunID:         "run-1",
+			ImageID:       testPinnedImageID,
+			HTTPClient:    srv.Client(),
+			BaseURL:       srv.URL,
+			AppMapTimeout: 2 * time.Second,
+			PollInterval:  10 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		start := time.Now()
+		_, err = p.Create(context.Background(), req)
+		require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+		assert.Less(t, time.Since(start), 500*time.Millisecond)
+		assert.Zero(t, exactInspects)
+		assert.Zero(t, starts)
+		assert.Zero(t, execs)
+	})
+
+	t.Run("inventory_running_to_name_created_regression_rejected", func(t *testing.T) {
+		var exactInspects, execs, starts int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Path
+			if idx := strings.Index(path, "/containers"); idx >= 0 {
+				path = path[idx:]
+			}
+			switch {
+			case r.Method == http.MethodPost && path == "/containers/create":
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"message":"Conflict"}`))
+			case r.Method == http.MethodGet && path == "/containers/json":
+				_ = json.NewEncoder(w).Encode([]containerSummary{{
+					ID: idA, Names: []string{"/" + name}, Image: testPinnedImageID, ImageID: testPinnedImageID, State: "running", Labels: labels,
+				}})
+			case r.Method == http.MethodGet && path == "/containers/"+name+"/json":
+				var insp containerInspect
+				insp.ID = idA
+				insp.Image = testPinnedImageID
+				insp.Name = "/" + name
+				insp.State.Status = "created"
+				insp.State.Running = false
+				insp.Config.Labels = labels
+				_ = json.NewEncoder(w).Encode(insp)
+			case r.Method == http.MethodGet && strings.HasSuffix(path, "/json"):
+				exactInspects++
+				w.WriteHeader(http.StatusInternalServerError)
+			case r.Method == http.MethodPost && strings.HasSuffix(path, "/start"):
+				starts++
+				w.WriteHeader(http.StatusInternalServerError)
+			default:
+				execs++
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		}))
+		defer srv.Close()
+
+		p, err := New(Config{
+			RunID:         "run-1",
+			ImageID:       testPinnedImageID,
+			HTTPClient:    srv.Client(),
+			BaseURL:       srv.URL,
+			AppMapTimeout: 2 * time.Second,
+			PollInterval:  10 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		start := time.Now()
+		_, err = p.Create(context.Background(), req)
+		require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+		assert.Less(t, time.Since(start), 500*time.Millisecond)
+		assert.Zero(t, exactInspects)
+		assert.Zero(t, starts)
+		assert.Zero(t, execs)
+	})
+}
+
+func TestCreate_ConflictObserver_409ThenName404_Unconfirmed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		if idx := strings.Index(path, "/containers"); idx >= 0 {
+			path = path[idx:]
+		}
+		switch {
+		case r.Method == http.MethodPost && path == "/containers/create":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"message":"Conflict"}`))
+		case r.Method == http.MethodGet && path == "/containers/json":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && strings.HasSuffix(path, "/json"):
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"No such container"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p, err := New(Config{
+		RunID:      "run-1",
+		ImageID:    testPinnedImageID,
+		HTTPClient: srv.Client(),
+		BaseURL:    srv.URL,
+	})
+	require.NoError(t, err)
+
+	_, err = p.Create(context.Background(), testCreateReq())
+	require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+}
+
+func TestCreate_ConflictObserver_TerminalUnknownContradictoryStates_FailClosedPromptly(t *testing.T) {
+	req := testCreateReq()
+	name := ContainerName("run-1", req.AllocationID)
+	badStates := []struct {
+		name    string
+		status  string
+		running bool
+	}{
+		{name: "exited", status: "exited", running: false},
+		{name: "dead", status: "dead", running: false},
+		{name: "paused_running_true", status: "paused", running: true},
+		{name: "restarting_running_true", status: "restarting", running: true},
+		{name: "removing", status: "removing", running: false},
+		{name: "empty_unknown", status: "", running: false},
+		{name: "contradictory_exited_running_true", status: "exited", running: true},
+		{name: "contradictory_created_running_true", status: "created", running: true},
+		{name: "contradictory_running_running_false", status: "running", running: false},
+		{name: "contradictory_empty_running_true", status: "", running: true},
+	}
+
+	for _, phase := range []string{"initial_name_inspect", "mid_wait_after_created"} {
+		for _, tc := range badStates {
+			t.Run(phase+"/"+tc.name, func(t *testing.T) {
+				eng := newMockDockerEngine(t)
+				id := fmt.Sprintf("%064x", 20)
+				initStatus := tc.status
+				initRunning := tc.running
+				if phase == "mid_wait_after_created" {
+					initStatus = "created"
+					initRunning = false
+				}
+				eng.mu.Lock()
+				eng.containers[id] = &mockContainer{
+					id:         id,
+					name:       name,
+					image:      testPinnedImageID,
+					status:     initStatus,
+					running:    initRunning,
+					svcInspect: defaultHealthyServiceInspect(),
+					appInspect: defaultHealthyAppInspect(),
+					labels: map[string]string{
+						LabelManaged:      "true",
+						LabelRunID:        "run-1",
+						LabelProjectID:    req.ProjectID,
+						LabelDesktopID:    req.DesktopID,
+						LabelAllocationID: req.AllocationID,
+						LabelOperationID:  req.OperationID,
+						LabelIncarnation:  "1",
+						LabelName:         req.Name,
+					},
+				}
+				eng.byName[name] = id
+				eng.mu.Unlock()
+
+				var exactCalls int
+				var mu sync.Mutex
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					path := r.URL.Path
+					if idx := strings.Index(path, "/containers"); idx >= 0 {
+						path = path[idx:]
+					}
+					if phase == "mid_wait_after_created" && r.Method == http.MethodGet && path == "/containers/"+id+"/json" {
+						mu.Lock()
+						exactCalls++
+						n := exactCalls
+						mu.Unlock()
+						if n >= 2 {
+							eng.mu.Lock()
+							eng.containers[id].status = tc.status
+							eng.containers[id].running = tc.running
+							eng.mu.Unlock()
+						}
+					}
+					eng.handle(w, r)
+				}))
+				defer srv.Close()
+
+				p, err := New(Config{
+					RunID:         "run-1",
+					ImageID:       testPinnedImageID,
+					HTTPClient:    srv.Client(),
+					BaseURL:       srv.URL,
+					AppMapTimeout: 2 * time.Second,
+					PollInterval:  10 * time.Millisecond,
+				})
+				require.NoError(t, err)
+
+				start := time.Now()
+				_, err = p.Create(context.Background(), req)
+				require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+				assert.Less(t, time.Since(start), 500*time.Millisecond, "terminal/invalid state must fail promptly without waiting out AppMapTimeout")
+				eng.mu.Lock()
+				assert.Equal(t, 0, eng.startCalls)
+				assert.Equal(t, 0, eng.appExecCalls)
+				assert.Equal(t, 0, eng.totalExecs, "must not run readiness execs on non-running/invalid state")
+				eng.mu.Unlock()
+			})
+		}
+	}
+}
+
+func TestCreate_ConflictObserver_RunningToCreatedRegression_FailClosedPromptly(t *testing.T) {
+	req := testCreateReq()
+	name := ContainerName("run-1", req.AllocationID)
+
+	t.Run("name_running_then_exact_id_created", func(t *testing.T) {
+		eng := newMockDockerEngine(t)
+		id := fmt.Sprintf("%064x", 30)
+		eng.mu.Lock()
+		eng.containers[id] = &mockContainer{
+			id:      id,
+			name:    name,
+			image:   testPinnedImageID,
+			status:  "running",
+			running: true,
+			labels: map[string]string{
+				LabelManaged:      "true",
+				LabelRunID:        "run-1",
+				LabelProjectID:    req.ProjectID,
+				LabelDesktopID:    req.DesktopID,
+				LabelAllocationID: req.AllocationID,
+				LabelOperationID:  req.OperationID,
+				LabelIncarnation:  "1",
+				LabelName:         req.Name,
+			},
+		}
+		eng.byName[name] = id
+		eng.mu.Unlock()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Path
+			if idx := strings.Index(path, "/containers"); idx >= 0 {
+				path = path[idx:]
+			}
+			if r.Method == http.MethodGet && path == "/containers/"+id+"/json" {
+				eng.mu.Lock()
+				eng.containers[id].status = "created"
+				eng.containers[id].running = false
+				eng.mu.Unlock()
+			}
+			eng.handle(w, r)
+		}))
+		defer srv.Close()
+
+		p, err := New(Config{
+			RunID:         "run-1",
+			ImageID:       testPinnedImageID,
+			HTTPClient:    srv.Client(),
+			BaseURL:       srv.URL,
+			AppMapTimeout: 2 * time.Second,
+			PollInterval:  10 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		start := time.Now()
+		_, err = p.Create(context.Background(), req)
+		require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+		assert.Less(t, time.Since(start), 500*time.Millisecond)
+		eng.mu.Lock()
+		assert.Equal(t, 0, eng.startCalls)
+		assert.Equal(t, 0, eng.appExecCalls)
+		eng.mu.Unlock()
+	})
+
+	t.Run("created_then_running_with_probe_error_then_created", func(t *testing.T) {
+		eng := newMockDockerEngine(t)
+		id := fmt.Sprintf("%064x", 31)
+		eng.mu.Lock()
+		eng.containers[id] = &mockContainer{
+			id:      id,
+			name:    name,
+			image:   testPinnedImageID,
+			status:  "created",
+			running: false,
+			labels: map[string]string{
+				LabelManaged:      "true",
+				LabelRunID:        "run-1",
+				LabelProjectID:    req.ProjectID,
+				LabelDesktopID:    req.DesktopID,
+				LabelAllocationID: req.AllocationID,
+				LabelOperationID:  req.OperationID,
+				LabelIncarnation:  "1",
+				LabelName:         req.Name,
+			},
+		}
+		eng.byName[name] = id
+		eng.mu.Unlock()
+
+		var mu sync.Mutex
+		var exactInspectCount int
+		var failedProbeCount int
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Path
+			if idx := strings.Index(path, "/containers"); idx >= 0 {
+				path = path[idx:]
+			} else if idx := strings.Index(path, "/exec"); idx >= 0 {
+				path = path[idx:]
+			}
+			if r.Method == http.MethodGet && path == "/containers/"+id+"/json" {
+				mu.Lock()
+				exactInspectCount++
+				n := exactInspectCount
+				mu.Unlock()
+				eng.mu.Lock()
+				switch n {
+				case 1:
+					eng.containers[id].status = "created"
+					eng.containers[id].running = false
+				case 2:
+					eng.containers[id].status = "running"
+					eng.containers[id].running = true
+				default:
+					// Regression to created after running was observed (with failed probe).
+					eng.containers[id].status = "created"
+					eng.containers[id].running = false
+				}
+				eng.mu.Unlock()
+			}
+			if r.Method == http.MethodPost && path == "/containers/"+id+"/exec" {
+				mu.Lock()
+				failedProbeCount++
+				mu.Unlock()
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"transient exec probe error"}`))
+				return
+			}
+			eng.handle(w, r)
+		}))
+		defer srv.Close()
+
+		p, err := New(Config{
+			RunID:         "run-1",
+			ImageID:       testPinnedImageID,
+			HTTPClient:    srv.Client(),
+			BaseURL:       srv.URL,
+			AppMapTimeout: 2 * time.Second,
+			PollInterval:  10 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		start := time.Now()
+		_, err = p.Create(context.Background(), req)
+		require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+		assert.Less(t, time.Since(start), 500*time.Millisecond, "seenRunning must stay latched across probe error so regression fails promptly")
+		mu.Lock()
+		assert.Equal(t, 1, failedProbeCount, "expected readiness probe error to occur on the running observation")
+		assert.Equal(t, 3, exactInspectCount, "expected prompt rejection on the 3rd exact-ID inspect")
+		mu.Unlock()
+		eng.mu.Lock()
+		assert.Equal(t, 0, eng.startCalls)
+		assert.Equal(t, 0, eng.appExecCalls)
+		eng.mu.Unlock()
+	})
+}
+
+func TestCreate_ConflictObserver_VanishedID_NoNameReadoption(t *testing.T) {
+	eng := newMockDockerEngine(t)
+	req := testCreateReq()
+	name := ContainerName("run-1", req.AllocationID)
+	idA := fmt.Sprintf("%064x", 40)
+	idB := fmt.Sprintf("%064x", 41)
+	labels := map[string]string{
+		LabelManaged:      "true",
+		LabelRunID:        "run-1",
+		LabelProjectID:    req.ProjectID,
+		LabelDesktopID:    req.DesktopID,
+		LabelAllocationID: req.AllocationID,
+		LabelOperationID:  req.OperationID,
+		LabelIncarnation:  "1",
+		LabelName:         req.Name,
+	}
+
+	eng.mu.Lock()
+	eng.containers[idA] = &mockContainer{
+		id:      idA,
+		name:    name,
+		image:   testPinnedImageID,
+		status:  "created",
+		running: false,
+		labels:  labels,
+	}
+	eng.byName[name] = idA
+	eng.mu.Unlock()
+
+	var mu sync.Mutex
+	var nameInspects int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		if idx := strings.Index(path, "/containers"); idx >= 0 {
+			path = path[idx:]
+		}
+		if r.Method == http.MethodGet && path == "/containers/"+name+"/json" {
+			mu.Lock()
+			nameInspects++
+			mu.Unlock()
+		}
+		if r.Method == http.MethodGet && path == "/containers/"+idA+"/json" {
+			// Delete idA and install a healthy replacement idB under the same name.
+			eng.mu.Lock()
+			delete(eng.containers, idA)
+			eng.containers[idB] = &mockContainer{
+				id:         idB,
+				name:       name,
+				image:      testPinnedImageID,
+				status:     "running",
+				running:    true,
+				svcInspect: defaultHealthyServiceInspect(),
+				appInspect: defaultHealthyAppInspect(),
+				labels:     labels,
+			}
+			eng.byName[name] = idB
+			eng.mu.Unlock()
+		}
+		eng.handle(w, r)
+	}))
+	defer srv.Close()
+
+	p, err := New(Config{
+		RunID:         "run-1",
+		ImageID:       testPinnedImageID,
+		HTTPClient:    srv.Client(),
+		BaseURL:       srv.URL,
+		AppMapTimeout: 2 * time.Second,
+		PollInterval:  10 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	start := time.Now()
+	st, err := p.Create(context.Background(), req)
+	require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+	assert.False(t, st.Present)
+	assert.Equal(t, desktop.ReasonInstanceAbsent, st.ReasonCode)
+	assert.Less(t, time.Since(start), 500*time.Millisecond)
+	mu.Lock()
+	assert.Equal(t, 1, nameInspects, "must never re-lookup or adopt replacement by name after disappearance")
+	mu.Unlock()
+}
+
+func TestCreate_ConflictObserver_MidWaitIdentityMismatch_BeforeReadinessExec(t *testing.T) {
+	req := testCreateReq()
+	name := ContainerName("run-1", req.AllocationID)
+	cases := []struct {
+		name   string
+		mutate func(c *mockContainer)
+	}{
+		{name: "id_replaced", mutate: func(c *mockContainer) { c.id = fmt.Sprintf("%064x", 9999) }},
+		{name: "image_changed", mutate: func(c *mockContainer) { c.image = "sha256:" + strings.Repeat("e", 64) }},
+		{name: "managed_removed", mutate: func(c *mockContainer) { delete(c.labels, LabelManaged) }},
+		{name: "run_id_changed", mutate: func(c *mockContainer) { c.labels[LabelRunID] = "run-other" }},
+		{name: "project_id_changed", mutate: func(c *mockContainer) { c.labels[LabelProjectID] = "proj-other" }},
+		{name: "desktop_id_changed", mutate: func(c *mockContainer) { c.labels[LabelDesktopID] = "desk-other" }},
+		{name: "allocation_id_changed", mutate: func(c *mockContainer) { c.labels[LabelAllocationID] = "alloc-other" }},
+		{name: "operation_id_changed", mutate: func(c *mockContainer) { c.labels[LabelOperationID] = "op-other" }},
+		{name: "incarnation_changed", mutate: func(c *mockContainer) { c.labels[LabelIncarnation] = "2" }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := newMockDockerEngine(t)
+			id := fmt.Sprintf("%064x", 50)
+			eng.mu.Lock()
+			eng.containers[id] = &mockContainer{
+				id:         id,
+				name:       name,
+				image:      testPinnedImageID,
+				status:     "created",
+				running:    false,
+				svcInspect: defaultHealthyServiceInspect(),
+				appInspect: defaultHealthyAppInspect(),
+				labels: map[string]string{
+					LabelManaged:      "true",
+					LabelRunID:        "run-1",
+					LabelProjectID:    req.ProjectID,
+					LabelDesktopID:    req.DesktopID,
+					LabelAllocationID: req.AllocationID,
+					LabelOperationID:  req.OperationID,
+					LabelIncarnation:  "1",
+					LabelName:         req.Name,
+				},
+			}
+			eng.byName[name] = id
+			eng.mu.Unlock()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path := r.URL.Path
+				if idx := strings.Index(path, "/containers"); idx >= 0 {
+					path = path[idx:]
+				}
+				if r.Method == http.MethodGet && path == "/containers/"+id+"/json" {
+					eng.mu.Lock()
+					c := eng.containers[id]
+					c.status = "running"
+					c.running = true
+					tc.mutate(c)
+					eng.mu.Unlock()
+				}
+				eng.handle(w, r)
+			}))
+			defer srv.Close()
+
+			p, err := New(Config{
+				RunID:         "run-1",
+				ImageID:       testPinnedImageID,
+				HTTPClient:    srv.Client(),
+				BaseURL:       srv.URL,
+				AppMapTimeout: 2 * time.Second,
+				PollInterval:  10 * time.Millisecond,
+			})
+			require.NoError(t, err)
+
+			start := time.Now()
+			st, err := p.Create(context.Background(), req)
+			require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+			assert.Equal(t, desktop.ReasonIdentityMismatch, st.ReasonCode)
+			assert.Less(t, time.Since(start), 500*time.Millisecond)
+			eng.mu.Lock()
+			assert.Zero(t, eng.totalExecs, "identity must be validated before any readiness exec")
+			assert.Zero(t, eng.startCalls)
+			eng.mu.Unlock()
+		})
+	}
+}
+
+func TestCreate_ConflictObserver_StuckCreated_BoundedTimeoutAndCancellation(t *testing.T) {
+	req := testCreateReq()
+	name := ContainerName("run-1", req.AllocationID)
+	seedCreated := func(eng *mockDockerEngine) {
+		id := fmt.Sprintf("%064x", 60)
+		eng.mu.Lock()
+		eng.containers[id] = &mockContainer{
+			id:      id,
+			name:    name,
+			image:   testPinnedImageID,
+			status:  "created",
+			running: false,
+			labels: map[string]string{
+				LabelManaged:      "true",
+				LabelRunID:        "run-1",
+				LabelProjectID:    req.ProjectID,
+				LabelDesktopID:    req.DesktopID,
+				LabelAllocationID: req.AllocationID,
+				LabelOperationID:  req.OperationID,
+				LabelIncarnation:  "1",
+				LabelName:         req.Name,
+			},
+		}
+		eng.byName[name] = id
+		eng.mu.Unlock()
+	}
+
+	t.Run("stuck_created_respects_continuous_timeout", func(t *testing.T) {
+		eng := newMockDockerEngine(t)
+		seedCreated(eng)
+		p := newTestProvider(t, eng, func(c *Config) {
+			c.AppMapTimeout = 80 * time.Millisecond
+			c.PollInterval = 10 * time.Millisecond
+		})
+
+		start := time.Now()
+		_, err := p.Create(context.Background(), req)
+		elapsed := time.Since(start)
+		require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+		assert.GreaterOrEqual(t, elapsed, 60*time.Millisecond)
+		assert.Less(t, elapsed, 500*time.Millisecond)
+		eng.mu.Lock()
+		assert.Zero(t, eng.startCalls)
+		assert.Zero(t, eng.appExecCalls)
+		eng.mu.Unlock()
+	})
+
+	t.Run("cancelled_context_exits_promptly", func(t *testing.T) {
+		eng := newMockDockerEngine(t)
+		seedCreated(eng)
+		p := newTestProvider(t, eng, func(c *Config) {
+			c.AppMapTimeout = 2 * time.Second
+			c.PollInterval = 10 * time.Millisecond
+		})
+
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(40 * time.Millisecond)
+			cancel()
+		}()
+
+		start := time.Now()
+		_, err := p.Create(ctx, req)
+		require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+		assert.Less(t, time.Since(start), 500*time.Millisecond)
+		eng.mu.Lock()
+		assert.Zero(t, eng.startCalls)
+		assert.Zero(t, eng.appExecCalls)
+		eng.mu.Unlock()
+	})
+}
+
+func TestCreate_WinnerPath_CreatedAndNonRunningDisplay_FailClosedPromptly(t *testing.T) {
+	t.Run("winner_never_waits_on_created_in_waitForMappedApp", func(t *testing.T) {
+		eng := newMockDockerEngine(t)
+		p := newTestProvider(t, eng, func(c *Config) {
+			c.AppMapTimeout = 2 * time.Second
+			c.PollInterval = 10 * time.Millisecond
+			c.AfterAppDispatch = func(_ context.Context, containerID string, _ desktop.ManagementCreateRequest) error {
+				eng.mu.Lock()
+				eng.containers[containerID].status = "created"
+				eng.containers[containerID].running = false
+				eng.mu.Unlock()
+				return nil
+			}
+		})
+
+		start := time.Now()
+		_, err := p.Create(context.Background(), testCreateReq())
+		require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+		assert.Less(t, time.Since(start), 500*time.Millisecond, "winner path must never wait on created")
+	})
+
+	t.Run("waitForProtectedDisplay_rejects_contradictory_running_state", func(t *testing.T) {
+		eng := newMockDockerEngine(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			path := r.URL.Path
+			if idx := strings.Index(path, "/containers"); idx >= 0 {
+				path = path[idx:]
+			}
+			if r.Method == http.MethodGet && strings.HasPrefix(path, "/containers/") && strings.HasSuffix(path, "/json") {
+				id := strings.TrimSuffix(strings.TrimPrefix(path, "/containers/"), "/json")
+				eng.mu.Lock()
+				if c := eng.containers[id]; c != nil {
+					c.status = "paused"
+					c.running = true
+				}
+				eng.mu.Unlock()
+			}
+			eng.handle(w, r)
+		}))
+		defer srv.Close()
+
+		p, err := New(Config{
+			RunID:               "run-1",
+			ImageID:             testPinnedImageID,
+			HTTPClient:          srv.Client(),
+			BaseURL:             srv.URL,
+			ServiceReadyTimeout: 2 * time.Second,
+			PollInterval:        10 * time.Millisecond,
+		})
+		require.NoError(t, err)
+
+		start := time.Now()
+		_, err = p.Create(context.Background(), testCreateReq())
+		require.ErrorIs(t, err, desktop.ErrProviderUnconfirmed)
+		assert.Less(t, time.Since(start), 500*time.Millisecond)
+		eng.mu.Lock()
+		assert.Zero(t, eng.appExecCalls, "must not dispatch /usr/bin/foot when container state is non-running/contradictory")
+		eng.mu.Unlock()
+	})
+}
+
+func TestInspect_RejectsContradictoryAndNonRunningStates(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  string
+		running bool
+	}{
+		{name: "created", status: "created", running: false},
+		{name: "exited", status: "exited", running: false},
+		{name: "dead", status: "dead", running: false},
+		{name: "paused_running_true", status: "paused", running: true},
+		{name: "contradictory_exited_running_true", status: "exited", running: true},
+		{name: "contradictory_created_running_true", status: "created", running: true},
+		{name: "contradictory_empty_running_true", status: "", running: true},
+		{name: "contradictory_running_running_false", status: "running", running: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := newMockDockerEngine(t)
+			p := newTestProvider(t, eng)
+			st, err := p.Create(context.Background(), testCreateReq())
+			require.NoError(t, err)
+
+			eng.mu.Lock()
+			eng.containers[st.InstanceID].status = tc.status
+			eng.containers[st.InstanceID].running = tc.running
+			execsBefore := eng.totalExecs
+			eng.mu.Unlock()
+
+			got, err := p.Inspect(context.Background(), st.InstanceID)
+			require.NoError(t, err)
+			assert.True(t, got.Present)
+			assert.False(t, got.Running)
+			assert.False(t, got.InteractiveAppRunning)
+			assert.Equal(t, desktop.ReasonInstanceNotRunning, got.ReasonCode)
+			eng.mu.Lock()
+			assert.Equal(t, execsBefore, eng.totalExecs, "Inspect must not execute readiness probes on non-running/contradictory states")
+			eng.mu.Unlock()
+		})
+	}
 }
