@@ -184,6 +184,13 @@ func isShutdownDrainDispatch(ctx context.Context) bool {
 // the background teardown, as before.
 func (s *Server) BeginShutdown() {
 	s.shutdownMark.begin()
+	s.mu.Lock()
+	pending := s.dispatcherPending
+	s.dispatcherPending = nil
+	s.mu.Unlock()
+	if pending != nil {
+		close(pending)
+	}
 	s.brokerWork.closeAdmission()
 	s.haltDispatchProducers()
 }

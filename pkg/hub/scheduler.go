@@ -181,8 +181,9 @@ type Scheduler struct {
 	tickCount atomic.Uint64
 
 	// One-shot timers (in-memory)
-	mu     sync.Mutex
-	timers map[string]*scheduledTimer
+	mu             sync.Mutex
+	timers         map[string]*scheduledTimer
+	deferredEvents []deferredScheduledEvent
 
 	// Logger
 	log *slog.Logger
@@ -218,6 +219,14 @@ type scheduledTimer struct {
 	Timer  *time.Timer
 	FireAt time.Time
 	Cancel context.CancelFunc
+}
+
+// deferredScheduledEvent holds a persisted event whose firing was deferred
+// during Hub startup because the server's dispatcher was not wired yet.
+type deferredScheduledEvent struct {
+	evt        store.ScheduledEvent
+	wasExpired bool
+	ctx        context.Context
 }
 
 // SchedulerOption configures optional Scheduler parameters.
@@ -669,6 +678,7 @@ func (s *Scheduler) halt() {
 			}
 		}
 		s.timers = make(map[string]*scheduledTimer)
+		s.deferredEvents = nil
 		s.mu.Unlock()
 	})
 }
@@ -823,22 +833,9 @@ func (s *Scheduler) loadPersistedTimers(ctx context.Context) {
 
 	for _, evt := range events {
 		if evt.FireAt.Before(now) || evt.FireAt.Equal(now) {
-			// Detached fires on a hub-wired scheduler are bounded and joined
-			// by Server.scheduledDetachedFires in teardown, which runs after
-			// Scheduler.Stop(); tracking them in s.wg would block Stop() for
-			// the full wake budget before stopScheduledDetachedFires can abort
-			// them.
-			trackWG := s.srv == nil || !s.eventFireDetaches(evt)
-			s.mu.Lock()
-			if s.stopped || ctx.Err() != nil {
-				s.mu.Unlock()
+			if s.isStopped(ctx) {
 				break
 			}
-			if trackWG {
-				s.wg.Add(1)
-			}
-			s.mu.Unlock()
-			// Expired while Hub was down — execute immediately
 			expiredCount++
 			staleness := now.Sub(evt.FireAt)
 			s.log.Warn("Scheduler: recovering expired event from downtime",
@@ -846,12 +843,7 @@ func (s *Scheduler) loadPersistedTimers(ctx context.Context) {
 				"type", evt.EventType,
 				"scheduledFor", evt.FireAt.UTC().Format(time.RFC3339),
 				"staleness", staleness.Truncate(time.Second).String())
-			go func(e store.ScheduledEvent, tracked bool) {
-				if tracked {
-					defer s.wg.Done()
-				}
-				s.fireEvent(ctx, e, true)
-			}(evt, trackWG)
+			s.deferOrFireEvent(ctx, evt, true)
 		} else {
 			// Schedule for the future
 			if !s.scheduleTimer(ctx, evt) {
@@ -864,6 +856,109 @@ func (s *Scheduler) loadPersistedTimers(ctx context.Context) {
 	if expiredCount > 0 || scheduledCount > 0 {
 		s.log.Info("Scheduler: loaded persisted events",
 			"expired", expiredCount, "scheduled", scheduledCount)
+	}
+}
+
+// deferOrFireEvent launches evt immediately unless this scheduler is wired to
+// a Hub Server whose agent dispatcher has not been configured yet; in that
+// case evt is queued in deferredEvents and launched once SetDispatcher calls
+// OnDispatcherReady.
+func (s *Scheduler) deferOrFireEvent(ctx context.Context, evt store.ScheduledEvent, wasExpired bool) {
+	if s.srv != nil && s.srv.GetDispatcher() == nil {
+		s.mu.Lock()
+		if !s.stopped && ctx.Err() == nil {
+			s.deferredEvents = append(s.deferredEvents, deferredScheduledEvent{
+				evt:        evt,
+				wasExpired: wasExpired,
+				ctx:        ctx,
+			})
+			s.log.Info("Scheduler: deferring event until dispatcher is ready",
+				"eventID", evt.ID,
+				"type", evt.EventType,
+				"wasExpired", wasExpired)
+		}
+		s.mu.Unlock()
+		// Re-check in case SetDispatcher ran concurrently before we queued.
+		if s.srv.GetDispatcher() != nil {
+			s.OnDispatcherReady()
+		}
+		return
+	}
+
+	// Detached fires on a hub-wired scheduler are bounded and joined by
+	// Server.scheduledDetachedFires in teardown, which runs after
+	// Scheduler.Stop(); tracking them in s.wg would block Stop() for the
+	// full wake budget before stopScheduledDetachedFires can abort them.
+	trackWG := s.srv == nil || !s.eventFireDetaches(evt)
+	s.mu.Lock()
+	if s.stopped || ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	if trackWG {
+		s.wg.Add(1)
+	}
+	s.mu.Unlock()
+	go func(e store.ScheduledEvent, tracked bool) {
+		if tracked {
+			defer s.wg.Done()
+		}
+		s.fireEvent(ctx, e, wasExpired)
+	}(evt, trackWG)
+}
+
+// OnDispatcherReady flushes any persisted events whose firing was deferred
+// while the Hub server's dispatcher was not yet configured. It is safe to call
+// concurrently or multiple times; each deferred event is launched at most once.
+func (s *Scheduler) OnDispatcherReady() {
+	type launchItem struct {
+		evt        store.ScheduledEvent
+		wasExpired bool
+		ctx        context.Context
+		tracked    bool
+	}
+
+	s.mu.Lock()
+	if s.stopped || len(s.deferredEvents) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	pending := s.deferredEvents
+	s.deferredEvents = nil
+	runCtx := s.runCtx
+
+	toLaunch := make([]launchItem, 0, len(pending))
+	for _, item := range pending {
+		fireCtx := runCtx
+		if fireCtx == nil {
+			fireCtx = item.ctx
+		}
+		if fireCtx == nil {
+			fireCtx = context.Background()
+		}
+		if fireCtx.Err() != nil {
+			continue
+		}
+		trackWG := s.srv == nil || !s.eventFireDetaches(item.evt)
+		if trackWG {
+			s.wg.Add(1)
+		}
+		toLaunch = append(toLaunch, launchItem{
+			evt:        item.evt,
+			wasExpired: item.wasExpired,
+			ctx:        fireCtx,
+			tracked:    trackWG,
+		})
+	}
+	s.mu.Unlock()
+
+	for _, item := range toLaunch {
+		go func(li launchItem) {
+			if li.tracked {
+				defer s.wg.Done()
+			}
+			s.fireEvent(li.ctx, li.evt, li.wasExpired)
+		}(item)
 	}
 }
 
@@ -886,6 +981,28 @@ func (s *Scheduler) scheduleTimer(ctx context.Context, evt store.ScheduledEvent)
 	var st *scheduledTimer
 	timer := time.AfterFunc(delay, func() {
 		defer cancel()
+
+		if s.srv != nil && s.srv.GetDispatcher() == nil {
+			s.mu.Lock()
+			if s.timers[evt.ID] == st {
+				delete(s.timers, evt.ID)
+			}
+			if !s.stopped && timerCtx.Err() == nil {
+				s.deferredEvents = append(s.deferredEvents, deferredScheduledEvent{
+					evt:        evt,
+					wasExpired: false,
+					ctx:        ctx,
+				})
+				s.log.Info("Scheduler: deferring due timer until dispatcher is ready",
+					"eventID", evt.ID,
+					"type", evt.EventType)
+			}
+			s.mu.Unlock()
+			if s.srv.GetDispatcher() != nil {
+				s.OnDispatcherReady()
+			}
+			return
+		}
 
 		// Detached fires on a hub-wired scheduler are owned by
 		// Server.scheduledDetachedFires rather than s.wg so Scheduler.Stop()

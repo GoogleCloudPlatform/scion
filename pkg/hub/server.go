@@ -3116,7 +3116,17 @@ type Server struct {
 	healthIntegrationFlights map[string]*integrationHealthFlight
 
 	// Web chat store for webchat_* tables (thread prefs, chat threads, etc.) — nil = disabled.
-	webChatStore WebChatStore
+	// webChatStoreInitializing is true while startup has committed to
+	// initializing the store (ExpectWebChatStore) and SetWebChatStore /
+	// WebChatStoreInitFailed has not completed yet. Guarded by mu.
+	webChatStore             WebChatStore
+	webChatStoreInitializing bool
+
+	// dispatcherPending is non-nil while startup has committed to configuring
+	// an agent dispatcher (ExpectDispatcher) and SetDispatcher has not yet
+	// installed one; it is closed when SetDispatcher installs a non-nil
+	// dispatcher or when the server begins shutting down. Guarded by mu.
+	dispatcherPending chan struct{}
 
 	// chatRetention is the chat message retention wiring (chat_retention.go).
 	chatRetention chatRetentionState
@@ -6009,8 +6019,67 @@ func (s *Server) SetDispatcher(d AgentDispatcher) {
 		hd.SetApplicationsEnabledProvider(func() bool { return s.applicationsEnabled() })
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.dispatcher = d
+	var pending chan struct{}
+	if d != nil && s.dispatcherPending != nil {
+		pending = s.dispatcherPending
+		s.dispatcherPending = nil
+	}
+	sched := s.scheduler
+	s.mu.Unlock()
+	if pending != nil {
+		close(pending)
+	}
+	if d != nil && sched != nil {
+		sched.OnDispatcherReady()
+	}
+}
+
+// dispatcherWaitTimeout bounds how long a request arriving during Hub startup
+// waits for SetDispatcher when ExpectDispatcher is active. Variable so tests
+// can shorten it.
+var dispatcherWaitTimeout = 10 * time.Second
+
+// ExpectDispatcher records that this process will configure an agent
+// dispatcher during startup (after the HTTP listener binds). Until
+// SetDispatcher installs a non-nil dispatcher, /readyz returns 503
+// ("dispatcher initializing") and message dispatch paths wait (bounded) for
+// dispatcher readiness instead of failing immediately with 503.
+func ExpectDispatcher(s *Server) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dispatcher != nil || s.dispatcherPending != nil {
+		return
+	}
+	s.dispatcherPending = make(chan struct{})
+}
+
+// waitForDispatcher returns the configured agent dispatcher, waiting up to
+// dispatcherWaitTimeout (or until ctx is done / the server shuts down) when
+// ExpectDispatcher is pending. When ExpectDispatcher was not called, it
+// returns immediately with no delay.
+func waitForDispatcher(ctx context.Context, s *Server) AgentDispatcher {
+	s.mu.RLock()
+	d := s.dispatcher
+	pending := s.dispatcherPending
+	s.mu.RUnlock()
+	if d != nil || pending == nil {
+		return d
+	}
+	if s.ShuttingDown() {
+		return nil
+	}
+	timer := time.NewTimer(dispatcherWaitTimeout)
+	defer timer.Stop()
+	select {
+	case <-pending:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	if s.ShuttingDown() {
+		return nil
+	}
+	return s.GetDispatcher()
 }
 
 // GetDispatcher returns the current agent dispatcher.
@@ -6377,10 +6446,33 @@ func (s *Server) GetMessageBrokerProxy() *MessageBrokerProxy {
 	return s.messageBrokerProxy
 }
 
+// ExpectWebChatStore records that this process will initialize a web chat
+// store during startup (after the HTTP listener binds). Until SetWebChatStore
+// or WebChatStoreInitFailed runs, /readyz returns 503 ("web chat store
+// initializing").
+func ExpectWebChatStore(s *Server) {
+	s.mu.Lock()
+	if s.webChatStore == nil {
+		s.webChatStoreInitializing = true
+	}
+	s.mu.Unlock()
+}
+
+// WebChatStoreInitFailed clears the startup-initializing readiness gate when
+// optional web chat store initialization fails during startup.
+func WebChatStoreInitFailed(s *Server) {
+	s.mu.Lock()
+	s.webChatStoreInitializing = false
+	s.mu.Unlock()
+}
+
 // SetWebChatStore sets the webchat store for thread prefs and chat threads API.
 func (s *Server) SetWebChatStore(wcs WebChatStore) {
 	s.mu.Lock()
 	s.webChatStore = wcs
+	if wcs != nil {
+		s.webChatStoreInitializing = false
+	}
 	// Wire into existing broker proxy if already started (startup order varies).
 	if s.messageBrokerProxy != nil {
 		s.messageBrokerProxy.webChatStore = wcs
@@ -7509,7 +7601,7 @@ func (s *Server) agentStalledDetectionHandler() func(ctx context.Context) {
 		autoSuspend := s.config.AutoSuspendStalled
 		s.mu.RUnlock()
 
-		if autoSuspend && len(agents) > 0 {
+		if autoSuspend && len(agents) > 0 && s.GetDispatcher() != nil {
 			var suspendable []store.Agent
 			for i := range agents {
 				if s.neverSuspendActive(&agents[i]) {
@@ -7533,6 +7625,10 @@ func (s *Server) agentStalledDetectionHandler() func(ctx context.Context) {
 func (s *Server) agentIdleSuspendHandler() func(ctx context.Context) {
 	return func(ctx context.Context) {
 		if !s.experimentEnabled(experiments.IdleSuspend) {
+			return
+		}
+		if s.GetDispatcher() == nil {
+			slog.Debug("Scheduler: deferring idle auto-suspend check until dispatcher is configured")
 			return
 		}
 		// Settle idle suspends whose stop landed but whose record did not,
@@ -7637,7 +7733,15 @@ func (s *Server) autoSuspendStalledAgents(ctx context.Context, agents []store.Ag
 // slow agent does not cut the ones after it; new agents are started only
 // within autoSuspendStartWindow, and not once ctx is done (server shutdown).
 func (s *Server) autoSuspendAgents(ctx context.Context, items []autoSuspendItem) {
-	dispatcher := s.GetDispatcher()
+	s.mu.RLock()
+	dispatcher := s.dispatcher
+	pending := s.dispatcherPending != nil
+	s.mu.RUnlock()
+	if dispatcher == nil && pending {
+		slog.Debug("Scheduler: skipping auto-suspend batch while dispatcher is initializing",
+			"count", len(items))
+		return
+	}
 	suspended := 0
 	windowEnd := time.Now().Add(autoSuspendStartWindow())
 

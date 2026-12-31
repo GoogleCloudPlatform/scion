@@ -192,7 +192,7 @@ func (s *Server) wakeAgentForDMAuthorized(ctx context.Context, agent *store.Agen
 			}
 		}
 
-		dispatcher := s.GetDispatcher()
+		dispatcher := waitForDispatcher(ctx, s)
 		if dispatcher == nil {
 			return nil, &AgentDMError{
 				Code:       ErrCodeUnavailable,

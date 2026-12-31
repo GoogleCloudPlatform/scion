@@ -726,7 +726,7 @@ func (s *Server) deliverMessageAction(ctx context.Context, req hubfire.FireReque
 		return hubfire.FireOutcome{}, errors.New(phaseErr.Message)
 	}
 
-	dispatcher := s.GetDispatcher()
+	dispatcher := waitForDispatcher(ctx, s)
 	if dispatcher == nil {
 		return hubfire.FireOutcome{}, fmt.Errorf("no dispatcher available to deliver message")
 	}
