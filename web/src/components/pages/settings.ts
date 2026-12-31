@@ -33,7 +33,12 @@ import {
   hasAnyPermission,
   isSettingsTabVisible,
 } from '../../lib/admin-permissions.js';
+import {
+  artifactBuildPacksEnabled,
+  FEATURE_FLAGS_CHANGED_EVENT,
+} from '../../utils/feature-flags.js';
 import '../shared/env-var-list.js';
+import '../shared/artifact-build-pack-catalog.js';
 import '../shared/gcp-service-account-list.js';
 import '../shared/secret-list.js';
 import '../shared/resource-list.js';
@@ -47,6 +52,7 @@ const ALL_TABS = [
   'env-vars',
   'secrets',
   'templates',
+  'artifact-kits',
   'harness-configs',
   'pre-start-hooks',
   'service-accounts',
@@ -91,8 +97,19 @@ export class ScionPageSettings extends LitElement {
    */
   private get visibleTabs(): string[] {
     if (!this.adminStatus) return [];
-    return ALL_TABS.filter((tab) => isSettingsTabVisible(this.adminStatus, tab));
+    return ALL_TABS.filter((tab) => {
+      if (tab === 'artifact-kits' && !artifactBuildPacksEnabled()) return false;
+      return isSettingsTabVisible(this.adminStatus, tab);
+    });
   }
+
+  private readonly boundOnFeatureFlagsChanged = (): void => {
+    const visible = this.visibleTabs;
+    if (visible.length > 0 && !visible.includes(this.activeTab)) {
+      this.activeTab = visible[0];
+    }
+    this.requestUpdate();
+  };
 
   /** Whether a given tab is visible to the current user. */
   private isTabVisible(tab: string): boolean {
@@ -185,12 +202,20 @@ export class ScionPageSettings extends LitElement {
     // Deep-link a specific tab via ?tab= (e.g. ?tab=templates), used by the
     // resource detail pages' "back" links.
     if (typeof window !== 'undefined') {
+      window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
       const tab = new URLSearchParams(window.location.search).get('tab');
       if (tab) {
         this.activeTab = tab;
       }
     }
     void this.fetchAdminStatus();
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+    }
   }
 
   /**
@@ -207,6 +232,7 @@ export class ScionPageSettings extends LitElement {
           isAdmin: data.isAdmin === true,
           isSuperAdmin: data.isSuperAdmin === true,
           permissions: Array.isArray(data.permissions) ? data.permissions : [],
+          viewAsMember: data.viewAsMember === true,
         };
       } else {
         this.fetchFailed = true;
@@ -323,6 +349,14 @@ export class ScionPageSettings extends LitElement {
                 >Templates</sl-tab
               >`
             : nothing}
+          ${this.isTabVisible('artifact-kits')
+            ? html`<sl-tab
+                slot="nav"
+                panel="artifact-kits"
+                ?active=${this.activeTab === 'artifact-kits'}
+                >Artifact Kits</sl-tab
+              >`
+            : nothing}
           ${this.isTabVisible('harness-configs')
             ? html`<sl-tab
                 slot="nav"
@@ -397,6 +431,19 @@ export class ScionPageSettings extends LitElement {
                   recordCapabilities
                   @resource-changed=${() => this.refreshList('templates-list')}
                 ></scion-resource-list>
+              </sl-tab-panel>`
+            : nothing}
+          ${this.isTabVisible('artifact-kits')
+            ? html`<sl-tab-panel name="artifact-kits">
+                <p class="tab-intro">
+                  Versioned HTML artifact kits installed in the Hub-wide shared catalog. Installing
+                  a kit makes its source discoverable to agents; publication stays a separate step.
+                </p>
+                ${this.activeTab === 'artifact-kits'
+                  ? html`<scion-artifact-build-pack-catalog
+                      scope="hub"
+                    ></scion-artifact-build-pack-catalog>`
+                  : nothing}
               </sl-tab-panel>`
             : nothing}
           ${this.isTabVisible('harness-configs')

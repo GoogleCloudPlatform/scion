@@ -3948,14 +3948,6 @@ export class ScionPageProjectSettings extends LitElement {
           <sl-tab slot="nav" panel="brokers" ?active=${this.activeConfigTab === 'brokers'}
             >Runtime Brokers</sl-tab
           >
-          ${artifactBuildPacksEnabled() && can(this.project?._capabilities, 'manage')
-            ? html`<sl-tab
-                slot="nav"
-                panel="build-packs"
-                ?active=${this.activeConfigTab === 'build-packs'}
-                >Build Packs</sl-tab
-              >`
-            : nothing}
 
           <sl-tab-panel name="general">
             <div class="config-form">
@@ -4691,17 +4683,9 @@ export class ScionPageProjectSettings extends LitElement {
           </sl-tab-panel>
 
           <sl-tab-panel name="brokers"> ${this.renderBrokersContent()} </sl-tab-panel>
-          ${artifactBuildPacksEnabled() && can(this.project?._capabilities, 'manage')
-            ? html`<sl-tab-panel name="build-packs">
-                <scion-artifact-build-pack-catalog
-                  scope="project"
-                  project-id=${this.projectId}
-                ></scion-artifact-build-pack-catalog>
-              </sl-tab-panel>`
-            : nothing}
         </sl-tab-group>
 
-        ${canEdit && this.activeConfigTab !== 'brokers' && this.activeConfigTab !== 'build-packs'
+        ${canEdit && this.activeConfigTab !== 'brokers'
           ? html`
               ${this.renderSettingsConflictBanner()}
               <div class="config-actions">
@@ -4729,8 +4713,13 @@ export class ScionPageProjectSettings extends LitElement {
     const canEdit = canAny(this.project!._capabilities, 'update', 'manage');
     if (!canEdit) return '';
 
+    const showArtifactKits =
+      artifactBuildPacksEnabled() && can(this.project?._capabilities, 'manage');
     const effectiveResourcesTab =
-      this.activeResourcesTab === 'system-one-instances' ? 'env-vars' : this.activeResourcesTab;
+      this.activeResourcesTab === 'system-one-instances' ||
+      (this.activeResourcesTab === 'artifact-kits' && !showArtifactKits)
+        ? 'env-vars'
+        : this.activeResourcesTab;
 
     return html`
       <div class="section" id="project-resources-section">
@@ -4755,6 +4744,14 @@ export class ScionPageProjectSettings extends LitElement {
           <sl-tab slot="nav" panel="templates" ?active=${effectiveResourcesTab === 'templates'}
             >Templates</sl-tab
           >
+          ${showArtifactKits
+            ? html`<sl-tab
+                slot="nav"
+                panel="artifact-kits"
+                ?active=${effectiveResourcesTab === 'artifact-kits'}
+                >Artifact Kits</sl-tab
+              >`
+            : nothing}
           <sl-tab
             slot="nav"
             panel="harness-configs"
@@ -4798,6 +4795,25 @@ export class ScionPageProjectSettings extends LitElement {
           </sl-tab-panel>
 
           <sl-tab-panel name="templates"> ${this.renderTemplatesContent()} </sl-tab-panel>
+
+          ${showArtifactKits
+            ? html`<sl-tab-panel name="artifact-kits">
+                <div class="section-header" style="margin-bottom: 1rem;">
+                  <div class="section-header-text">
+                    <p style="margin: 0;">
+                      Project-private HTML artifact kits. Installing a kit makes its source
+                      discoverable to agents in this project; publication stays a separate step.
+                    </p>
+                  </div>
+                </div>
+                ${effectiveResourcesTab === 'artifact-kits'
+                  ? html`<scion-artifact-build-pack-catalog
+                      scope="project"
+                      project-id=${this.projectId}
+                    ></scion-artifact-build-pack-catalog>`
+                  : nothing}
+              </sl-tab-panel>`
+            : nothing}
 
           <sl-tab-panel name="harness-configs">
             ${this.renderHarnessConfigsContent()}

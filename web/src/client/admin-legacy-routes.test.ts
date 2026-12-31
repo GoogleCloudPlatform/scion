@@ -20,6 +20,7 @@ import {
   INTEGRATION_TAB_IDS,
   INTEGRATION_TAB_ID_LIST,
   isIntegrationTabId,
+  legacyArtifactBuildPacksRedirect,
   legacyIntegrationRedirect,
   legacyMonitoringRedirect,
 } from './admin-legacy-routes.js';
@@ -61,5 +62,13 @@ describe('admin-legacy-routes', () => {
     expect(legacyMonitoringRedirect('/admin/metrics')).toBe('/admin/monitoring/metrics');
     expect(legacyMonitoringRedirect('/admin/diagnostics')).toBe('/admin/monitoring/diagnostics');
     expect(legacyMonitoringRedirect('/admin/monitoring/health')).toBeNull();
+  });
+
+  it('redirects legacy artifact build-packs route only when eligible', () => {
+    expect(legacyArtifactBuildPacksRedirect('/admin/artifact-build-packs', true)).toBe(
+      '/settings?tab=artifact-kits'
+    );
+    expect(legacyArtifactBuildPacksRedirect('/admin/artifact-build-packs', false)).toBeNull();
+    expect(legacyArtifactBuildPacksRedirect('/settings', true)).toBeNull();
   });
 });

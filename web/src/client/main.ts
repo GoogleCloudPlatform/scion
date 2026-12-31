@@ -31,7 +31,12 @@ import { applyBranding, BRANDING_STYLE_ID } from './branding.js';
 import { readInitialPageData, setInitialPageData, takeInitialPageData } from './ssr-page-data.js';
 import { configureReadinessMarks, readinessNavigationStarted } from './readiness-marks.js';
 import { legacyAgentRedirect } from './agent-routes.js';
-import { legacyIntegrationRedirect, legacyMonitoringRedirect } from './admin-legacy-routes.js';
+import {
+  LEGACY_ARTIFACT_BUILD_PACKS_PATH,
+  legacyArtifactBuildPacksRedirect,
+  legacyIntegrationRedirect,
+  legacyMonitoringRedirect,
+} from './admin-legacy-routes.js';
 import { legacyProjectIntegrationRedirect } from './project-integration-routes.js';
 import { CHAT_DM_ROUTE, CHAT_SPACE_ROUTE, CHAT_THREAD_ROUTE } from './chat-routes.js';
 import { chatUnread, startChatUnreadIfEligible } from './chat-unread.js';
@@ -53,6 +58,7 @@ import { showToast } from '../utils/toast.js';
 import {
   ACCESS_CONSTRAINTS_FLAG,
   MCP_CLIENT_AUTH_FLAG,
+  artifactBuildPacksEnabled,
   isFeatureEnabled,
   mcpOAuthEnabled,
   userPresenceEnabled,
@@ -68,6 +74,7 @@ import { hydrateVoicePreferences } from './voice-events.js';
 import { withTimeout } from './with-timeout.js';
 import {
   type AdminStatus,
+  canAccessHubArtifactKits,
   hasAnyPermission,
   ROUTE_PERMISSION_MAP,
   SUPERADMIN_ROUTES,
@@ -666,11 +673,6 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/admin-branding.js'),
   },
   {
-    pattern: /^\/admin\/artifact-build-packs$/,
-    tag: 'scion-page-admin-artifact-build-packs',
-    load: () => import('../components/pages/admin-artifact-build-packs.js'),
-  },
-  {
     pattern: /^\/admin\/voice$/,
     tag: 'scion-page-admin-voice',
     load: () => import('../components/pages/admin-voice.js'),
@@ -1049,7 +1051,6 @@ const ADMIN_ROUTES = new Set([
   'scion-page-admin-access-settings',
   'scion-page-admin-operations-settings',
   'scion-page-admin-branding',
-  'scion-page-admin-artifact-build-packs',
   'scion-page-admin-voice',
   'scion-page-admin-federation',
   'scion-page-admin-integrations',
@@ -1474,6 +1475,23 @@ async function renderRoute(path: string, options?: RouteNavigationOptions): Prom
   if (redirected) {
     pathname = redirected.split(/[?#]/, 1)[0];
     path = redirected;
+    window.history.replaceState({}, '', browserPath(path));
+    noteShownEntry();
+  }
+  if (pathname === LEGACY_ARTIFACT_BUILD_PACKS_PATH && artifactBuildPacksEnabled()) {
+    const adminStatus = await loadAdminStatus(currentUser?.id, { fresh: true });
+    if (thisNav !== navigationId) return;
+    cachedAdminStatus = adminStatus;
+    const target = legacyArtifactBuildPacksRedirect(
+      pathname,
+      canAccessHubArtifactKits(cachedAdminStatus)
+    );
+    if (!target) {
+      navigateTo('/');
+      return;
+    }
+    pathname = target.split(/[?#]/, 1)[0];
+    path = target;
     window.history.replaceState({}, '', browserPath(path));
     noteShownEntry();
   }

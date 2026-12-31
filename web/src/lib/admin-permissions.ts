@@ -75,6 +75,7 @@ export function hasAnyPermission(
  */
 const SETTINGS_PERMISSIONS: string[] = [
   'hub.env_vars.read',
+  'hub.config.read',
   'template.list',
   'template.read',
   'harness_config.list',
@@ -101,7 +102,6 @@ export const NAV_PERMISSION_MAP: Record<string, string[]> = {
   '/admin/access-settings': ['hub.config.read'],
   '/admin/server-config': ['hub.config.read'],
   '/admin/branding': ['hub.config.read'],
-  '/admin/artifact-build-packs': ['hub.config.read'],
   '/admin/voice': ['hub.config.read'],
   '/admin/federation': ['hub.config.read'],
   '/admin/integrations': [
@@ -138,7 +138,6 @@ export const ROUTE_PERMISSION_MAP: Record<string, string[]> = {
   'scion-page-admin-access-settings': ['hub.config.read'],
   'scion-page-admin-operations-settings': ['hub.config.read'],
   'scion-page-admin-branding': ['hub.config.read'],
-  'scion-page-admin-artifact-build-packs': ['hub.config.read'],
   'scion-page-admin-voice': ['hub.config.read'],
   'scion-page-admin-federation': ['hub.config.read'],
   'scion-page-admin-integrations': [
@@ -182,6 +181,7 @@ export const TAB_PERMISSION_MAP: Record<string, string[]> = {
   // permission means the tab is shown to super-admins only.
   secrets: [],
   templates: ['template.list', 'template.read'],
+  'artifact-kits': ['hub.config.read'],
   'harness-configs': ['harness_config.list', 'harness_config.read'],
   'pre-start-hooks': ['hub.lifecycle_hooks.read'],
   'service-accounts': ['gcp_service_account.list', 'gcp_service_account.read'],
@@ -190,10 +190,25 @@ export const TAB_PERMISSION_MAP: Record<string, string[]> = {
 };
 
 /**
+ * Whether the user is eligible to administer the Hub-wide Artifact Kits
+ * catalog (matches pkg/hub/deps_artifactpacks.go requireArtifactPackHubAdmin:
+ * real Hub admin or super-admin, not in View as member mode, holding
+ * hub.config.read).
+ */
+export function canAccessHubArtifactKits(adminStatus: AdminStatus | null): boolean {
+  if (!adminStatus || adminStatus.viewAsMember) return false;
+  if (!adminStatus.isAdmin && !adminStatus.isSuperAdmin) return false;
+  return hasAnyPermission(adminStatus, ['hub.config.read']);
+}
+
+/**
  * Whether a settings tab is visible to the user. A tab with no entry in
  * TAB_PERMISSION_MAP is visible only to super-admins.
  */
 export function isSettingsTabVisible(adminStatus: AdminStatus | null, tab: string): boolean {
+  if (tab === 'artifact-kits') {
+    return canAccessHubArtifactKits(adminStatus);
+  }
   return hasAnyPermission(adminStatus, TAB_PERMISSION_MAP[tab] ?? []);
 }
 
