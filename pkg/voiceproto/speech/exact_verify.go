@@ -16,9 +16,45 @@ package speech
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
+
+// clockTag records the position-specific clock/meridiem structure of a token
+// produced by exactVerifyTaggedTokens so VerifyExactTranscript distinguishes
+// intact clock expressions ("3:11pm", "3:15", "three fifteen", "3 PM",
+// "3:15 p.m.", "3:15–4:30", "3:15-4:30", "3:15,4:30") from separator-corrupted
+// or newline-split forms ("3; 11pm", "3 00 PM", "three\nfifteen", "3\npm",
+// "3 15–4 30", "3:15-4 30", "3 15,4 30") without making arbitrary prose colons
+// or line breaks material and without relaxing comma grouping.
+type clockTag uint8
+
+const (
+	clockTagNone         clockTag = iota
+	clockTagHour                  // hour of HH:MM or spoken "three fifteen"
+	clockTagMin                   // minute of HH:MM or spoken "three fifteen"
+	clockTagMinAndHour            // compact comma bridge "MM,HH" where both endpoints are intact ("3:15,4:30")
+	clockTagMinMeridiem           // joined minute+meridiem of HH:MMpm / HH:MMp.m.
+	clockTagMeridiem              // separate meridiem after HH:MM ("3:15 PM", "three fifteen p.m.")
+	clockTagHourOnly              // hour of "3 PM" / "three p.m."
+	clockTagHourMeridiem          // meridiem of "3 PM" / "three p.m."
+)
+
+type exactToken struct {
+	text string
+	tag  clockTag
+}
+
+type exactFoldedToken struct {
+	text       string
+	start      int
+	end        int
+	spokenNum  bool
+	spokenVal  int
+	hadHundred bool
+	tag        clockTag
+}
 
 // VerifyExactTranscript requires the provider-reported transcript of
 // synthesized audio to equal the approved text token for token. Case,
@@ -34,54 +70,80 @@ import (
 // question is only whether the provider said all of it. Any reason other than
 // VerifyOK means the audio must be withheld.
 func VerifyExactTranscript(approved, transcript string) VerifyReason {
-	got := exactVerifyTokens(transcript)
+	got := exactVerifyTaggedTokens(transcript)
 	if len(got) == 0 {
 		return VerifyMissing
 	}
-	want := exactVerifyTokens(approved)
+	want := exactVerifyTaggedTokens(approved)
 	if len(want) == 0 {
 		return VerifyMismatch
 	}
 	if slices.Equal(want, got) {
 		return VerifyOK
 	}
-	if len(got) < len(want) && isTokenSubsequence(got, want) {
+	if len(got) < len(want) && isExactTokenSubsequence(got, want) {
 		return VerifyPartial
 	}
 	return VerifyMismatch
 }
 
-// exactTokens tokenizes like tokenize but keeps material symbols as tokens.
-// VerifyTranscript and ClassifyMismatch use this helper for unit/timezone
-// binding; VerifyExactTranscript uses exactVerifyTokens so exact-verifier
-// hardening stays isolated from ordinary VerifyTranscript normalization.
-func exactTokens(s string) []string {
-	return exactTokensInternal(s, false)
+func isExactTokenSubsequence(needle, haystack []exactToken) bool {
+	i := 0
+	for _, h := range haystack {
+		if i < len(needle) && needle[i] == h {
+			i++
+		}
+	}
+	return i == len(needle)
 }
 
-// exactVerifyTokens tokenizes for VerifyExactTranscript, preserving a
-// normalized ASCII apostrophe for apostropheHomographWords and keeping commas
+// exactTokens tokenizes like tokenize but keeps material symbols as tokens.
+// VerifyTranscript and ClassifyMismatch use this helper for unit/timezone
+// binding; VerifyExactTranscript uses exactVerifyTaggedTokens so exact-verifier
+// hardening stays isolated from ordinary VerifyTranscript normalization.
+func exactTokens(s string) []string {
+	toks := exactTokensInternal(s, false)
+	out := make([]string, len(toks))
+	for i, t := range toks {
+		out[i] = t.text
+	}
+	return out
+}
+
+// exactVerifyTaggedTokens tokenizes for VerifyExactTranscript, preserving a
+// normalized ASCII apostrophe for apostropheHomographWords, keeping commas
 // inside malformed digit groupings while still stripping valid ASCII thousands
-// commas (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$).
-func exactVerifyTokens(s string) []string {
+// commas (^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$), refusing to fold spoken number
+// compounds across newlines or non-hyphen punctuation, and tagging intact
+// clock/meridiem structures at each position (including compact range and list
+// endpoints).
+func exactVerifyTaggedTokens(s string) []exactToken {
 	return exactTokensInternal(s, true)
 }
 
-func exactTokensInternal(s string, harden bool) []string {
+func exactTokensInternal(s string, harden bool) []exactToken {
 	rs := []rune(strings.ToLower(stripPrivate(s)))
 	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 	var raw []string
+	var tokStart []int
+	var tokEnd []int
 	var cur []rune
 	var curApos []rune
-	flush := func() {
+	curStart := -1
+	flush := func(end int) {
 		if len(cur) > 0 {
 			tok := string(cur)
 			if harden && apostropheHomographWords[tok] {
 				tok = string(curApos)
 			}
 			raw = append(raw, tok)
+			if harden {
+				tokStart = append(tokStart, curStart)
+				tokEnd = append(tokEnd, end)
+			}
 			cur = cur[:0]
 			curApos = curApos[:0]
+			curStart = -1
 		}
 	}
 	at := func(i int) rune {
@@ -100,6 +162,9 @@ func exactTokensInternal(s string, harden bool) []string {
 		prev, next := at(i-1), at(i+1)
 		switch {
 		case isWord(r):
+			if len(cur) == 0 {
+				curStart = i
+			}
 			cur = append(cur, r)
 			if harden {
 				curApos = append(curApos, r)
@@ -131,7 +196,7 @@ func exactTokensInternal(s string, harden bool) []string {
 				cur = append(cur, r)
 				curApos = append(curApos, r)
 			} else {
-				flush()
+				flush(i)
 			}
 		case r == '.' && unicode.IsDigit(prev) && unicode.IsDigit(next):
 			cur = append(cur, r) // decimals stay whole
@@ -139,52 +204,472 @@ func exactTokensInternal(s string, harden bool) []string {
 				curApos = append(curApos, r)
 			}
 		case r == '.' && !isWord(prev) && unicode.IsDigit(next) && (!harden || !isProseEllipsisDot(rs, i)):
-			flush()
+			flush(i)
+			curStart = i
 			cur = append(cur, r) // leading decimal: ".5" stays whole; prose ellipsis "Wait...1,000" flushes
 			if harden {
 				curApos = append(curApos, r)
 			}
 		case r == '!' && bangIsOperator(rs, i):
-			flush()
+			flush(i)
 			raw = append(raw, "!") // "!=", prefix negation and "3!" are operators, not emphasis
+			if harden {
+				tokStart = append(tokStart, i)
+				tokEnd = append(tokEnd, i+1)
+			}
 		case r == '-' && unicode.IsLetter(prev) && unicode.IsLetter(next):
-			flush() // "well-known" reads as two words
+			flush(i) // "well-known" reads as two words
 		case unicode.IsSpace(r) || strings.ContainsRune(".,;:!?\"'()[]{}\u2026\u2013\u2014\u201c\u201d\u2018\u2019`", r):
-			flush()
+			flush(i)
 		default:
-			flush()
+			flush(i)
 			raw = append(raw, string(r)) // a material symbol is its own token
+			if harden {
+				tokStart = append(tokStart, i)
+				tokEnd = append(tokEnd, i+1)
+			}
 		}
 	}
-	flush()
-	folded := foldNumbers(raw)
-	out := make([]string, 0, len(folded))
-	for _, t := range folded {
-		if strings.HasPrefix(t, ".") {
-			t = "0" + t // ".5" and "0.5" are the same number
+	flush(len(rs))
+
+	var out []exactToken
+	if !harden {
+		folded := foldNumbers(raw)
+		out = make([]exactToken, 0, len(folded))
+		for _, t := range folded {
+			out = append(out, exactToken{text: normalizeExactSymbolToken(t)})
 		}
-		switch t {
-		case "minus", "negative":
-			t = "-"
-		case "percent":
-			t = "%"
-		case "plus":
-			t = "+"
-		case "factorial":
-			t = "!"
-		case "dollar", "dollars":
-			t = "$"
+	} else {
+		folded := foldExactNumbers(raw, rs, tokStart, tokEnd)
+		tagExactClocks(folded, rs)
+		out = make([]exactToken, 0, len(folded))
+		for _, f := range folded {
+			out = append(out, exactToken{
+				text: normalizeExactSymbolToken(f.text),
+				tag:  f.tag,
+			})
 		}
-		out = append(out, t)
 	}
 	// "$5" and "5 dollars" are the same amount: put the currency after the number.
 	for i := 0; i+1 < len(out); i++ {
-		if out[i] == "$" && isNumberToken(out[i+1]) {
+		if out[i].text == "$" && isNumberToken(out[i+1].text) {
 			out[i], out[i+1] = out[i+1], out[i]
 			i++
 		}
 	}
 	return out
+}
+
+func normalizeExactSymbolToken(t string) string {
+	if strings.HasPrefix(t, ".") {
+		t = "0" + t // ".5" and "0.5" are the same number
+	}
+	switch t {
+	case "minus", "negative":
+		return "-"
+	case "percent":
+		return "%"
+	case "plus":
+		return "+"
+	case "factorial":
+		return "!"
+	case "dollar", "dollars":
+		return "$"
+	default:
+		return t
+	}
+}
+
+// foldExactNumbers performs the same tens+ones and ones+"hundred" folding as
+// foldNumbers, but only combines adjacent spoken number words when their raw
+// spellings are contiguous and separated by a valid compound number gap
+// (horizontal whitespace or a single hyphen — never line breaks or other
+// punctuation such as "three\nhundred", "three, hundred", "three. hundred",
+// "three; hundred", or "three: hundred"). Runs in O(n) time.
+func foldExactNumbers(raw []string, rs []rune, tokStart, tokEnd []int) []exactFoldedToken {
+	out := make([]exactFoldedToken, 0, len(raw))
+	for i := 0; i < len(raw); i++ {
+		w := raw[i]
+		if n, ok := tensWords[w]; ok && hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], w) {
+			start := tokStart[i]
+			end := tokEnd[i]
+			if i+1 < len(raw) {
+				if u, ok := onesWords[raw[i+1]]; ok && u >= 1 && u <= 9 &&
+					isValidCompoundNumberGap(rs, tokEnd[i], tokStart[i+1]) &&
+					hasContiguousRawSpelling(rs, tokStart[i+1], tokEnd[i+1], raw[i+1]) {
+					n += u
+					end = tokEnd[i+1]
+					i++
+				}
+			}
+			out = append(out, exactFoldedToken{
+				text:      strconv.Itoa(n),
+				start:     start,
+				end:       end,
+				spokenNum: true,
+				spokenVal: n,
+			})
+			continue
+		}
+		if n, ok := onesWords[w]; ok && hasContiguousRawSpelling(rs, tokStart[i], tokEnd[i], w) {
+			start := tokStart[i]
+			end := tokEnd[i]
+			hadHundred := false
+			if i+1 < len(raw) && raw[i+1] == "hundred" &&
+				isValidCompoundNumberGap(rs, tokEnd[i], tokStart[i+1]) &&
+				hasContiguousRawSpelling(rs, tokStart[i+1], tokEnd[i+1], "hundred") {
+				n *= 100
+				end = tokEnd[i+1]
+				hadHundred = true
+				i++
+			}
+			out = append(out, exactFoldedToken{
+				text:       strconv.Itoa(n),
+				start:      start,
+				end:        end,
+				spokenNum:  true,
+				spokenVal:  n,
+				hadHundred: hadHundred,
+			})
+			continue
+		}
+		out = append(out, exactFoldedToken{
+			text:  w,
+			start: tokStart[i],
+			end:   tokEnd[i],
+		})
+	}
+	return out
+}
+
+func isCompactRangeDash(r rune) bool {
+	return r == '-' || r == '\u2013' || r == '\u2014'
+}
+
+// endsWithClockMeridiem reports whether rs[:end] ends with an uncorrupted
+// meridiem suffix ("am", "pm", "a.m.", "p.m.") preceded by either horizontal
+// whitespace (e.g. "3:15 PM-4:30 PM") or 1-2 ASCII digits not preceded by a
+// letter or digit (e.g. "3:15pm-4:30pm", "3:15p.m.-4:30p.m."). Runs in O(1)
+// time.
+func endsWithClockMeridiem(rs []rune, end int) bool {
+	var mStart int
+	if end >= 4 && rs[end-1] == '.' && rs[end-2] == 'm' && rs[end-3] == '.' &&
+		(rs[end-4] == 'a' || rs[end-4] == 'p') {
+		mStart = end - 4
+	} else if end >= 2 && rs[end-1] == 'm' && (rs[end-2] == 'a' || rs[end-2] == 'p') {
+		mStart = end - 2
+	} else {
+		return false
+	}
+	if mStart <= 0 {
+		return false
+	}
+	if isHorizontalSpace(rs[mStart-1]) {
+		return true
+	}
+	if rs[mStart-1] >= '0' && rs[mStart-1] <= '9' {
+		dStart := mStart - 1
+		if dStart > 0 && rs[dStart-1] >= '0' && rs[dStart-1] <= '9' {
+			dStart--
+		}
+		return dStart == 0 || (!unicode.IsLetter(rs[dStart-1]) && !unicode.IsDigit(rs[dStart-1]))
+	}
+	return false
+}
+
+// startsWithCompactClockHour reports whether rs[pos:] begins with a 1-2 ASCII
+// digit hour (0..23) immediately followed by end-of-text, ':', horizontal
+// whitespace, or a meridiem suffix ("am", "pm", "a.m.", "p.m."). Rejects
+// identifier tails like "3:15-foo", "3:15-4x", "3:15-99:30", and "3:15-12345".
+// Runs in O(1) time.
+func startsWithCompactClockHour(rs []rune, pos int) bool {
+	if pos >= len(rs) || rs[pos] < '0' || rs[pos] > '9' {
+		return false
+	}
+	dEnd := pos + 1
+	if dEnd < len(rs) && rs[dEnd] >= '0' && rs[dEnd] <= '9' {
+		dEnd++
+	}
+	if _, ok := parseASCIIBoundedInt(rs, pos, dEnd, 1, 2, 0, 23); !ok {
+		return false
+	}
+	if dEnd == len(rs) || rs[dEnd] == ':' || isHorizontalSpace(rs[dEnd]) {
+		return true
+	}
+	// Allow joined meridiem endpoint such as "3:15-4pm" or "3:15-4p.m.".
+	if dEnd+4 <= len(rs) && (rs[dEnd] == 'a' || rs[dEnd] == 'p') &&
+		rs[dEnd+1] == '.' && rs[dEnd+2] == 'm' && rs[dEnd+3] == '.' {
+		return dEnd+4 == len(rs) || (!unicode.IsLetter(rs[dEnd+4]) && !unicode.IsDigit(rs[dEnd+4]))
+	}
+	if dEnd+2 <= len(rs) && (rs[dEnd] == 'a' || rs[dEnd] == 'p') && rs[dEnd+1] == 'm' {
+		return dEnd+2 == len(rs) || (!unicode.IsLetter(rs[dEnd+2]) && !unicode.IsDigit(rs[dEnd+2]))
+	}
+	return false
+}
+
+// hasExactClockLeftBoundary reports whether a clock starting at rs[start] has
+// a standalone left boundary or sits immediately after a compact range/list
+// separator ('-', '–', '—' after 1-2 digits or a meridiem, or ',' after a
+// meridiem). Rejects unary signs ("-3:15") and identifier prefixes ("req-3:15",
+// "v2-3:15"). Runs in O(1) time.
+func hasExactClockLeftBoundary(rs []rune, start int) bool {
+	if hasStandaloneTimeLeftBoundary(rs, start) {
+		return true
+	}
+	if start < 2 {
+		return false
+	}
+	sep := rs[start-1]
+	if !isCompactRangeDash(sep) && sep != ',' {
+		return false
+	}
+	prevEnd := start - 1
+	if isCompactRangeDash(sep) && rs[prevEnd-1] >= '0' && rs[prevEnd-1] <= '9' {
+		dStart := prevEnd - 1
+		if dStart > 0 && rs[dStart-1] >= '0' && rs[dStart-1] <= '9' {
+			dStart--
+		}
+		return dStart == 0 || (!unicode.IsLetter(rs[dStart-1]) && !unicode.IsDigit(rs[dStart-1]))
+	}
+	return endsWithClockMeridiem(rs, prevEnd)
+}
+
+// hasExactClockRightBoundary reports whether a clock ending at rs[end] has a
+// standalone right boundary or sits immediately before a compact range/list
+// separator ('-', '–', '—', or ',' after a meridiem) followed by a compact
+// clock hour. Rejects "3:15:20", "3:15-foo", "3:15-v2", and "3:15-12345".
+// Runs in O(1) time.
+func hasExactClockRightBoundary(rs []rune, end int) bool {
+	if end >= len(rs) || unicode.IsSpace(rs[end]) {
+		return true
+	}
+	sep := rs[end]
+	if (isCompactRangeDash(sep) || (sep == ',' && endsWithClockMeridiem(rs, end))) &&
+		startsWithCompactClockHour(rs, end+1) {
+		return true
+	}
+	return hasStandaloneTimeRightBoundary(rs, end)
+}
+
+// parseExactMeridiemSuffix checks whether rs[start:end] (with required trailing
+// '.' at rs[end] for "a.m." / "p.m.") is a clean meridiem spelling followed by
+// a valid exact clock right boundary (including compact range/list separators).
+func parseExactMeridiemSuffix(rs []rune, start, end int) (period string, meridiemEnd int, ok bool) {
+	if start < 0 || end <= start || end > len(rs) {
+		return "", 0, false
+	}
+	switch end - start {
+	case 2:
+		if rs[start] == 'a' && rs[start+1] == 'm' {
+			period = "am"
+			meridiemEnd = end
+		} else if rs[start] == 'p' && rs[start+1] == 'm' {
+			period = "pm"
+			meridiemEnd = end
+		} else {
+			return "", 0, false
+		}
+	case 3:
+		if rs[start+1] != '.' || rs[start+2] != 'm' || end >= len(rs) || rs[end] != '.' {
+			return "", 0, false
+		}
+		switch rs[start] {
+		case 'a':
+			period = "am"
+		case 'p':
+			period = "pm"
+		default:
+			return "", 0, false
+		}
+		meridiemEnd = end + 1
+	default:
+		return "", 0, false
+	}
+	if !hasExactClockRightBoundary(rs, meridiemEnd) {
+		return "", 0, false
+	}
+	return period, meridiemEnd, true
+}
+
+// parseExactJoinedMeridiemToken splits a raw joined minute+meridiem token such
+// as "15pm" or "15p.m." when followed by a valid exact clock right boundary.
+func parseExactJoinedMeridiemToken(rs []rune, start, end int) (digitEnd int, ok bool) {
+	if start < 0 || end <= start || end > len(rs) {
+		return 0, false
+	}
+	dEnd := start
+	for dEnd < end && rs[dEnd] >= '0' && rs[dEnd] <= '9' {
+		dEnd++
+	}
+	dLen := dEnd - start
+	if dLen < 1 || dLen > 2 || dEnd >= end {
+		return 0, false
+	}
+	if _, _, ok := parseExactMeridiemSuffix(rs, dEnd, end); !ok {
+		return 0, false
+	}
+	return dEnd, true
+}
+
+// parseCompactClockCommaBridge reports whether rs[start:end] is a single-comma
+// digit bridge "<MM>,<HH>" produced by preserving malformed comma grouping
+// between two compact clock endpoints (e.g. "15,4" inside "3:15,4:30",
+// "3:15,4 30", or "3 15,4:30"), where <MM> is a 2-digit minute (00..59) and
+// <HH> is a 1-2 digit hour (0..23). Runs in O(1) time without relaxing comma
+// grouping.
+func parseCompactClockCommaBridge(rs []rune, start, end int) (hourStart int, hour12 bool, ok bool) {
+	n := end - start
+	if n != 4 && n != 5 {
+		return 0, false, false
+	}
+	if rs[start+2] != ',' {
+		return 0, false, false
+	}
+	if _, okM := parseASCIIBoundedInt(rs, start, start+2, 2, 2, 0, 59); !okM {
+		return 0, false, false
+	}
+	hStart := start + 3
+	h, okH := parseASCIIBoundedInt(rs, hStart, end, 1, 2, 0, 23)
+	if !okH {
+		return 0, false, false
+	}
+	return hStart, h >= 1 && h <= 12, true
+}
+
+// tagExactClocks marks intact clock and hour+meridiem structures at each token
+// position in a single O(n) left-to-right pass:
+//   - Digit clock with joined meridiem: "3:11pm", "3:11p.m.", "(3:10pm)", "3:15pm-4:30pm"
+//   - Digit clock with tight colon: "3:15", "14:30", "3:00 PM", "3:15 p.m.",
+//     and compact range/list endpoints ("3:15–4:30", "3:15-4:30", "3:15,4:30")
+//   - Faithful spoken clock: "three fifteen", "three fifteen PM", "three fifteen p.m."
+//   - Hour-only meridiem: "3 PM", "3 p.m.", "three PM", "three p.m."
+//
+// Corrupted separators ("3; 11pm", "3, 10pm", "3 00 PM", "3: 11pm", "3. 11pm",
+// "(3) 10pm", "3\n11pm", "three\nfifteen", "3\npm", "3 15–4 30", "3:15-4 30",
+// "3 15,4 30") fail the raw gap/boundary checks and remain untagged at the
+// corrupted endpoint, so VerifyExactTranscript rejects them symmetrically at
+// every position (including repeated, moved, swapped, adjacent, and compact
+// range/list clocks).
+func tagExactClocks(folded []exactFoldedToken, rs []rune) {
+	hasStandaloneMeridiemAfter := func(prevEnd int, idx int) bool {
+		if idx >= len(folded) {
+			return false
+		}
+		if folded[idx].text != "am" && folded[idx].text != "pm" {
+			return false
+		}
+		if !isHorizontalSpaceRange(rs, prevEnd, folded[idx].start) {
+			return false
+		}
+		period, _, ok := parseExactMeridiemSuffix(rs, folded[idx].start, folded[idx].end)
+		return ok && period == folded[idx].text
+	}
+
+	markHourTag := func(idx int) {
+		if folded[idx].tag == clockTagMin {
+			folded[idx].tag = clockTagMinAndHour
+		} else {
+			folded[idx].tag = clockTagHour
+		}
+	}
+
+	for i := 0; i < len(folded); {
+		// 1 & 2. Digit clock with tight colon (standalone, compact range, or
+		// compact comma-bridge endpoint):
+		//   "3:11pm", "3:15", "14:30", "3:00 PM", "3:15–4:30", "3:15-4:30", "3:15,4:30"
+		if i+1 < len(folded) && !folded[i].spokenNum && !folded[i+1].spokenNum &&
+			folded[i].end+1 == folded[i+1].start && rs[folded[i].end] == ':' {
+			hStart := folded[i].start
+			hEnd := folded[i].end
+			hourOK := false
+			hour12 := false
+			if bStart, b12, okB := parseCompactClockCommaBridge(rs, hStart, hEnd); okB {
+				// Right half of a compact comma bridge ("15,4" before ":30").
+				hourOK = true
+				hour12 = b12
+				_ = bStart
+			} else if hasExactClockLeftBoundary(rs, hStart) {
+				if h, okH := parseASCIIBoundedInt(rs, hStart, hEnd, 1, 2, 0, 23); okH {
+					hourOK = true
+					hour12 = h >= 1 && h <= 12
+				}
+			}
+
+			if hourOK {
+				// 1a. Joined minute+meridiem: "3:11pm", "3:11p.m.", "3:15pm-4:30pm", "3:15,4:30pm"
+				if hour12 {
+					if dEnd, ok := parseExactJoinedMeridiemToken(rs, folded[i+1].start, folded[i+1].end); ok &&
+						isValidClockMinuteSpan(rs, folded[i+1].start, dEnd) {
+						markHourTag(i)
+						folded[i+1].tag = clockTagMinMeridiem
+						i += 2
+						continue
+					}
+				}
+				// 1b. Minute is the left half of a compact comma bridge ("3:15,4..." -> "15,4"):
+				// advance by 1 so the next iteration can evaluate the bridge's right half ("4:30").
+				if _, _, okB := parseCompactClockCommaBridge(rs, folded[i+1].start, folded[i+1].end); okB {
+					markHourTag(i)
+					folded[i+1].tag = clockTagMin
+					i++
+					continue
+				}
+				// 2. Plain 2-digit minute with optional separate meridiem.
+				if hasExactClockRightBoundary(rs, folded[i+1].end) {
+					if _, okM := parseASCIIBoundedInt(rs, folded[i+1].start, folded[i+1].end, 2, 2, 0, 59); okM {
+						markHourTag(i)
+						folded[i+1].tag = clockTagMin
+						if hour12 && hasStandaloneMeridiemAfter(folded[i+1].end, i+2) {
+							folded[i+2].tag = clockTagMeridiem
+							i += 3
+							continue
+						}
+						i += 2
+						continue
+					}
+				}
+			}
+		}
+
+		// 3. Faithful spoken clock: "three fifteen", "three fifteen PM", "three thirty five"
+		if i+1 < len(folded) &&
+			folded[i].spokenNum && !folded[i].hadHundred &&
+			folded[i].spokenVal >= 0 && folded[i].spokenVal <= 23 &&
+			folded[i+1].spokenNum && !folded[i+1].hadHundred &&
+			folded[i+1].spokenVal >= 10 && folded[i+1].spokenVal <= 59 &&
+			hasStandaloneTimeLeftBoundary(rs, folded[i].start) &&
+			isHorizontalSpaceRange(rs, folded[i].end, folded[i+1].start) &&
+			hasStandaloneTimeRightBoundary(rs, folded[i+1].end) {
+			folded[i].tag = clockTagHour
+			folded[i+1].tag = clockTagMin
+			if folded[i].spokenVal >= 1 && folded[i].spokenVal <= 12 &&
+				hasStandaloneMeridiemAfter(folded[i+1].end, i+2) {
+				folded[i+2].tag = clockTagMeridiem
+				i += 3
+				continue
+			}
+			i += 2
+			continue
+		}
+
+		// 4. Hour-only meridiem: "3 PM", "3 p.m.", "three PM", "three p.m."
+		if i+1 < len(folded) && hasStandaloneTimeLeftBoundary(rs, folded[i].start) {
+			hourOK := false
+			if !folded[i].spokenNum {
+				hourOK = isValidClockHourSpan(rs, folded[i].start, folded[i].end)
+			} else if !folded[i].hadHundred && folded[i].spokenVal >= 1 && folded[i].spokenVal <= 12 {
+				hourOK = true
+			}
+			if hourOK && hasStandaloneMeridiemAfter(folded[i].end, i+1) {
+				folded[i].tag = clockTagHourOnly
+				folded[i+1].tag = clockTagHourMeridiem
+				i += 2
+				continue
+			}
+		}
+
+		i++
+	}
 }
 
 // validThousandsSpan finds the maximal contiguous numeric span containing the
