@@ -736,7 +736,7 @@ func TestNotifyStoredMessageSenderFailed_AgentScheduleCreatorAndCooldown(t *test
 		Recipient:        "agent:" + targetAgent.Slug,
 		RecipientID:      targetAgent.ID,
 		Msg:              "scheduled body",
-		Type:             messages.TypeInstruction,
+		Type:             messages.TypeSystem,
 		AgentID:          targetAgent.ID,
 		ScheduledEventID: evt.ID,
 		DispatchState:    store.MessageDispatchFailed,
@@ -833,7 +833,7 @@ func TestNotifyStoredMessageSenderFailed_ScheduleCreatorExperimentGated(t *testi
 			Recipient:        "agent:" + targetAgent.Slug,
 			RecipientID:      targetAgent.ID,
 			Msg:              "scheduled body",
-			Type:             messages.TypeInstruction,
+			Type:             messages.TypeSystem,
 			AgentID:          targetAgent.ID,
 			ScheduledEventID: evtID,
 			DispatchState:    store.MessageDispatchFailed,
@@ -880,6 +880,96 @@ func TestNotifyStoredMessageSenderFailed_ScheduleCreatorExperimentGated(t *testi
 	assert.Equal(t, "DELIVERY_FAILED", notifs[0].Status)
 	require.Len(t, recorder.calls, 1, "valid agent creator must receive DELIVERY_FAILED")
 	assert.Equal(t, creatorAgent.ID, recorder.calls[0].Agent.ID)
+}
+
+func TestNotifyStoredMessageSenderFailed_HardeningAndSanitization(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+	setExperimentOverrides(t, srv, map[string]bool{
+		experiments.SessionStartStallDetection: true,
+	})
+
+	recorder := &recordingDispatcher{}
+	srv.SetDispatcher(recorder)
+	proxy := NewMessageBrokerProxy(nil, s, nil, func() AgentDispatcher { return recorder }, slog.Default())
+	srv.SetMessageBrokerProxy(proxy)
+
+	fixedNow := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	srv.triggers.notifyNow = func() time.Time { return fixedNow }
+
+	projA := &store.Project{ID: api.NewUUID(), Name: "Hardening A", Slug: "hardening-a"}
+	projB := &store.Project{ID: api.NewUUID(), Name: "Hardening B", Slug: "hardening-b"}
+	require.NoError(t, s.CreateProject(ctx, projA))
+	require.NoError(t, s.CreateProject(ctx, projB))
+	broker := &store.RuntimeBroker{ID: api.NewUUID(), Name: "H Broker", Slug: "h-broker", Status: store.BrokerStatusOnline}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+
+	creatorAgent := setupBrokerTestAgent(t, s, projA.ID, "hardening-creator", "running")
+	targetAgent := setupBrokerTestAgent(t, s, projA.ID, "hardening-target", "running")
+
+	firedAt := fixedNow
+	mkEvt := func(projID, creatorID string) store.ScheduledEvent {
+		evt := store.ScheduledEvent{
+			ID: api.NewUUID(), ProjectID: projID, ScheduleID: api.NewUUID(),
+			EventType: "message", FireAt: fixedNow, FiredAt: &firedAt,
+			Payload: `{}`, Status: store.ScheduledEventFired, CreatedBy: creatorID,
+			InitiatorAttribution: store.InitiatorAttribution{
+				InitiatorPrincipalKind: "agent",
+				InitiatorPrincipalID:   creatorID,
+			},
+		}
+		require.NoError(t, s.CreateScheduledEvent(ctx, &evt))
+		return evt
+	}
+
+	evtValid := mkEvt(projA.ID, creatorAgent.ID)
+	evtCrossProj := mkEvt(projB.ID, creatorAgent.ID)
+	evtSelf := mkEvt(projA.ID, targetAgent.ID)
+
+	// 1. Fail closed on non-system message type.
+	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, &store.Message{
+		ID: api.NewUUID(), ProjectID: projA.ID, Sender: "scheduler", SenderID: "SCHEDULER",
+		Recipient: "agent:" + targetAgent.Slug, RecipientID: targetAgent.ID,
+		Type: messages.TypeInstruction, ScheduledEventID: evtValid.ID,
+	}, "raw reason")
+	assert.Empty(t, recorder.calls, "non-system message type must be rejected")
+
+	// 2. Fail closed on empty msg.ProjectID.
+	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, &store.Message{
+		ID: api.NewUUID(), ProjectID: "", Sender: "scheduler", SenderID: "SCHEDULER",
+		Recipient: "agent:" + targetAgent.Slug, RecipientID: targetAgent.ID,
+		Type: messages.TypeSystem, ScheduledEventID: evtValid.ID,
+	}, "raw reason")
+	assert.Empty(t, recorder.calls, "empty msg.ProjectID must fail closed")
+
+	// 3. Fail closed on cross-project ScheduledEvent.
+	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, &store.Message{
+		ID: api.NewUUID(), ProjectID: projA.ID, Sender: "scheduler", SenderID: "SCHEDULER",
+		Recipient: "agent:" + targetAgent.Slug, RecipientID: targetAgent.ID,
+		Type: messages.TypeSystem, ScheduledEventID: evtCrossProj.ID,
+	}, "raw reason")
+	assert.Empty(t, recorder.calls, "cross-project scheduled event must fail closed")
+
+	// 4. Skip self-callback DELIVERY_FAILED when creatorAgent.ID == targetAgentID.
+	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, &store.Message{
+		ID: api.NewUUID(), ProjectID: projA.ID, Sender: "scheduler", SenderID: "SCHEDULER",
+		Recipient: "agent:" + targetAgent.Slug, RecipientID: targetAgent.ID,
+		Type: messages.TypeSystem, ScheduledEventID: evtSelf.ID,
+	}, sessionstall.ReasonSessionStartTimeout)
+	assert.Empty(t, recorder.calls, "self-callback DELIVERY_FAILED to stalled target must be skipped")
+
+	// 5. Agent creator DELIVERY_FAILED receives sanitized reason (no ESC/NUL/CRLF).
+	srv.notifyStoredMessageSenderFailed(ctx, targetAgent, &store.Message{
+		ID: api.NewUUID(), ProjectID: projA.ID, Sender: "scheduler", SenderID: "SCHEDULER",
+		Recipient: "agent:" + targetAgent.Slug, RecipientID: targetAgent.ID,
+		Type: messages.TypeSystem, ScheduledEventID: evtValid.ID,
+	}, "session_start_timeout\x1b[31m\x00\nline2")
+	require.Len(t, recorder.calls, 1)
+	assert.Equal(t, creatorAgent.ID, recorder.calls[0].Agent.ID)
+	assert.NotContains(t, recorder.calls[0].Message, "\x1b")
+	assert.NotContains(t, recorder.calls[0].Message, "\x00")
+	assert.Contains(t, recorder.calls[0].Message, "session_start_timeout")
+	assert.Contains(t, recorder.calls[0].Message, "line2")
 }
 
 type stallResumeMockDispatcher struct {

@@ -2859,6 +2859,11 @@ func TestFormatAgentLastActivity(t *testing.T) {
 			expected: "stalled (was working): " + state.StalledNoHookActivityHint + ", 2m ago",
 		},
 		{
+			name:     "stalled with session_start_timeout shows clearer subtitle",
+			agent:    api.AgentInfo{Activity: "stalled", StalledFromActivity: "initializing", StallReason: "session_start_timeout"},
+			expected: "stalled (harness did not start session — check auth/logs), 2m ago",
+		},
+		{
 			name:     "other activities are unchanged",
 			agent:    api.AgentInfo{Activity: "thinking", Detail: &api.AgentDetail{Message: "Processing"}},
 			expected: "thinking, 2m ago",
@@ -2874,17 +2879,20 @@ func TestFormatAgentLastActivity(t *testing.T) {
 // TestHubAgentToAgentInfo_HarnessErrorFields checks that list JSON carries
 // the Hub message (as detail.message), the launch and stalledFromActivity.
 func TestHubAgentToAgentInfo_HarnessErrorFields(t *testing.T) {
+	stallReason := "session_start_timeout"
 	info := hubAgentToAgentInfo(hubclient.Agent{
 		Slug:                "a",
 		Phase:               "running",
 		Activity:            "stalled",
 		StalledFromActivity: "executing",
+		StallReason:         &stallReason,
 		Message:             "model API: APIError (status 400)",
 		Launch:              &hubclient.AgentLaunch{ID: "l1", State: "ended", Kind: "start", EndReason: "running"},
 	})
 	require.NotNil(t, info.Detail)
 	assert.Equal(t, "model API: APIError (status 400)", info.Detail.Message)
 	assert.Equal(t, "executing", info.StalledFromActivity)
+	assert.Equal(t, "session_start_timeout", info.StallReason)
 	require.NotNil(t, info.Launch)
 	assert.Equal(t, "l1", info.Launch.ID)
 
@@ -2893,6 +2901,7 @@ func TestHubAgentToAgentInfo_HarnessErrorFields(t *testing.T) {
 	var decoded map[string]interface{}
 	require.NoError(t, json.Unmarshal(data, &decoded))
 	assert.Equal(t, "executing", decoded["stalledFromActivity"])
+	assert.Equal(t, "session_start_timeout", decoded["stallReason"])
 	assert.Equal(t, map[string]interface{}{"message": "model API: APIError (status 400)"}, decoded["detail"])
 	assert.Equal(t, "l1", decoded["launch"].(map[string]interface{})["id"])
 

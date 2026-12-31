@@ -842,11 +842,17 @@ func notifyScheduledMessageCreatorFailed(ctx context.Context, s *Server, agent *
 	if s == nil || s.store == nil || msg == nil || msg.ScheduledEventID == "" {
 		return
 	}
+	if msg.Type != messages.TypeSystem {
+		return
+	}
+	if msg.ProjectID == "" {
+		return
+	}
 	evt, err := s.store.GetScheduledEvent(ctx, msg.ScheduledEventID)
 	if err != nil || evt == nil {
 		return
 	}
-	if msg.ProjectID != "" && evt.ProjectID != "" && evt.ProjectID != msg.ProjectID {
+	if evt.ProjectID == "" || evt.ProjectID != msg.ProjectID {
 		return
 	}
 
@@ -890,6 +896,11 @@ func notifyScheduledMessageCreatorFailed(ctx context.Context, s *Server, agent *
 			if projectID != "" && a.ProjectID != projectID {
 				return
 			}
+			// Skip self-callback DELIVERY_FAILED notices: a session-stalled
+			// target agent cannot consume its own failure notice.
+			if a.ID == targetAgentID {
+				return
+			}
 			creatorAgent = a
 		} else if evt.InitiatorPrincipalKind == "agent" {
 			return
@@ -912,7 +923,7 @@ func notifyScheduledMessageCreatorFailed(ctx context.Context, s *Server, agent *
 			proxy.publishDeliveryFailed(ctx, projectID, agentSlug, &messages.StructuredMessage{
 				Sender:   "agent:" + creatorAgent.Slug,
 				SenderID: creatorAgent.ID,
-			}, errors.New(reason))
+			}, errors.New(sanitizedReason))
 		}
 		return
 	}

@@ -17,10 +17,12 @@
 package sessionstall
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -44,6 +46,10 @@ const maxDeliveryFailCooldownEntries = 4096
 
 const maxDetailBytes = 400
 
+// maxNotificationPaneTailBytes caps the untrusted pane tail rendered inside
+// STALLED notifications (matching tmuxdeliver.MaxReadyDetailBytes).
+const maxNotificationPaneTailBytes = 240
+
 // ansiCSIRe strips ANSI CSI/OSC escape sequences from untrusted pane output.
 var ansiCSIRe = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
 
@@ -55,6 +61,15 @@ func IsSessionStalled(agent *store.Agent) bool {
 	}
 	return agent.Activity == string(state.ActivityStalled) &&
 		agent.StalledFromActivity == string(state.ActivityInitializing)
+}
+
+// IsSessionStartTimeout reports whether agent is currently session-stalled
+// specifically due to ReasonSessionStartTimeout.
+func IsSessionStartTimeout(agent *store.Agent) bool {
+	if !IsSessionStalled(agent) || agent.StallReason == nil {
+		return false
+	}
+	return *agent.StallReason == ReasonSessionStartTimeout
 }
 
 // ConfirmsSession reports whether status proves the harness has reached a
@@ -101,6 +116,9 @@ func ApplyStatusUpdate(agent *store.Agent, status *store.AgentStatusUpdate, expe
 		status.ReadinessReason = ""
 
 		if !experimentEnabled {
+			status.Phase = ""
+			status.Activity = ""
+			status.Message = ""
 			return false, true
 		}
 		// Ignore late-arrival races when the session is already confirmed or
@@ -270,4 +288,183 @@ func (c *DeliveryFailCooldown) Allow(scheduleKey, targetAgentID string, now time
 	}
 	c.entries[key] = now.Add(cooldown)
 	return true
+}
+
+// StallNotifyCooldown gates STALLED notifications per (agentID, stallReason)
+// so repeatedly restarting a broken agent without fixing auth does not spam
+// the owner every 90s (design §5.3). Callers check IsActive before dispatching
+// and call Record only after at least one notification is actually dispatched
+// for that episode.
+type StallNotifyCooldown struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+}
+
+// IsActive reports whether (agentID, stallReason) is currently within its
+// cooldown window at now. It does not consume the window.
+func (c *StallNotifyCooldown) IsActive(agentID, stallReason string, now time.Time) bool {
+	if c == nil || agentID == "" || stallReason == "" {
+		return false
+	}
+	key := agentID + "\x00" + stallReason
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return false
+	}
+	until, ok := c.entries[key]
+	return ok && now.Before(until)
+}
+
+// Record starts a cooldown window of duration cooldown for (agentID,
+// stallReason) starting at now.
+func (c *StallNotifyCooldown) Record(agentID, stallReason string, now time.Time, cooldown time.Duration) {
+	if c == nil || agentID == "" || stallReason == "" || cooldown <= 0 {
+		return
+	}
+	key := agentID + "\x00" + stallReason
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]time.Time)
+	}
+	if len(c.entries) >= maxDeliveryFailCooldownEntries {
+		for k, until := range c.entries {
+			if !now.Before(until) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= maxDeliveryFailCooldownEntries {
+			var oldestKey string
+			var oldestUntil time.Time
+			for k, until := range c.entries {
+				if oldestKey == "" || until.Before(oldestUntil) {
+					oldestKey = k
+					oldestUntil = until
+				}
+			}
+			if oldestKey != "" {
+				delete(c.entries, oldestKey)
+			}
+		}
+	}
+	c.entries[key] = now.Add(cooldown)
+}
+
+// SanitizeNotificationPaneTail re-sanitizes untrusted container pane output
+// for inclusion in a STALLED notification rendered into chat/inbox/agent
+// messages:
+//   - strips ANSI/OSC escape sequences, invalid UTF-8, NUL, and display-unsafe
+//     Unicode categories (Cc, Cf including bidi overrides/isolates & zero-width
+//     chars, Zl, Zp),
+//   - collapses whitespace to single spaces,
+//   - neutralizes mention triggers ('@' -> "(at)") and markdown/quote breakouts
+//     (backticks and double quotes -> '\”),
+//   - caps length to maxNotificationPaneTailBytes on a valid UTF-8 boundary.
+func SanitizeNotificationPaneTail(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" ||
+		trimmed == DefaultTimeoutMessage ||
+		trimmed == state.StalledNoHookActivityHint ||
+		state.IsPreHookStartupMessage(trimmed) {
+		return ""
+	}
+	// Strip leading "session_start_timeout:" prefix emitted by sciontool's
+	// FormatHarnessErrorReason so the pane-tail bracket shows only the pane text.
+	if after, ok := strings.CutPrefix(trimmed, ReasonSessionStartTimeout+":"); ok {
+		trimmed = strings.TrimSpace(after)
+		if trimmed == "" {
+			return ""
+		}
+	}
+
+	cleaned := ansiCSIRe.ReplaceAllString(trimmed, "")
+	var b strings.Builder
+	b.Grow(min(len(cleaned), maxNotificationPaneTailBytes))
+	for i := 0; i < len(cleaned); {
+		r, size := utf8.DecodeRuneInString(cleaned[i:])
+		i += size
+		if r == utf8.RuneError && size == 1 {
+			continue // drop invalid UTF-8
+		}
+		if r == '\x1b' {
+			continue // drop bare ESC
+		}
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			if unicode.IsSpace(r) {
+				b.WriteByte(' ')
+			}
+			continue
+		}
+		switch r {
+		case '@':
+			b.WriteString("(at)")
+		case '`', '"':
+			b.WriteByte('\'')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	collapsed := strings.Join(strings.Fields(b.String()), " ")
+	if collapsed == "" {
+		return ""
+	}
+	if len(collapsed) <= maxNotificationPaneTailBytes {
+		return collapsed
+	}
+	// Reserve 3 bytes for "..." and truncate on a valid UTF-8 rune boundary.
+	cut := maxNotificationPaneTailBytes - 3
+	for cut > 0 && !utf8.RuneStart(collapsed[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(collapsed[:cut]) + "..."
+}
+
+// FormatStalledNotification formats the STALLED notification message for an
+// agent that timed out waiting for SessionStart (design §5.2).
+func FormatStalledNotification(agent *store.Agent, timeout time.Duration) string {
+	if agent == nil {
+		return ""
+	}
+	if timeout <= 0 {
+		timeout = state.ReadyDeadline
+	}
+	harness := agent.HarnessConfig
+	if harness == "" && agent.AppliedConfig != nil {
+		harness = agent.AppliedConfig.HarnessConfig
+	}
+	harness = sanitizeShortLabel(harness)
+	if harness == "" {
+		harness = "unknown"
+	}
+
+	timeoutStr := timeout.String()
+	if timeout%time.Second == 0 {
+		timeoutStr = fmt.Sprintf("%ds", int(timeout/time.Second))
+	}
+
+	msg := fmt.Sprintf(
+		"%s has STALLED (harness %s did not reach SessionStart within %s; check auth or startup prompt). Inspect with `scion look %s`.",
+		agent.Slug, harness, timeoutStr, agent.Slug,
+	)
+	if tail := SanitizeNotificationPaneTail(agent.Message); tail != "" {
+		msg += fmt.Sprintf(" [Last pane lines (untrusted): \"%s\"]", tail)
+	}
+	return msg
+}
+
+func sanitizeShortLabel(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			continue
+		}
+		if r == '`' || r == '@' || r == '"' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
 }

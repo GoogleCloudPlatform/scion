@@ -7090,6 +7090,9 @@ func (s *Server) StartNotificationDispatcher() {
 	nd.autoWakeFn = s.autoWakeNotificationSubscriber
 	nd.hasActiveAutoWakeFn = s.hasActiveAutoWake
 	nd.idleSuspendGateFn = s.idleSuspendDeliveryGateActive
+	nd.sessionStartStallGateFn = func() bool {
+		return s.experimentEnabled(experiments.SessionStartStallDetection)
+	}
 	nd.autoSuspendThresholdFn = s.autoSuspendThreshold
 	s.notificationDispatcher = nd
 	s.notificationDispatcher.Start()

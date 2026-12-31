@@ -79,19 +79,48 @@ func TestApplyStatusUpdate(t *testing.T) {
 		assert.Empty(t, su.ReadinessReason)
 	})
 
-	t.Run("experiment off ignores readiness failed", func(t *testing.T) {
+	t.Run("experiment off ignores readiness failed and blanks status fields", func(t *testing.T) {
 		ag := &store.Agent{Phase: string(state.PhaseRunning), Activity: string(state.ActivityInitializing)}
 		su := store.AgentStatusUpdate{
 			Phase:           string(state.PhaseRunning),
 			Activity:        string(state.ActivityInitializing),
 			ReadinessFailed: true,
 			ReadinessReason: ReasonSessionStartTimeout,
+			Message:         "\x1b[31mraw unsanitized pane\x1b[0m",
 		}
 		stalled, ignored := ApplyStatusUpdate(ag, &su, false)
 		assert.False(t, stalled)
 		assert.True(t, ignored)
-		assert.Equal(t, string(state.ActivityInitializing), su.Activity)
+		assert.Empty(t, su.Phase)
+		assert.Empty(t, su.Activity)
+		assert.Empty(t, su.Message)
 		assert.Nil(t, su.StallReason)
+		assert.False(t, su.ReadinessFailed)
+		assert.Empty(t, su.ReadinessReason)
+	})
+
+	t.Run("experiment off leaves confirmed working agent untouched on readiness failed", func(t *testing.T) {
+		now := time.Now().UTC()
+		ag := &store.Agent{
+			Phase:              string(state.PhaseRunning),
+			Activity:           string(state.ActivityWorking),
+			SessionConfirmedAt: &now,
+			Message:            "Session started",
+		}
+		su := store.AgentStatusUpdate{
+			Phase:           string(state.PhaseRunning),
+			Activity:        string(state.ActivityInitializing),
+			ReadinessFailed: true,
+			ReadinessReason: ReasonSessionStartTimeout,
+			Message:         "raw pane tail",
+		}
+		stalled, ignored := ApplyStatusUpdate(ag, &su, false)
+		assert.False(t, stalled)
+		assert.True(t, ignored)
+		assert.Empty(t, su.Phase)
+		assert.Empty(t, su.Activity)
+		assert.Empty(t, su.Message)
+		assert.False(t, su.ClearSessionConfirmed)
 	})
 
 	t.Run("late arrival race ignored when session already confirmed", func(t *testing.T) {
@@ -242,4 +271,98 @@ func TestDeliveryFailCooldown(t *testing.T) {
 	assert.True(t, cd.Allow("sched-1", "agent-2", base.Add(30*time.Minute), time.Hour), "different target must be allowed")
 	assert.True(t, cd.Allow("sched-2", "agent-1", base.Add(30*time.Minute), time.Hour), "different schedule must be allowed")
 	assert.True(t, cd.Allow("sched-1", "agent-1", base.Add(time.Hour), time.Hour), "at 1h expiry must be allowed again")
+}
+
+func TestIsSessionStartTimeout(t *testing.T) {
+	reason := ReasonSessionStartTimeout
+	other := "other_reason"
+	assert.False(t, IsSessionStartTimeout(nil))
+	assert.False(t, IsSessionStartTimeout(&store.Agent{
+		Activity:            string(state.ActivityStalled),
+		StalledFromActivity: string(state.ActivityInitializing),
+	}))
+	assert.False(t, IsSessionStartTimeout(&store.Agent{
+		Activity:            string(state.ActivityStalled),
+		StalledFromActivity: string(state.ActivityInitializing),
+		StallReason:         &other,
+	}))
+	assert.False(t, IsSessionStartTimeout(&store.Agent{
+		Activity:            string(state.ActivityStalled),
+		StalledFromActivity: string(state.ActivityWorking),
+		StallReason:         &reason,
+	}))
+	assert.True(t, IsSessionStartTimeout(&store.Agent{
+		Activity:            string(state.ActivityStalled),
+		StalledFromActivity: string(state.ActivityInitializing),
+		StallReason:         &reason,
+	}))
+}
+
+func TestStallNotifyCooldown(t *testing.T) {
+	var cd StallNotifyCooldown
+	base := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+
+	assert.False(t, cd.IsActive("agent-1", ReasonSessionStartTimeout, base), "unrecorded key must not be active")
+	cd.Record("agent-1", ReasonSessionStartTimeout, base, time.Hour)
+	assert.True(t, cd.IsActive("agent-1", ReasonSessionStartTimeout, base.Add(30*time.Minute)), "within 1h must be active")
+	assert.False(t, cd.IsActive("agent-2", ReasonSessionStartTimeout, base.Add(30*time.Minute)), "different agent must not be active")
+	assert.False(t, cd.IsActive("agent-1", "other", base.Add(30*time.Minute)), "different reason must not be active")
+	assert.False(t, cd.IsActive("agent-1", ReasonSessionStartTimeout, base.Add(time.Hour)), "at 1h expiry must no longer be active")
+}
+
+func TestSanitizeNotificationPaneTail(t *testing.T) {
+	assert.Empty(t, SanitizeNotificationPaneTail(""))
+	assert.Empty(t, SanitizeNotificationPaneTail(DefaultTimeoutMessage))
+	assert.Empty(t, SanitizeNotificationPaneTail(state.StalledNoHookActivityHint))
+	assert.Empty(t, SanitizeNotificationPaneTail("Harness started"))
+	assert.Empty(t, SanitizeNotificationPaneTail("session_start_timeout:   "))
+
+	// Strips ANSI/OSC, NUL, bidi/zero-width Cf, collapses whitespace, neutralizes
+	// @mentions and backticks/quotes, and strips leading session_start_timeout:.
+	raw := "session_start_timeout: \x1b[31mLogin\x1b[0m\x1b]0;title\x07\x00\u202e\u200b @admin user@example.com ```sh\n\"break\"\n```"
+	got := SanitizeNotificationPaneTail(raw)
+	assert.Equal(t, "Login (at)admin user(at)example.com '''sh 'break' '''", got)
+	assert.NotContains(t, got, "\x1b")
+	assert.NotContains(t, got, "@")
+	assert.NotContains(t, got, "`")
+	assert.NotContains(t, got, `"`)
+	assert.NotContains(t, got, "\n")
+
+	// Caps length cleanly on a valid UTF-8 boundary with "...".
+	long := strings.Repeat("é", maxNotificationPaneTailBytes)
+	capped := SanitizeNotificationPaneTail(long)
+	assert.LessOrEqual(t, len(capped), maxNotificationPaneTailBytes)
+	assert.True(t, strings.HasSuffix(capped, "..."))
+}
+
+func TestFormatStalledNotification(t *testing.T) {
+	reason := ReasonSessionStartTimeout
+	ag := &store.Agent{
+		Slug:                "stuck-codex",
+		Activity:            string(state.ActivityStalled),
+		StalledFromActivity: string(state.ActivityInitializing),
+		StallReason:         &reason,
+		AppliedConfig:       &store.AgentAppliedConfig{HarnessConfig: "codex"},
+		Message:             "session_start_timeout: Sign in with @openai `device-code`",
+	}
+	got := FormatStalledNotification(ag, state.ReadyDeadline)
+	assert.Equal(t,
+		"stuck-codex has STALLED (harness codex did not reach SessionStart within 90s; check auth or startup prompt). Inspect with `scion look stuck-codex`. [Last pane lines (untrusted): \"Sign in with (at)openai 'device-code'\"]",
+		got,
+	)
+
+	// Default timeout message omits the pane-tail bracket.
+	agNoTail := &store.Agent{
+		Slug:          "stuck-claude",
+		HarnessConfig: "claude",
+		Message:       DefaultTimeoutMessage,
+	}
+	assert.Equal(t,
+		"stuck-claude has STALLED (harness claude did not reach SessionStart within 90s; check auth or startup prompt). Inspect with `scion look stuck-claude`.",
+		FormatStalledNotification(agNoTail, 0),
+	)
+
+	// Unknown harness fallback.
+	agUnknown := &store.Agent{Slug: "stuck-unknown"}
+	assert.Contains(t, FormatStalledNotification(agUnknown, state.ReadyDeadline), "harness unknown did not reach SessionStart within 90s")
 }

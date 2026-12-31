@@ -954,6 +954,9 @@ type AgentInfo struct {
 	// StalledFromActivity is the activity the agent had when the Hub marked
 	// it stalled; empty when it is not stalled (Hub agents only).
 	StalledFromActivity string `json:"stalledFromActivity,omitempty"`
+	// StallReason records why the agent entered stalled (for example
+	// "session_start_timeout"); empty when not stalled or no specific reason.
+	StallReason string `json:"stallReason,omitempty"`
 	// Launch is the Hub's view of the agent's current or most recent launch
 	// (Hub agents only).
 	Launch *AgentLaunch `json:"launch,omitempty"`
