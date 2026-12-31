@@ -96,8 +96,8 @@ type RenderDeliveryInput struct {
 //   - Never fabricates an identifier. PersistedIdentity carries the real
 //     message ID into EnvelopeFromStructured so that both the Message and its
 //     Addressees share the same genuine identity from the persisted row.
-//   - reply_to is omitted when PersistedIdentity.ReplyToID is empty. In
-//     this phase no genuine reply target exists yet; absent is correct.
+//   - reply_to is emitted when PersistedIdentity.ReplyToID is set (a validated
+//     parent message UUID in the same conversation) and omitted when empty.
 //   - When ConvResult is nil the envelope carries no conversation key
 //     (honest absence per §4.3): convInfo is a nil *ConversationInfo and
 //     the JSON tag omitempty suppresses the field.

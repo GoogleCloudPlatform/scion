@@ -1192,15 +1192,16 @@ func (s *Server) processClaimedHeldRow(
 			}
 		}
 	}
-	// Note: store.Message does not persist caller RE-to reply-context metadata,
-	// so held TypeReply rows re-drive without reply_context and keep IsReply
-	// false rather than emitting type "reply" with empty reply_context.
+	// Preserve any persisted reply-to parent ID on redrive; caller RE-to
+	// reply-context metadata is not stored on store.Message, so IsReply stays
+	// false unless ReplyToID is set.
 	sm.DeliveryText = messaging.RenderDeliveryText(messaging.RenderDeliveryInput{
 		MessageID:     row.ID,
 		ConvResult:    convRes,
 		Msg:           sm,
 		CreatedAt:     row.CreatedAt,
 		IsMention:     row.Type == messages.TypeMention,
+		ReplyToID:     row.ReplyToMessageID,
 		FirstDelivery: isFirstDeliveryForAgent(ctx, s.store, target, row.ID),
 	})
 

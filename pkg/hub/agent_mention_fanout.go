@@ -138,6 +138,12 @@ type agentMentionFanoutInput struct {
 	// mention metadata as "mention_of".
 	ParentMessageID string
 
+	// ReplyToMessageID is the validated parent message ID (UUID) that the
+	// origin message replies to. Forwarded to ExecuteAgentDM only when the
+	// mention copy lands in the same verified group conversation as the
+	// origin message (registerAfter == true), never across conversations.
+	ReplyToMessageID string
+
 	// PrimaryPersisted is true only when the caller has synchronously
 	// persisted the parent/primary row in ParentConv.ConversationID on this
 	// same code path. When false (unknown, async, or failed primary persist),
@@ -541,24 +547,33 @@ func (s *Server) deliverAgentMentionCopy(ctx, aggregateCtx context.Context, in a
 		inlineAttachments = append([]string(nil), in.ParentInlineAttachments...)
 	}
 
+	// Propagate reply-to only when the copy lands in the same verified group
+	// conversation as the origin message; a mention copy that falls back to a
+	// separate DM must not leak a parent ID from another conversation.
+	copyReplyToID := ""
+	if registerAfter {
+		copyReplyToID = in.ReplyToMessageID
+	}
+
 	// Bound this one mention's delivery attempt inside the aggregate
 	// budget, so a single slow or unreachable recipient cannot consume
 	// the whole budget and starve every mention after it.
 	dispatchCtx, dispatchCancel := context.WithTimeout(aggregateCtx, mentionDispatchTimeout)
 	dmResult, dmErr := s.ExecuteAgentDM(dispatchCtx, &AgentDMInput{
-		Attachments:    inlineAttachments,
-		Deliveries:     deliveries,
-		SenderAgent:    in.Sender,
-		SenderIdentity: in.SenderIdent,
-		TargetAgent:    target,
-		Msg:            in.Msg,
-		Type:           messages.TypeMention,
-		Metadata:       metadata,
-		ConversationID: convID,
-		ConvResult:     convResult,
-		Channel:        in.Channel,
-		ThreadID:       threadID,
-		ProjectID:      in.Sender.ProjectID,
+		Attachments:      inlineAttachments,
+		Deliveries:       deliveries,
+		SenderAgent:      in.Sender,
+		SenderIdentity:   in.SenderIdent,
+		TargetAgent:      target,
+		Msg:              in.Msg,
+		Type:             messages.TypeMention,
+		Metadata:         metadata,
+		ConversationID:   convID,
+		ConvResult:       convResult,
+		Channel:          in.Channel,
+		ThreadID:         threadID,
+		ProjectID:        in.Sender.ProjectID,
+		ReplyToMessageID: copyReplyToID,
 		// A mention must not wake a stopped or user-suspended agent —
 		// that would be a surprising side effect of merely being
 		// mentioned — but it must also not be silently dropped just

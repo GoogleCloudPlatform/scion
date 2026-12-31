@@ -72,6 +72,10 @@ type groupDefaultWakeInput struct {
 	HumanMembers []chatMemberEntry
 	// ParentMessageID is the persisted post's ID.
 	ParentMessageID string
+	// ReplyToMessageID is the validated parent message ID (UUID) that the
+	// group post replies to, forwarded to the default-agent delivery copy in
+	// the same group conversation.
+	ReplyToMessageID string
 	// PrimaryPersisted is true only when the caller has synchronously
 	// persisted the parent group post in Conv.ConversationID on this same
 	// code path (ptone/scion#8303).
@@ -216,6 +220,7 @@ func (s *Server) wakeGroupDefaultAgent(ctx context.Context, in groupDefaultWakeI
 		ParentConv:              parent,
 		ParentConvVerified:      true,
 		ParentMessageID:         in.ParentMessageID,
+		ReplyToMessageID:        in.ReplyToMessageID,
 		PrimaryPersisted:        in.PrimaryPersisted,
 		ParentAttachments:       in.ParentAttachments,
 		ParentInlineAttachments: in.ParentInlineAttachments,

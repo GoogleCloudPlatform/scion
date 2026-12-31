@@ -249,6 +249,13 @@ type StructuredMessage struct {
 	PersistMessageID string    `json:"-"`
 	PersistCreatedAt time.Time `json:"-"`
 
+	// PersistReplyToMessageID, when set, is the validated parent message ID
+	// (UUID in the same conversation) that the sending handler authorized for
+	// this message, handed to the persisting broker subscriber so the stored
+	// row and web chat extension preserve the reply link. Hub-internal like
+	// PersistMessageID: never rendered, never accepted from request JSON.
+	PersistReplyToMessageID string `json:"-"`
+
 	// MentionedUserIDs, when set, are the resolved human project member IDs
 	// @mentioned in a thread message that the sending handler already computed
 	// so the persisting subscriber can record mention rows before publishing

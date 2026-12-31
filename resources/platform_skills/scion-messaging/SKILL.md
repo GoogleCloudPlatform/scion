@@ -27,14 +27,16 @@ the sender by email. This applies to both direct and group conversations, includ
 the first message. Addressing the sender instead sends a DM message and leaves
 the original conversation unanswered.
 
-When replying to a personal-delegate DM (an incoming message from `delegate:<id>`
-or carrying `metadata.sender_kind: "live_agent"`), reply to `conv:<conversation.id>`
-and pass `--reply-to <message-id>` so Voice Mode can correlate your reply to the
-specific dispatch. The value is the stored UUID of the incoming message: the
-envelope's `message_id` (the `id` of the same message in conversation history).
-It is not the conversation ID, a thread ID, or the receipt ID of a message you
-sent. The Hub rejects a value that is not a UUID or that names a message outside
-that conversation; fix the value instead of retrying without `--reply-to`.
+Pass `--reply-to <message-id>` to tie your reply to a specific earlier message
+in any conversation — direct conversations, group conversations, agent-to-agent
+DMs, and personal-delegate DMs (`delegate:<id>` or `metadata.sender_kind:
+"live_agent"`, where Voice Mode uses it to correlate your reply to the specific
+dispatch). The value is the stored UUID of the message being answered: the
+incoming envelope's `message_id` (or the `id` field from
+`scion conversation messages --json`). It is not the conversation ID, a thread
+ID, or a receipt ID from another conversation. The Hub validates the parent
+before storing or delivering and rejects invalid values rather than dropping the
+link; fix the value instead of retrying without `--reply-to`.
 
 ### Live updates (proactive)
 
@@ -491,6 +493,24 @@ on `ask_user` status notifications to deliver the request.
 
 ## Flags and related commands
 
+- `--reply-to <message-id>` links your reply to a specific stored message UUID
+  in the same conversation (direct conversations, group conversations, and
+  agent-to-agent DMs; not valid with `group[...]` fan-out). Use the incoming
+  envelope's `message_id` (or `id` from `scion conversation messages --json`).
+  Recipients see the reply link in web chat previews, conversation history, and
+  inbound agent envelopes (`reply_to`). Validation failures refuse the send
+  without storing a message:
+  - `reply_to_message_id must be a valid UUID` (HTTP 400): the value is not a
+    UUID (for example a conversation ref or thread name).
+  - `reply_to_message_id is not authorized for this conversation` (HTTP 403):
+    the message does not exist, belongs to another conversation, or is not
+    accessible to the sender.
+  - `reply_to_message_id requires a resolved conversation` (HTTP 403): the
+    target could not be resolved to a conversation.
+  - `cannot reply to a reaction` (HTTP 400): the ID names a reaction row.
+  - `unknown flag: --reply-to` (CLI exit 1): your container has an older `scion`
+    CLI build; do not assume the reply link was sent — send in Chat if needed
+    and report the CLI lag.
 - `--body-file <path>` reads the message body from a file; `--body-file -` reads stdin.
 - `--attach <file>` attaches a file; repeat it for multiple files.
 - `--wake` resumes a suspended target immediately before delivery. It needs lifecycle

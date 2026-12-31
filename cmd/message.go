@@ -246,6 +246,22 @@ shell snippets verbatim, use --body-file or stdin with a quoted heredoc:
 A confirmation that a message was "accepted" means the Hub handed it to the
 agent's runtime, which buffered it; it does not confirm the agent has read it.
 
+Replying to a specific message (--reply-to <message-id>):
+  Works in direct conversations, group conversations, and agent-to-agent DMs
+  (not with group[...] fan-out). Pass the stored UUID of the message being
+  answered: the incoming envelope's message_id (or the id field from
+  'scion conversation messages --json'). The Hub validates the parent before
+  persisting or delivering and refuses invalid requests without storing a row:
+    - 400 "reply_to_message_id must be a valid UUID" (malformed value, such as
+      a conversation ID or thread name)
+    - 403 "reply_to_message_id is not authorized for this conversation"
+      (nonexistent message, message in another conversation, or one the sender
+      cannot access)
+    - 403 "reply_to_message_id requires a resolved conversation"
+    - 400 "cannot reply to a reaction"
+  Older CLI builds do not register --reply-to and fail with
+  "unknown flag: --reply-to" rather than dropping the flag silently.
+
 Group sends (group[...]) report each recipient's outcome: accepted,
 deferred (saved while the agent reincarnates), failed (with the reason), or
 unknown (no definite answer: a timeout, a gateway error, or the Hub
@@ -332,6 +348,7 @@ Exit codes:
 Examples:
   scion message my-agent "Please review the PR"
   scion message @my-agent "Please review the PR"
+  scion message @my-agent --reply-to <message-uuid> "Following up on that item"
   scion message user:alice "I need clarification on the auth module"
   scion message "group[agent:reviewer,user:alice,deploy-bot]" "Release v2 is ready"
   scion message my-agent --body-file /path/to/message.txt
@@ -544,6 +561,9 @@ Examples:
 		// Validate attachments
 		if len(msgAttach) > messages.MaxAttachments {
 			return newUsageError("too many attachments: %d (max %d)", len(msgAttach), messages.MaxAttachments)
+		}
+		if strings.TrimSpace(msgReplyTo) != "" && len(groupRecipients) > 0 {
+			return newUsageError("--reply-to cannot be used with group[] recipients")
 		}
 
 		// Validate artifact references (ptone/scion#3223). They are carried
@@ -1024,11 +1044,12 @@ func sendMessageViaHub(hubCtx *HubContext, agentName string, message string, int
 	}
 	defer sendCancel()
 	resp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, agentName, msg, hubclient.SendMessageOptions{
-		Interrupt:      interrupt,
-		Wake:           wake,
-		Mentions:       mentions,
-		AttachmentIDs:  attachmentIDs,
-		ClientTimezone: cliClientTimezone(),
+		Interrupt:        interrupt,
+		Wake:             wake,
+		Mentions:         mentions,
+		AttachmentIDs:    attachmentIDs,
+		ReplyToMessageID: strings.TrimSpace(msgReplyTo),
+		ClientTimezone:   cliClientTimezone(),
 	})
 	if err != nil {
 		emitMessagePolicyRejection(os.Stdout, err)
@@ -1091,7 +1112,11 @@ func sendCrossProjectMessage(hubCtx *HubContext, targetProject, agentSlug, messa
 	}
 	defer sendCancel()
 	resp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, result.Agent.ID, msg, hubclient.SendMessageOptions{
-		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
+		Interrupt:        interrupt,
+		Wake:             wake,
+		AttachmentIDs:    attachmentIDs,
+		ReplyToMessageID: strings.TrimSpace(msgReplyTo),
+		ClientTimezone:   cliClientTimezone(),
 	})
 	if err != nil {
 		emitMessagePolicyRejection(os.Stdout, err)
@@ -1173,9 +1198,10 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 			}
 			defer sendCancel()
 			resp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, ref.Value, agentMsg, hubclient.SendMessageOptions{
-				Wake:          wake,
-				Mentions:      mentions,
-				AttachmentIDs: attachmentIDs,
+				Wake:             wake,
+				Mentions:         mentions,
+				AttachmentIDs:    attachmentIDs,
+				ReplyToMessageID: strings.TrimSpace(msgReplyTo),
 			})
 			if err != nil {
 				emitMessagePolicyRejection(os.Stdout, err)
@@ -1316,7 +1342,11 @@ func sendMessageViaConversation(hubCtx *HubContext, ref *messaging.Reference, me
 	}
 	defer sendCancel()
 	humanResp, err := agentSvc.SendStructuredMessageWithOptions(sendCtx, ref.Value, agentMsg, hubclient.SendMessageOptions{
-		Interrupt: interrupt, Wake: wake, AttachmentIDs: attachmentIDs, ClientTimezone: cliClientTimezone(),
+		Interrupt:        interrupt,
+		Wake:             wake,
+		AttachmentIDs:    attachmentIDs,
+		ReplyToMessageID: strings.TrimSpace(msgReplyTo),
+		ClientTimezone:   cliClientTimezone(),
 	})
 	if err != nil {
 		emitMessagePolicyRejection(os.Stdout, err)
