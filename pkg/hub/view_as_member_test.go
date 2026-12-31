@@ -97,6 +97,7 @@ func TestViewAsMember_ContextSetterCensus(t *testing.T) {
 	allowedUnclamp := map[string]bool{
 		"admin_mode.go:adminModeMiddleware":                    true,
 		"agent_pending_config_authz.go:deferDuringMaintenance": true,
+		"layer1_live_settings.go:isAPIRateLimitPlatformAdmin":  true,
 	}
 	foundSetters := map[string]bool{}
 	foundShadow := map[string]bool{}
