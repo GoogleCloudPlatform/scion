@@ -38,9 +38,13 @@ import (
 // when the name is unique there), then a lookup on every candidate hub, and
 // a choice when several hubs have the project.
 
+// defaultMultiHubTimeout is the default per-hub timeout for commands that
+// contact registered hubs in parallel ('scion use', 'scion project list').
+const defaultMultiHubTimeout = 5 * time.Second
+
 // useHubTimeout bounds each hub call of 'scion use <project>': the check of
 // a known project, and the lookup on each hub.
-var useHubTimeout = 5 * time.Second
+var useHubTimeout = defaultMultiHubTimeout
 
 // useChooseProject asks the user to pick one of several projects. It is a
 // variable so tests can substitute it.

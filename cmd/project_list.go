@@ -305,7 +305,7 @@ func projectListFilterLabel(filter, name string) string {
 
 // projectListRefreshTimeout bounds the listing of one hub's projects for
 // 'scion project list'.
-var projectListRefreshTimeout = 30 * time.Second
+var projectListRefreshTimeout = defaultMultiHubTimeout
 
 // listAllHubProjects lists every project on the hub that the caller can
 // see, following the pages. The hub's global project is left out (see
