@@ -598,7 +598,7 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
     });
   }
 
-  it('defines >=44px mobile/touch target sizing, aligned 4-column grid layout, and consistent outlines for the review toolbar', async () => {
+  it('defines >=44px mobile/touch target sizing, single-row narrow layout, and consistent outlines for the review toolbar', async () => {
     const { ScionPageArtifactDetail } = await import('./artifact-detail.js');
     const styles = Array.isArray(ScionPageArtifactDetail.styles)
       ? ScionPageArtifactDetail.styles
@@ -608,9 +608,249 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
     expect(cssText).toContain('@media (max-width: 640px), (pointer: coarse)');
     expect(cssText).toContain('min-width: 2.75rem');
     expect(cssText).toContain('min-height: 2.75rem');
-    expect(cssText).toContain('grid-template-columns: repeat(4, minmax(2.75rem, 1fr))');
-    expect(cssText).toContain('grid-column: 1 / -1');
+    expect(cssText).toContain('.review-actions-overflow sl-menu-item::part(base)');
     expect(cssText).toContain('.g-review-actions sl-icon-button::part(base)');
+    expect(cssText).not.toContain('grid-template-columns: repeat(4, minmax(2.75rem, 1fr))');
     expect(cssText).not.toMatch(/\.g-toolbar\s*\{[^}]*flex-wrap:\s*nowrap/);
+  });
+
+  describe('narrow viewport review header and overflow menu (<= 640px)', () => {
+    function stubNarrowViewport(matches: boolean): void {
+      vi.spyOn(window, 'matchMedia').mockImplementation(
+        (query: string) =>
+          ({
+            matches: query === '(max-width: 640px)' ? matches : false,
+            media: query,
+            onchange: null,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+            addListener: vi.fn(),
+            removeListener: vi.fn(),
+            dispatchEvent: vi.fn(),
+          }) as unknown as MediaQueryList
+      );
+    }
+
+    it('keeps only Comment and Close as toolbar buttons and moves view switch, Save Draft, Submit Review, and Abandon into the overflow menu in order', async () => {
+      stubNarrowViewport(true);
+      const state: MockServerState = { draft: null, currentSeq: 1, requests: [] };
+      mockHub(state);
+      const el = await mountAndStartReview(true);
+
+      // Only Comment and Cancel (Close) appear as <sl-button>s in the toolbar.
+      const toolbarButtons = Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLElement>('.g-sticky .g-toolbar sl-button')
+      );
+      expect(toolbarButtons.map((b) => b.querySelector('.lbl')?.textContent?.trim())).toEqual([
+        'Comment',
+        'Cancel',
+      ]);
+      expect(el.shadowRoot!.querySelector('.g-sticky .g-toolbar .view-toggle')).toBeNull();
+      expect(
+        el.shadowRoot!.querySelector('.g-sticky .g-review-actions .save-draft-btn')
+      ).toBeNull();
+      expect(
+        el.shadowRoot!.querySelector('.g-sticky .g-review-actions .submit-review-btn')
+      ).toBeNull();
+
+      // Overflow menu trigger is present and holds the moved controls + Abandon in order.
+      const overflowBtn = el.shadowRoot!.querySelector<HTMLElement>(
+        '.g-sticky .g-review-actions sl-icon-button.review-actions-overflow-btn'
+      );
+      expect(overflowBtn).not.toBeNull();
+      expect(overflowBtn!.getAttribute('label')).toBe('More review actions');
+
+      const menuItems = Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLElement>(
+          '.g-sticky .review-actions-overflow sl-menu sl-menu-item'
+        )
+      );
+      expect(menuItems.map((m) => m.getAttribute('value'))).toEqual([
+        'view:graphical',
+        'view:source',
+        'save-draft',
+        'submit-review',
+        'abandon',
+      ]);
+
+      // View switch items use checkbox type and reflect the active view.
+      const graphicalItem = menuItems[0]!;
+      const sourceItem = menuItems[1]!;
+      expect(graphicalItem.getAttribute('type')).toBe('checkbox');
+      expect(sourceItem.getAttribute('type')).toBe('checkbox');
+      expect(graphicalItem.hasAttribute('checked')).toBe(true);
+      expect(sourceItem.hasAttribute('checked')).toBe(false);
+
+      // Selecting Source switches views and updates checked state.
+      const menu = el.shadowRoot!.querySelector<HTMLElement>(
+        '.g-sticky .review-actions-overflow sl-menu'
+      )!;
+      menu.dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: { value: sourceItem.getAttribute('value') } },
+        })
+      );
+      await settle(el);
+
+      const updatedItems = Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLElement>(
+          '.g-sticky .review-actions-overflow sl-menu sl-menu-item'
+        )
+      );
+      expect(updatedItems[0]!.hasAttribute('checked')).toBe(false);
+      expect(updatedItems[1]!.hasAttribute('checked')).toBe(true);
+      expect(el.shadowRoot!.querySelector('scion-code-editor.review-editor')).not.toBeNull();
+    });
+
+    it('mirrors disabled and loading states and executes Save Draft, Submit Review, and Abandon from the narrow overflow menu', async () => {
+      stubNarrowViewport(true);
+      let releasePut: (() => void) | null = null;
+      let releaseFinalize: (() => void) | null = null;
+      const state: MockServerState = {
+        draft: null,
+        currentSeq: 1,
+        requests: [],
+        holdPut: (res): Promise<Response> =>
+          new Promise<Response>((resolve) => {
+            releasePut = (): void => resolve(res);
+          }),
+        holdFinalize: (res): Promise<Response> =>
+          new Promise<Response>((resolve) => {
+            releaseFinalize = (): void => resolve(res);
+          }),
+      };
+      mockHub(state);
+      const el = await mountAndStartReview(true);
+
+      const menu = (): HTMLElement =>
+        el.shadowRoot!.querySelector<HTMLElement>('.g-sticky .review-actions-overflow sl-menu')!;
+      const saveDraftItem = (): HTMLElement =>
+        el.shadowRoot!.querySelector<HTMLElement>(
+          '.g-sticky .review-actions-overflow sl-menu-item.save-draft-menu-item'
+        )!;
+      const submitItem = (): HTMLElement =>
+        el.shadowRoot!.querySelector<HTMLElement>(
+          '.g-sticky .review-actions-overflow sl-menu-item.submit-review-menu-item'
+        )!;
+      const abandonItem = (): HTMLElement =>
+        el.shadowRoot!.querySelector<HTMLElement>(
+          '.g-sticky .review-actions-overflow sl-menu-item.abandon-review-menu-item'
+        )!;
+
+      // Initial: Save Draft and Submit disabled; Abandon enabled.
+      expect(saveDraftItem().hasAttribute('disabled')).toBe(true);
+      expect(submitItem().hasAttribute('disabled')).toBe(true);
+      expect(abandonItem().hasAttribute('disabled')).toBe(false);
+
+      // Unmarked edit: Save Draft enabled, Submit still disabled.
+      emitGraphicalEdit(el, 'Unmarked edit.\n');
+      await el.updateComplete;
+      expect(saveDraftItem().hasAttribute('disabled')).toBe(false);
+      expect(submitItem().hasAttribute('disabled')).toBe(true);
+
+      // Marked edit: both enabled.
+      emitGraphicalEdit(el, MARKED_TEXT);
+      await el.updateComplete;
+      expect(saveDraftItem().hasAttribute('disabled')).toBe(false);
+      expect(submitItem().hasAttribute('disabled')).toBe(false);
+
+      // Trigger Save Draft from menu: loading state carries over and Submit is disabled while saving.
+      menu().dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: { value: saveDraftItem().getAttribute('value') } },
+        })
+      );
+      await settle(el, 3);
+      expect(saveDraftItem().hasAttribute('loading')).toBe(true);
+      expect(submitItem().hasAttribute('disabled')).toBe(true);
+
+      releasePut!();
+      await settle(el);
+      expect(state.draft?.rev).toBe(1);
+      expect(saveDraftItem().hasAttribute('loading')).toBe(false);
+      expect(submitItem().hasAttribute('disabled')).toBe(false);
+
+      // Abandon from menu still opens the confirmation dialog.
+      menu().dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: { value: abandonItem().getAttribute('value') } },
+        })
+      );
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('sl-dialog.draft-abandon-dialog')).not.toBeNull();
+      // Dismiss abandon dialog so we can test Submit Review.
+      el.shadowRoot!.querySelector<HTMLElement>(
+        'sl-dialog.draft-abandon-dialog sl-button:not(.draft-abandon-confirm)'
+      )!.click();
+      await el.updateComplete;
+
+      // Trigger Submit Review from menu: loading state carries over and Cancel/overflow disabled.
+      menu().dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: { value: submitItem().getAttribute('value') } },
+        })
+      );
+      await settle(el, 4);
+      expect(submitItem().hasAttribute('loading')).toBe(true);
+      expect(
+        el
+          .shadowRoot!.querySelector<HTMLElement>('.g-sticky .cancel-review-btn')!
+          .hasAttribute('disabled')
+      ).toBe(true);
+      expect(
+        el
+          .shadowRoot!.querySelector<HTMLElement>('.g-sticky .review-actions-overflow-btn')!
+          .hasAttribute('disabled')
+      ).toBe(true);
+
+      releaseFinalize!();
+      await settle(el);
+      expect(state.currentSeq).toBe(2);
+      expect(el.shadowRoot!.querySelector('.g-sticky')).toBeNull();
+    });
+
+    it('keeps legacy Save review and view switch in the narrow overflow menu when review drafts experiment is off', async () => {
+      stubNarrowViewport(true);
+      const state: MockServerState = { draft: null, currentSeq: 1, requests: [] };
+      mockHub(state);
+      const el = await mountAndStartReview(false);
+
+      const toolbarButtons = Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLElement>('.g-sticky .g-toolbar sl-button')
+      );
+      expect(toolbarButtons.map((b) => b.querySelector('.lbl')?.textContent?.trim())).toEqual([
+        'Comment',
+        'Cancel',
+      ]);
+
+      const menuItems = Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLElement>(
+          '.g-sticky .review-actions-overflow sl-menu sl-menu-item'
+        )
+      );
+      expect(menuItems.map((m) => m.getAttribute('value'))).toEqual([
+        'view:graphical',
+        'view:source',
+        'submit-review',
+      ]);
+      expect(menuItems[2]!.textContent?.trim()).toBe('Save review');
+      expect(menuItems[2]!.hasAttribute('disabled')).toBe(true);
+
+      emitGraphicalEdit(el, MARKED_TEXT);
+      await el.updateComplete;
+      expect(menuItems[2]!.hasAttribute('disabled')).toBe(false);
+
+      const menu = el.shadowRoot!.querySelector<HTMLElement>(
+        '.g-sticky .review-actions-overflow sl-menu'
+      )!;
+      menu.dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: { value: menuItems[2]!.getAttribute('value') } },
+        })
+      );
+      await settle(el);
+      expect(state.currentSeq).toBe(2);
+      expect(el.shadowRoot!.querySelector('.g-sticky')).toBeNull();
+    });
   });
 });

@@ -474,6 +474,9 @@ export function describeMarks(c: CriticCounts): string {
 /** Viewports at least this wide show comment notes in a margin. */
 export const WIDE_NOTES_QUERY = '(min-width: 1100px)';
 
+/** Viewports at or below this width collapse extra review header actions into the overflow menu. */
+export const NARROW_REVIEW_QUERY = '(max-width: 640px)';
+
 /** Where the graphical review page remembers the chosen view. */
 export const REVIEW_VIEW_KEY = 'scion:artifact-review-view';
 
@@ -908,6 +911,12 @@ export class ScionPageArtifactDetail extends LitElement {
   private wideQuery: MediaQueryList | null = null;
   private onWideChange = (e: MediaQueryListEvent): void => {
     this.wideViewport = e.matches;
+  };
+  /** The viewport is narrow enough to move extra review actions into the overflow menu. */
+  @state() private narrowReviewViewport = false;
+  private narrowReviewQuery: MediaQueryList | null = null;
+  private onNarrowReviewChange = (e: MediaQueryListEvent): void => {
+    this.narrowReviewViewport = e.matches;
   };
   /**
    * The reviewer's text of a review the hub discarded as stale, shown
@@ -2202,29 +2211,23 @@ export class ScionPageArtifactDetail extends LitElement {
           top: -1rem;
         }
         .g-toolbar {
-          display: grid;
-          grid-template-columns: repeat(4, minmax(2.75rem, 1fr));
+          display: flex;
+          flex-wrap: wrap;
           align-items: center;
-          gap: 0.5rem 0.375rem;
+          gap: 0.375rem;
           padding: 0.5rem;
         }
         .g-tools {
-          display: contents;
+          display: inline-flex;
+          align-items: center;
+          gap: 0.375rem;
+          margin-right: auto;
         }
         .g-toolbar .draft-status-wrap {
-          grid-column: 2;
-          grid-row: 1;
-          flex-direction: row-reverse;
-          justify-content: center;
-          gap: 0.125rem;
-          width: 100%;
-          min-width: 0;
-        }
-        .g-toolbar.view-source .draft-status-wrap {
-          grid-column: 1 / 3;
-          grid-row: 2;
-          justify-content: flex-end;
+          display: inline-flex;
+          align-items: center;
           gap: 0.25rem;
+          min-width: 0;
         }
         .g-toolbar .sep,
         .g-toolbar .spacer,
@@ -2238,7 +2241,7 @@ export class ScionPageArtifactDetail extends LitElement {
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          min-width: 1rem;
+          min-width: 1.5rem;
           min-height: 2.75rem;
           font-size: 0.95rem;
           color: var(--sl-color-neutral-500);
@@ -2256,46 +2259,6 @@ export class ScionPageArtifactDetail extends LitElement {
           clip: rect(0 0 0 0);
           white-space: nowrap;
         }
-        .g-toolbar .view-toggle {
-          grid-column: 3 / 5;
-          grid-row: 1;
-          width: 100%;
-        }
-        .g-toolbar.view-source .view-toggle {
-          grid-column: 1 / -1;
-          grid-row: 2;
-        }
-        .g-toolbar.view-source .draft-status-wrap:not(.empty) ~ sl-tooltip .view-toggle {
-          grid-column: 3 / 5;
-        }
-        .g-toolbar .view-toggle::part(button-group),
-        .g-toolbar .view-toggle::part(button-group__base) {
-          display: flex;
-          width: 100%;
-        }
-        .g-toolbar .view-toggle sl-radio-button {
-          flex: 1 1 0;
-          min-width: 0;
-        }
-        .g-toolbar .view-toggle sl-radio-button::part(button) {
-          width: 100%;
-        }
-        .g-toolbar .view-toggle sl-radio-button[checked]::part(button) {
-          background-color: var(--sl-color-neutral-100);
-          border-color: var(--sl-color-neutral-400);
-          color: var(--sl-color-neutral-900);
-        }
-        .g-toolbar sl-button,
-        .g-toolbar sl-button::part(base),
-        .g-review-actions sl-dropdown,
-        .g-review-actions sl-icon-button,
-        .g-review-actions sl-icon-button::part(base) {
-          width: 100%;
-        }
-        .g-toolbar .draft-status-wrap sl-button.draft-download-btn {
-          width: auto;
-          flex: 1 1 0;
-        }
         .g-toolbar sl-button::part(base) {
           padding-inline: 0.5rem;
           justify-content: center;
@@ -2306,35 +2269,13 @@ export class ScionPageArtifactDetail extends LitElement {
         .g-toolbar sl-button::part(label) {
           padding: 0;
         }
-        .g-toolbar sl-radio-button::part(button) {
-          padding-inline: 0.5rem;
-          justify-content: center;
-        }
-        .g-toolbar sl-radio-button::part(prefix) {
-          padding-inline-end: 0;
-        }
-        .g-toolbar sl-radio-button::part(label) {
-          padding: 0;
-        }
-        /* Align review actions on a matching 4-column grid row on narrow
-           screens so both rows share exact column edges and widths across
-           320-430px viewports (ptone/scion#12648). */
+        /* Keep only Comment, Close, and the overflow menu on one row on narrow
+           screens; view switch, Save Draft, and Submit live inside the menu. */
         .g-review-actions {
-          grid-column: 1 / -1;
-          width: 100%;
-          margin-left: 0;
-          display: grid;
-          grid-template-columns: repeat(4, minmax(2.75rem, 1fr));
+          display: inline-flex;
           align-items: center;
           gap: 0.375rem;
-          padding-top: 0.5rem;
-          border-top: 1px solid var(--scion-border, #e2e8f0);
-        }
-        .g-review-actions.legacy sl-button.cancel-review-btn {
-          grid-column: 1 / 3;
-        }
-        .g-review-actions.legacy sl-button.submit-review-btn {
-          grid-column: 3 / 5;
+          flex-shrink: 0;
         }
         .g-review-actions sl-icon-button::part(base) {
           padding: 0;
@@ -2389,6 +2330,10 @@ export class ScionPageArtifactDetail extends LitElement {
         }
         .g-toolbar sl-icon-button::part(base) {
           height: 2.75rem;
+        }
+        .review-actions-overflow sl-menu-item::part(base) {
+          box-sizing: border-box;
+          min-height: 2.75rem;
         }
       }
       .download-state,
@@ -2465,6 +2410,9 @@ export class ScionPageArtifactDetail extends LitElement {
       this.wideQuery = window.matchMedia(WIDE_NOTES_QUERY);
       this.wideViewport = this.wideQuery.matches;
       this.wideQuery.addEventListener?.('change', this.onWideChange);
+      this.narrowReviewQuery = window.matchMedia(NARROW_REVIEW_QUERY);
+      this.narrowReviewViewport = this.narrowReviewQuery.matches;
+      this.narrowReviewQuery.addEventListener?.('change', this.onNarrowReviewChange);
       this.standaloneQuery = window.matchMedia(STANDALONE_DISPLAY_QUERY);
       this.standaloneQuery.addEventListener?.('change', this.onStandaloneChange);
     }
@@ -3435,6 +3383,8 @@ export class ScionPageArtifactDetail extends LitElement {
     this.clearHint();
     this.wideQuery?.removeEventListener?.('change', this.onWideChange);
     this.wideQuery = null;
+    this.narrowReviewQuery?.removeEventListener?.('change', this.onNarrowReviewChange);
+    this.narrowReviewQuery = null;
     this.standaloneQuery?.removeEventListener?.('change', this.onStandaloneChange);
     this.standaloneQuery = null;
     this.stickyObserver?.disconnect();
@@ -8713,40 +8663,42 @@ export class ScionPageArtifactDetail extends LitElement {
             </div>
             <span class="spacer"></span>
             ${this.renderDraftStatus()}
-            <sl-tooltip
-              content=${this.reviewSize === 'too-large'
-                ? TOO_LARGE_TOOLTIP
-                : this.reviewSize === null || this.choosingGraphical
-                  ? SIZING_TOOLTIP
-                  : 'Undo history is kept per view and resets when you switch'}
-            >
-              <sl-radio-group
-                size="small"
-                label="View"
-                class="view-toggle"
-                value=${this.reviewView}
-                @sl-change=${(e: Event): void => {
-                  const group = e.target as HTMLElement & { value: string };
-                  this.chooseReviewView(group.value as ReviewView);
-                  // A refused switch puts the control back.
-                  if (group.value !== this.reviewView) group.value = this.reviewView;
-                }}
-              >
-                <sl-radio-button
-                  value="graphical"
-                  ?disabled=${this.reviewSize === null ||
-                  this.reviewSize === 'too-large' ||
-                  this.choosingGraphical}
+            ${this.narrowReviewViewport
+              ? nothing
+              : html`<sl-tooltip
+                  content=${this.reviewSize === 'too-large'
+                    ? TOO_LARGE_TOOLTIP
+                    : this.reviewSize === null || this.choosingGraphical
+                      ? SIZING_TOOLTIP
+                      : 'Undo history is kept per view and resets when you switch'}
                 >
-                  <sl-icon slot="prefix" name="file-earmark-richtext"></sl-icon>
-                  <span class="lbl">Graphical</span>
-                </sl-radio-button>
-                <sl-radio-button value="source">
-                  <sl-icon slot="prefix" name="code-slash"></sl-icon>
-                  <span class="lbl">Source</span>
-                </sl-radio-button>
-              </sl-radio-group>
-            </sl-tooltip>
+                  <sl-radio-group
+                    size="small"
+                    label="View"
+                    class="view-toggle"
+                    value=${this.reviewView}
+                    @sl-change=${(e: Event): void => {
+                      const group = e.target as HTMLElement & { value: string };
+                      this.chooseReviewView(group.value as ReviewView);
+                      // A refused switch puts the control back.
+                      if (group.value !== this.reviewView) group.value = this.reviewView;
+                    }}
+                  >
+                    <sl-radio-button
+                      value="graphical"
+                      ?disabled=${this.reviewSize === null ||
+                      this.reviewSize === 'too-large' ||
+                      this.choosingGraphical}
+                    >
+                      <sl-icon slot="prefix" name="file-earmark-richtext"></sl-icon>
+                      <span class="lbl">Graphical</span>
+                    </sl-radio-button>
+                    <sl-radio-button value="source">
+                      <sl-icon slot="prefix" name="code-slash"></sl-icon>
+                      <span class="lbl">Source</span>
+                    </sl-radio-button>
+                  </sl-radio-group>
+                </sl-tooltip>`}
             <sl-dropdown class="help-dropdown" placement="bottom-end" distance="4">
               <sl-icon-button
                 slot="trigger"
@@ -8965,6 +8917,11 @@ export class ScionPageArtifactDetail extends LitElement {
 
   private renderStickyReviewActions(marks: number, marksOnly: boolean): TemplateResult {
     const { submitDisabled, saveDraftDisabled } = this.reviewActionState(marks, marksOnly);
+    const narrow = this.narrowReviewViewport;
+    const graphicalDisabled =
+      this.reviewSize === null || this.reviewSize === 'too-large' || this.choosingGraphical;
+    const saveDraftLoading = this.draftSnapshot?.inFlight ?? false;
+    const showOverflow = this.reviewDraftsEnabled || narrow;
     return html`
       <span class="sep"></span>
       <div class="g-review-actions ${this.reviewDraftsEnabled ? '' : 'legacy'}">
@@ -8979,12 +8936,12 @@ export class ScionPageArtifactDetail extends LitElement {
             <span class="lbl">Cancel</span>
           </sl-button>
         </sl-tooltip>
-        ${this.reviewDraftsEnabled
+        ${!narrow && this.reviewDraftsEnabled
           ? html`<sl-tooltip content="Save Draft">
                 <sl-button
                   size="small"
                   class="save-draft-btn"
-                  ?loading=${this.draftSnapshot?.inFlight ?? false}
+                  ?loading=${saveDraftLoading}
                   ?disabled=${saveDraftDisabled}
                   @click=${(): void => void this.saveDraftNow()}
                 >
@@ -9004,45 +8961,117 @@ export class ScionPageArtifactDetail extends LitElement {
                   <sl-icon slot="prefix" name="send"></sl-icon>
                   <span class="lbl">Submit Review</span>
                 </sl-button>
-              </sl-tooltip>
-              <sl-dropdown class="review-actions-overflow" placement="bottom-end" distance="4">
-                <sl-icon-button
-                  slot="trigger"
-                  class="review-actions-overflow-btn"
-                  name="three-dots-vertical"
-                  label="More review actions"
-                  ?disabled=${this.reviewBusy}
-                ></sl-icon-button>
-                <sl-menu
-                  @sl-select=${(e: CustomEvent<{ item: { value: string } }>): void => {
-                    if (e.detail.item.value === 'abandon') {
-                      this.openAbandonReviewDialog();
-                    }
-                  }}
+              </sl-tooltip>`
+          : !narrow
+            ? html`<sl-tooltip content="Save review">
+                <sl-button
+                  size="small"
+                  variant="primary"
+                  class="submit-review-btn"
+                  ?loading=${this.reviewBusy}
+                  ?disabled=${submitDisabled}
+                  @click=${(): void => void this.saveReview()}
                 >
-                  <sl-menu-item
-                    class="abandon-review-menu-item"
-                    value="abandon"
-                    ?disabled=${this.reviewBusy}
-                  >
-                    <sl-icon slot="prefix" name="trash"></sl-icon>
-                    Abandon review
-                  </sl-menu-item>
-                </sl-menu>
-              </sl-dropdown>`
-          : html`<sl-tooltip content="Save review">
-              <sl-button
-                size="small"
-                variant="primary"
-                class="submit-review-btn"
-                ?loading=${this.reviewBusy}
-                ?disabled=${submitDisabled}
-                @click=${(): void => void this.saveReview()}
+                  <sl-icon slot="prefix" name="floppy"></sl-icon>
+                  <span class="lbl">Save review</span>
+                </sl-button>
+              </sl-tooltip>`
+            : nothing}
+        ${showOverflow
+          ? html`<sl-dropdown class="review-actions-overflow" placement="bottom-end" distance="4">
+              <sl-icon-button
+                slot="trigger"
+                class="review-actions-overflow-btn"
+                name="three-dots-vertical"
+                label="More review actions"
+                ?disabled=${this.reviewBusy}
+              ></sl-icon-button>
+              <sl-menu
+                @sl-select=${(
+                  e: CustomEvent<{ item: HTMLElement & { value: string; checked?: boolean } }>
+                ): void => {
+                  const item = e.detail.item;
+                  const val = item.value;
+                  if (val === 'view:graphical' || val === 'view:source') {
+                    const targetView: ReviewView =
+                      val === 'view:graphical' ? 'graphical' : 'source';
+                    this.chooseReviewView(targetView);
+                    // Keep checkbox state in sync if the view was already active or refused.
+                    item.checked = this.reviewView === targetView;
+                  } else if (val === 'save-draft') {
+                    if (!saveDraftDisabled && !saveDraftLoading) void this.saveDraftNow();
+                  } else if (val === 'submit-review') {
+                    if (!submitDisabled && !this.reviewBusy) void this.saveReview();
+                  } else if (val === 'abandon') {
+                    if (!this.reviewBusy) this.openAbandonReviewDialog();
+                  }
+                }}
               >
-                <sl-icon slot="prefix" name="floppy"></sl-icon>
-                <span class="lbl">Save review</span>
-              </sl-button>
-            </sl-tooltip>`}
+                ${narrow
+                  ? html`<sl-menu-label>View</sl-menu-label>
+                      <sl-menu-item
+                        type="checkbox"
+                        class="view-graphical-menu-item"
+                        value="view:graphical"
+                        ?checked=${this.reviewView === 'graphical'}
+                        ?disabled=${graphicalDisabled}
+                      >
+                        <sl-icon slot="prefix" name="file-earmark-richtext"></sl-icon>
+                        Graphical
+                      </sl-menu-item>
+                      <sl-menu-item
+                        type="checkbox"
+                        class="view-source-menu-item"
+                        value="view:source"
+                        ?checked=${this.reviewView === 'source'}
+                      >
+                        <sl-icon slot="prefix" name="code-slash"></sl-icon>
+                        Source
+                      </sl-menu-item>
+                      <sl-divider></sl-divider>
+                      ${this.reviewDraftsEnabled
+                        ? html`<sl-menu-item
+                              class="save-draft-menu-item"
+                              value="save-draft"
+                              ?loading=${saveDraftLoading}
+                              ?disabled=${saveDraftDisabled}
+                            >
+                              <sl-icon slot="prefix" name="floppy"></sl-icon>
+                              Save Draft
+                            </sl-menu-item>
+                            <sl-menu-item
+                              class="submit-review-menu-item"
+                              value="submit-review"
+                              ?loading=${this.reviewBusy}
+                              ?disabled=${submitDisabled}
+                            >
+                              <sl-icon slot="prefix" name="send"></sl-icon>
+                              Submit Review
+                            </sl-menu-item>
+                            <sl-divider></sl-divider>`
+                        : html`<sl-menu-item
+                            class="submit-review-menu-item"
+                            value="submit-review"
+                            ?loading=${this.reviewBusy}
+                            ?disabled=${submitDisabled}
+                          >
+                            <sl-icon slot="prefix" name="floppy"></sl-icon>
+                            Save review
+                          </sl-menu-item>`}`
+                  : nothing}
+                ${this.reviewDraftsEnabled
+                  ? html`<sl-menu-item
+                      class="abandon-review-menu-item"
+                      value="abandon"
+                      ?disabled=${this.reviewBusy}
+                    >
+                      <sl-icon slot="prefix" name="trash"></sl-icon>
+                      Abandon review
+                    </sl-menu-item>`
+                  : nothing}
+              </sl-menu>
+            </sl-dropdown>`
+          : nothing}
       </div>
     `;
   }
