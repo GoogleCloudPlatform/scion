@@ -19,6 +19,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -901,6 +902,89 @@ func (c *Client) SetSecret(ctx context.Context, key, value, secretType, target, 
 		return nil, fmt.Errorf("hub returned error %d: %s", resp.StatusCode, string(respBody))
 	default:
 		return nil, fmt.Errorf("hub returned error %d: %s", resp.StatusCode, string(respBody))
+	}
+}
+
+// AuthRefreshResult holds the response from POST /api/v1/agents/{id}/auth-refresh/{key}.
+type AuthRefreshResult struct {
+	Key            string    `json:"key"`
+	Scope          string    `json:"scope"`
+	Version        int       `json:"version"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	Conflict       bool      `json:"-"`
+	CurrentVersion int       `json:"-"`
+	StatusCode     int       `json:"-"`
+}
+
+// RefreshAuthSecret sends a Layer 2 key-scoped CAS auth-refresh write-back to
+// POST /api/v1/agents/{id}/auth-refresh/{key}. Never logs or returns secret values.
+func (c *Client) RefreshAuthSecret(ctx context.Context, key, scope string, baseVersion int, rawPayload []byte) (*AuthRefreshResult, error) {
+	if !c.IsConfigured() {
+		return nil, fmt.Errorf("hub client not configured")
+	}
+
+	endpoint := fmt.Sprintf("%s/api/v1/agents/%s/auth-refresh/%s",
+		strings.TrimSuffix(c.hubURL, "/"), c.agentID, url.PathEscape(key))
+
+	reqBody := struct {
+		Scope       string `json:"scope"`
+		BaseVersion int    `json:"base_version"`
+		Value       string `json:"value"`
+	}{
+		Scope:       scope,
+		BaseVersion: baseVersion,
+		Value:       base64.StdEncoding.EncodeToString(rawPayload),
+	}
+
+	body, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal auth-refresh request: %w", err)
+	}
+
+	c.tokenMu.RLock()
+	currentToken := c.token
+	c.tokenMu.RUnlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create auth-refresh request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	c.setAgentAuth(req.Header, currentToken)
+
+	resp, err := c.do(req)
+	if err != nil {
+		return nil, fmt.Errorf("auth-refresh request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var result AuthRefreshResult
+		if err := json.Unmarshal(respBody, &result); err != nil {
+			return nil, fmt.Errorf("failed to parse auth-refresh response: %w", err)
+		}
+		result.StatusCode = resp.StatusCode
+		return &result, nil
+	case http.StatusConflict:
+		var conflict struct {
+			Code           string `json:"code"`
+			CurrentVersion int    `json:"current_version"`
+		}
+		_ = json.Unmarshal(respBody, &conflict)
+		return &AuthRefreshResult{
+			Key:            key,
+			Scope:          scope,
+			Conflict:       true,
+			CurrentVersion: conflict.CurrentVersion,
+			StatusCode:     resp.StatusCode,
+		}, nil
+	default:
+		return &AuthRefreshResult{StatusCode: resp.StatusCode},
+			fmt.Errorf("auth-refresh rejected with HTTP %d", resp.StatusCode)
 	}
 }
 

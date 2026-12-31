@@ -1717,10 +1717,12 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			}
 			return nil, fmt.Errorf("auth validation failed: %w", err)
 		}
-		// Intersect Hub-set PreserveIfNewer with the harness's declarative
-		// refreshable metadata before ApplyAuthSettings so auth-candidates.json
-		// carries the exact filtered set of preserve-if-newer file secrets.
+		// Intersect Hub-set PreserveIfNewer and RefreshWriteback with the
+		// harness's declarative refreshable metadata before ApplyAuthSettings
+		// so auth-candidates.json carries the exact filtered set of
+		// preserve-if-newer file secrets.
 		opts.ResolvedSecrets = filterPreserveIfNewerByAuthMeta(opts.ResolvedSecrets, authMeta)
+		opts.ResolvedSecrets = filterRefreshWritebackByAuthMeta(opts.ResolvedSecrets, authMeta)
 		// Allow harnesses to update their native settings files (e.g. Gemini settings.json)
 		if applier, ok := h.(api.AuthSettingsApplier); ok {
 			if cs, isContainerScript := h.(*harness.ContainerScriptHarness); isContainerScript {
@@ -1825,10 +1827,12 @@ authDone:
 	// CLAUDE_CODE_USE_BEDROCK=0 cannot block supervisor.mergeEnvOverlay from
 	// applying provision.py's CLAUDE_CODE_USE_BEDROCK=1.
 	stripProvisionerOwnedBedrockToggle(&opts, authMeta)
-	// Intersect Hub-set PreserveIfNewer with the harness's declarative
-	// refreshable metadata so static file secrets (e.g. gcloud-adc, user TLS
-	// keys) are always overwritten on resume.
+	// Intersect Hub-set PreserveIfNewer and RefreshWriteback with the
+	// harness's declarative refreshable metadata so static file secrets (e.g.
+	// gcloud-adc, user TLS keys) are always overwritten on resume and never
+	// eligible for Layer 2 write-back.
 	opts.ResolvedSecrets = filterPreserveIfNewerByAuthMeta(opts.ResolvedSecrets, authMeta)
+	opts.ResolvedSecrets = filterRefreshWritebackByAuthMeta(opts.ResolvedSecrets, authMeta)
 
 	// Unconditionally clear corrupted opts.HarnessAuth. This runs even when
 	// NoAuth is true (the auth block is skipped) to prevent re-persisting
@@ -5836,6 +5840,33 @@ func filterPreserveIfNewerByAuthMeta(secrets []api.ResolvedSecret, authMeta *con
 			cloned = append([]api.ResolvedSecret(nil), secrets...)
 		}
 		cloned[i].PreserveIfNewer = false
+	}
+	if cloned != nil {
+		return cloned
+	}
+	return secrets
+}
+
+// filterRefreshWritebackByAuthMeta intersects RefreshWriteback on file secrets
+// with the harness's declarative refreshable metadata. Only file secrets
+// matching a required_files entry with Refreshable == true keep
+// RefreshWriteback; all other secrets have RefreshWriteback cleared.
+func filterRefreshWritebackByAuthMeta(secrets []api.ResolvedSecret, authMeta *config.HarnessAuthMetadata) []api.ResolvedSecret {
+	if len(secrets) == 0 {
+		return secrets
+	}
+	var cloned []api.ResolvedSecret
+	for i, s := range secrets {
+		if !s.RefreshWriteback {
+			continue
+		}
+		if s.Type == "file" && isRefreshableFileSecret(authMeta, s.Name, s.Target) {
+			continue
+		}
+		if cloned == nil {
+			cloned = append([]api.ResolvedSecret(nil), secrets...)
+		}
+		cloned[i].RefreshWriteback = false
 	}
 	if cloned != nil {
 		return cloned

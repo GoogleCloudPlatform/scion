@@ -731,6 +731,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 		for _, kept := range writeReport.Kept {
 			log.Info("Kept existing refreshed secret file (name=%s, target=%s)", kept.Name, kept.Target)
 		}
+		if !shellIsolation {
+			seedAuthRefreshState(agentHome, staged, targetUID, targetGID)
+		}
 		// A runtime whose instance cannot see the broker-written token file
 		// (Cloud Run) stages the hub-issued credential instead. It is
 		// written to the canonical token file (handoff path under shell
@@ -1642,10 +1645,25 @@ func RunInit(args []string, opts InitRunOptions) int {
 	isShutdownRequested := func() bool {
 		return requestedShutdown.Load() || (opts.ShutdownCtx != nil && opts.ShutdownCtx.Err() != nil)
 	}
+	// Start Layer 2 auth-refresh watcher if any file secrets opted into CAS
+	// write-back. Runs lightly in the background while the supervised harness
+	// is alive, plus one best-effort 5s check during graceful pre-stop.
+	var authWatcher *authRefreshWatcher
+	if hubClient != nil && hubClient.IsConfigured() && !shellIsolation {
+		authWatcher = newAuthRefreshWatcher(agentHome, hubClient, targetUID, targetGID)
+	}
+	stopAuthWatcher := authWatcher.Start(ctx)
+	defer stopAuthWatcher()
+
 	if opts.forwardsTermSignal() {
 		sigHandler := supervisor.NewSignalHandler(sup, cancel).
 			WithPreStopHook(func() error {
 				requestedShutdown.Store(true)
+				if authWatcher != nil {
+					preStopCtx, preStopCancel := context.WithTimeout(context.Background(), authRefreshPreStopTimeout)
+					authWatcher.CheckOnce(preStopCtx)
+					preStopCancel()
+				}
 				log.Info("Running pre-stop hooks...")
 				return lifecycleManager.RunPreStop()
 			})

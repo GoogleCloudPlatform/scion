@@ -144,3 +144,50 @@ func TestApplyPreserveIfNewerForResume(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyAuthRefreshWriteback(t *testing.T) {
+	base := []ResolvedSecret{
+		{Name: "CODEX_AUTH", Type: store.SecretTypeFile, Source: store.ScopeProject, Version: 5, RefreshWriteback: true},
+		{Name: "USER_AUTH", Type: store.SecretTypeFile, Source: store.ScopeUser, Version: 2, RefreshWriteback: true},
+		{Name: "STATIC_FILE", Type: store.SecretTypeFile, Source: store.ScopeProject, Version: 1, RefreshWriteback: false},
+		{Name: "API_KEY", Type: store.SecretTypeEnvironment, Source: store.ScopeProject, RefreshWriteback: true},
+		{Name: "HUB_FILE", Type: store.SecretTypeFile, Source: store.ScopeHub, Version: 1, RefreshWriteback: true},
+	}
+
+	normalAgent := &store.Agent{ID: "a1", AppliedConfig: &store.AgentAppliedConfig{HarnessConfig: "codex"}}
+	shellAgent := &store.Agent{ID: "a2", AppliedConfig: &store.AgentAppliedConfig{HarnessConfig: "shell"}}
+
+	t.Run("experiment off clears RefreshWriteback", func(t *testing.T) {
+		d := &HTTPAgentDispatcher{}
+		d.SetAuthSecretRefreshWritebackEnabledProvider(func() bool { return false })
+		got := applyAuthRefreshWriteback(base, d.shouldEnableAuthRefreshWriteback(normalAgent))
+		for i, s := range got {
+			if s.RefreshWriteback {
+				t.Errorf("secret[%d] (%s) RefreshWriteback = true, want false", i, s.Name)
+			}
+		}
+	})
+
+	t.Run("shell agent clears RefreshWriteback even when experiment on", func(t *testing.T) {
+		d := &HTTPAgentDispatcher{}
+		d.SetAuthSecretRefreshWritebackEnabledProvider(func() bool { return true })
+		got := applyAuthRefreshWriteback(base, d.shouldEnableAuthRefreshWriteback(shellAgent))
+		for i, s := range got {
+			if s.RefreshWriteback {
+				t.Errorf("secret[%d] (%s) RefreshWriteback = true for shell agent, want false", i, s.Name)
+			}
+		}
+	})
+
+	t.Run("experiment on keeps RefreshWriteback only on opted-in project/user file secrets", func(t *testing.T) {
+		d := &HTTPAgentDispatcher{}
+		d.SetAuthSecretRefreshWritebackEnabledProvider(func() bool { return true })
+		got := applyAuthRefreshWriteback(base, d.shouldEnableAuthRefreshWriteback(normalAgent))
+		want := []bool{true, true, false, false, false}
+		for i, w := range want {
+			if got[i].RefreshWriteback != w {
+				t.Errorf("secret[%d] (%s) RefreshWriteback = %v, want %v", i, got[i].Name, got[i].RefreshWriteback, w)
+			}
+		}
+	})
+}

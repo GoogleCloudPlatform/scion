@@ -795,35 +795,37 @@ type EnvVar struct {
 // Secret represents secret metadata from the Hub API.
 // Note: Secret values are never returned by the API.
 type Secret struct {
-	ID            string    `json:"id"`
-	Key           string    `json:"key"`
-	SecretRef     string    `json:"secretRef,omitempty"`
-	SecretType    string    `json:"type"`
-	Target        string    `json:"target,omitempty"`
-	Scope         string    `json:"scope"`
-	ScopeID       string    `json:"scopeId"`
-	Description   string    `json:"description,omitempty"`
-	InjectionMode string    `json:"injectionMode,omitempty"`
-	AllowProgeny  bool      `json:"allowProgeny,omitempty"`
-	Version       int       `json:"version"`
-	Created       time.Time `json:"created"`
-	Updated       time.Time `json:"updated"`
-	CreatedBy     string    `json:"createdBy,omitempty"`
-	UpdatedBy     string    `json:"updatedBy,omitempty"`
+	ID               string    `json:"id"`
+	Key              string    `json:"key"`
+	SecretRef        string    `json:"secretRef,omitempty"`
+	SecretType       string    `json:"type"`
+	Target           string    `json:"target,omitempty"`
+	Scope            string    `json:"scope"`
+	ScopeID          string    `json:"scopeId"`
+	Description      string    `json:"description,omitempty"`
+	InjectionMode    string    `json:"injectionMode,omitempty"`
+	AllowProgeny     bool      `json:"allowProgeny,omitempty"`
+	AllowAuthRefresh bool      `json:"allowAuthRefresh,omitempty"`
+	Version          int       `json:"version"`
+	Created          time.Time `json:"created"`
+	Updated          time.Time `json:"updated"`
+	CreatedBy        string    `json:"createdBy,omitempty"`
+	UpdatedBy        string    `json:"updatedBy,omitempty"`
 }
 
 // ResolvedSecret represents a secret that has been resolved from the Hub
 // and is ready for projection into an agent container.
 type ResolvedSecret struct {
-	Name            string    `json:"name"`                      // Secret key name
-	Type            string    `json:"type"`                      // environment, variable, file
-	Target          string    `json:"target"`                    // Projection target (env var name, json key, or file path)
-	Value           string    `json:"value"`                     // Decrypted secret value
-	Source          string    `json:"source"`                    // Scope that provided this secret (user, project, runtime_broker)
-	Ref             string    `json:"ref,omitempty"`             // External secret reference (e.g., "gcpsm:projects/123/secrets/name")
-	UpdatedAt       time.Time `json:"updatedAt,omitzero"`        // Hub secret last-modified timestamp
-	Version         int       `json:"version,omitempty"`         // Hub secret version
-	PreserveIfNewer bool      `json:"preserveIfNewer,omitempty"` // Preserve newer valid in-container file on resume
+	Name             string    `json:"name"`                       // Secret key name
+	Type             string    `json:"type"`                       // environment, variable, file
+	Target           string    `json:"target"`                     // Projection target (env var name, json key, or file path)
+	Value            string    `json:"value"`                      // Decrypted secret value
+	Source           string    `json:"source"`                     // Scope that provided this secret (user, project, runtime_broker)
+	Ref              string    `json:"ref,omitempty"`              // External secret reference (e.g., "gcpsm:projects/123/secrets/name")
+	UpdatedAt        time.Time `json:"updatedAt,omitzero"`         // Hub secret last-modified timestamp
+	Version          int       `json:"version,omitempty"`          // Hub secret version
+	RefreshWriteback bool      `json:"refreshWriteback,omitempty"` // Layer 2 key-scoped CAS auth-refresh write-back enabled
+	PreserveIfNewer  bool      `json:"preserveIfNewer,omitempty"`  // Preserve newer valid in-container file on resume
 }
 
 // HarnessConfig represents a harness config from the Hub API.

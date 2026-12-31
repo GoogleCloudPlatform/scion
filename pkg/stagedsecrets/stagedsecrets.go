@@ -44,11 +44,14 @@ const maxPreserveAuthFileBytes = 64 * 1024
 
 // FileSecret describes a single file-type secret in the staged blob.
 type FileSecret struct {
-	Name            string    `json:"name"`
-	Target          string    `json:"target"`                      // container-side path (tilde already expanded)
-	Value           string    `json:"value"`                       // base64-encoded file content
-	UpdatedAt       time.Time `json:"updated_at,omitzero"`         // Hub secret last-modified timestamp
-	PreserveIfNewer bool      `json:"preserve_if_newer,omitempty"` // preserve newer valid existing file under home
+	Name             string    `json:"name"`
+	Target           string    `json:"target"`                      // container-side path (tilde already expanded)
+	Value            string    `json:"value"`                       // base64-encoded file content
+	UpdatedAt        time.Time `json:"updated_at,omitzero"`         // Hub secret last-modified timestamp
+	PreserveIfNewer  bool      `json:"preserve_if_newer,omitempty"` // preserve newer valid existing file under home
+	RefreshWriteback bool      `json:"refresh_writeback,omitempty"` // Layer 2 key-scoped CAS write-back enabled
+	Version          int       `json:"version,omitempty"`           // Hub secret base version for CAS write-back
+	Scope            string    `json:"scope,omitempty"`             // Hub secret scope ("project" or "user")
 }
 
 // KeptFileSecret records a file secret whose existing in-container copy was

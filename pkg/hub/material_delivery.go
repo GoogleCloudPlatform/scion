@@ -832,6 +832,9 @@ func (d *HTTPAgentDispatcher) selectDeliverySecretsForStart(ctx context.Context,
 		if sv.SecretType == store.SecretTypeFile {
 			rs.UpdatedAt = sv.Updated
 			rs.Version = sv.Version
+			if sv.AllowAuthRefresh && (sv.Scope == store.ScopeProject || sv.Scope == store.ScopeUser) {
+				rs.RefreshWriteback = true
+			}
 		}
 		result = append(result, rs)
 	}
@@ -865,21 +868,22 @@ func deliverySkipClass(r secret.FetchResult, ok bool) string {
 // field for field as the local backend does.
 func secretMetaFromStore(s *store.Secret) *secret.SecretMeta {
 	return &secret.SecretMeta{
-		ID:            s.ID,
-		Name:          s.Key,
-		SecretType:    s.SecretType,
-		Target:        s.Target,
-		Scope:         s.Scope,
-		ScopeID:       s.ScopeID,
-		Description:   s.Description,
-		InjectionMode: s.InjectionMode,
-		SecretRef:     s.SecretRef,
-		AllowProgeny:  s.AllowProgeny,
-		Version:       s.Version,
-		Created:       s.Created,
-		Updated:       s.Updated,
-		CreatedBy:     s.CreatedBy,
-		UpdatedBy:     s.UpdatedBy,
+		ID:               s.ID,
+		Name:             s.Key,
+		SecretType:       s.SecretType,
+		Target:           s.Target,
+		Scope:            s.Scope,
+		ScopeID:          s.ScopeID,
+		Description:      s.Description,
+		InjectionMode:    s.InjectionMode,
+		SecretRef:        s.SecretRef,
+		AllowProgeny:     s.AllowProgeny,
+		AllowAuthRefresh: s.AllowAuthRefresh,
+		Version:          s.Version,
+		Created:          s.Created,
+		Updated:          s.Updated,
+		CreatedBy:        s.CreatedBy,
+		UpdatedBy:        s.UpdatedBy,
 	}
 }
 
