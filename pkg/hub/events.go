@@ -440,6 +440,9 @@ type UserMessageEvent struct {
 	// JSON). The agent messages stream filters on it when the conversation
 	// setting is on.
 	ConversationID string `json:"conversationId,omitempty"`
+	// ReplyToMessageID is the validated parent message ID (UUID) when this
+	// message replies to a specific message in the same conversation.
+	ReplyToMessageID string `json:"replyToMessageId,omitempty"`
 	// Cursor is the per-conversation eventfeed cursor for this message
 	// (v1.<conversationID>.<seq>), populated when ConversationID and
 	// ConversationSeq are known at publish time so best-effort inbox
@@ -1720,25 +1723,26 @@ func withChatDecisionPayload(evt UserMessageEvent, p *decisionEventPayload) User
 // userMessageEvent builds the UserMessageEvent payload for msg.
 func userMessageEvent(msg *store.Message, attachments []AttachmentRef, chatKey string) UserMessageEvent {
 	evt := UserMessageEvent{
-		ID:             msg.ID,
-		ProjectID:      msg.ProjectID,
-		Sender:         msg.Sender,
-		SenderID:       msg.SenderID,
-		Recipient:      msg.Recipient,
-		RecipientID:    msg.RecipientID,
-		Msg:            msg.Msg,
-		Type:           msg.Type,
-		Urgent:         msg.Urgent,
-		Broadcasted:    msg.Broadcasted,
-		AgentID:        msg.AgentID,
-		CreatedAt:      msg.CreatedAt.UTC().Format(time.RFC3339Nano),
-		Channel:        msg.Channel,
-		ThreadID:       chatKey,
-		GroupID:        msg.GroupID,
-		ConversationID: msg.ConversationID,
-		Read:           msg.Read,
-		DispatchState:  msg.DispatchState,
-		Attachments:    attachments,
+		ID:               msg.ID,
+		ProjectID:        msg.ProjectID,
+		Sender:           msg.Sender,
+		SenderID:         msg.SenderID,
+		Recipient:        msg.Recipient,
+		RecipientID:      msg.RecipientID,
+		Msg:              msg.Msg,
+		Type:             msg.Type,
+		Urgent:           msg.Urgent,
+		Broadcasted:      msg.Broadcasted,
+		AgentID:          msg.AgentID,
+		CreatedAt:        msg.CreatedAt.UTC().Format(time.RFC3339Nano),
+		Channel:          msg.Channel,
+		ThreadID:         chatKey,
+		GroupID:          msg.GroupID,
+		ConversationID:   msg.ConversationID,
+		ReplyToMessageID: msg.ReplyToMessageID,
+		Read:             msg.Read,
+		DispatchState:    msg.DispatchState,
+		Attachments:      attachments,
 	}
 	if msg.ConversationID != "" && msg.ConversationSeq > 0 {
 		evt.Cursor = string(eventfeed.EncodeCursor(msg.ConversationID, msg.ConversationSeq))

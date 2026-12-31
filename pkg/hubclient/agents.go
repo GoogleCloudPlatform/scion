@@ -1177,6 +1177,9 @@ type SendMessageOptions struct {
 	// AttachmentIDs names attachments the sender uploaded
 	// (AttachmentUploader.UploadAttachments), by id (ptone/scion#4596).
 	AttachmentIDs []string
+	// ReplyToMessageID is an optional stored message ID (UUID) in the same
+	// conversation that this message replies to.
+	ReplyToMessageID string
 	// ClientTimezone is the client's auto-detected IANA time zone name, used
 	// by the hub when the human sender has no pinned profile time zone
 	// (ptone/scion#10366).
@@ -1209,6 +1212,7 @@ func (s *agentService) SendStructuredMessageWithOptions(ctx context.Context, age
 		Wake              bool                        `json:"wake,omitempty"`
 		Mentions          []string                    `json:"mentions,omitempty"`
 		AttachmentIDs     []string                    `json:"attachment_ids,omitempty"`
+		ReplyToMessageID  string                      `json:"reply_to_message_id,omitempty"`
 		ClientTimezone    string                      `json:"client_timezone,omitempty"`
 		// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound.
 		ThreadRef string `json:"thread_ref,omitempty"`
@@ -1219,6 +1223,7 @@ func (s *agentService) SendStructuredMessageWithOptions(ctx context.Context, age
 		Wake:              opts.Wake,
 		Mentions:          opts.Mentions,
 		AttachmentIDs:     opts.AttachmentIDs,
+		ReplyToMessageID:  opts.ReplyToMessageID,
 		ClientTimezone:    opts.ClientTimezone,
 		ThreadRef:         opts.ThreadRef,
 	}

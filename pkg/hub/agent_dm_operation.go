@@ -142,6 +142,10 @@ type AgentDMInput struct {
 	// direct 1:1 DMs.
 	GroupID string
 
+	// ReplyToMessageID is an optional validated parent message ID (UUID) in
+	// the same conversation that this message replies to. Empty when omitted.
+	ReplyToMessageID string
+
 	// Wake requests that the target agent be resumed from a suspended
 	// state before message delivery. When true and the target is
 	// suspended, the operation resumes the agent and waits for readiness
@@ -715,23 +719,24 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		fanoutPrimaryID = input.copyParentMessageID
 	}
 	storeMsg := &store.Message{
-		ID:              msgID,
-		ProjectID:       input.ProjectID,
-		Sender:          "agent:" + input.SenderAgent.Slug,
-		SenderID:        input.SenderAgent.ID,
-		Recipient:       "agent:" + input.TargetAgent.Slug,
-		RecipientID:     input.TargetAgent.ID,
-		Msg:             input.Msg,
-		Type:            input.Type,
-		Urgent:          input.Urgent,
-		AgentID:         input.SenderAgent.ID,
-		Channel:         input.Channel,
-		ConversationID:  input.ConversationID,
-		GroupID:         input.GroupID,
-		CreatedAt:       now,
-		DispatchState:   initialDispatchState,
-		FanoutCopy:      input.copyFanoutCopy,
-		FanoutPrimaryID: fanoutPrimaryID,
+		ID:               msgID,
+		ProjectID:        input.ProjectID,
+		Sender:           "agent:" + input.SenderAgent.Slug,
+		SenderID:         input.SenderAgent.ID,
+		Recipient:        "agent:" + input.TargetAgent.Slug,
+		RecipientID:      input.TargetAgent.ID,
+		Msg:              input.Msg,
+		Type:             input.Type,
+		Urgent:           input.Urgent,
+		AgentID:          input.SenderAgent.ID,
+		Channel:          input.Channel,
+		ConversationID:   input.ConversationID,
+		GroupID:          input.GroupID,
+		ReplyToMessageID: input.ReplyToMessageID,
+		CreatedAt:        now,
+		DispatchState:    initialDispatchState,
+		FanoutCopy:       input.copyFanoutCopy,
+		FanoutPrimaryID:  fanoutPrimaryID,
 	}
 
 	// 7a. Stamp server-derived provenance (#1690).
@@ -845,6 +850,12 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	wcs := s.webChatStore
 	s.mu.RUnlock()
 	linkAttachmentRefs(ctx, wcs, msgID, attachmentRefs, s.messageLog)
+	if storeMsg.ReplyToMessageID != "" && wcs != nil {
+		if err := wcs.SetMessageReplyTo(ctx, msgID, storeMsg.ReplyToMessageID); err != nil {
+			s.messageLog.Error("agent DM: failed to store reply_to_id",
+				"message_id", msgID, "reply_to_id", storeMsg.ReplyToMessageID, "error", err)
+		}
+	}
 
 	// 8. (cont.) Record the admitted artifact references for the web chat.
 	recordedRefs := s.recordMessageArtifacts(ctx, msgID, artifactRefs)
@@ -911,6 +922,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 		Msg:           structuredMsg,
 		CreatedAt:     storeMsg.CreatedAt,
 		IsMention:     input.Type == messages.TypeMention,
+		ReplyToID:     storeMsg.ReplyToMessageID,
 		Plan:          structuredMsg.AttachmentPlan,
 		FirstDelivery: firstDelivery,
 	})
@@ -966,6 +978,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 				Msg:           deliverMsg,
 				CreatedAt:     storeMsg.CreatedAt,
 				IsMention:     input.Type == messages.TypeMention,
+				ReplyToID:     storeMsg.ReplyToMessageID,
 				Plan:          deliverMsg.AttachmentPlan,
 				FirstDelivery: firstDelivery,
 			})

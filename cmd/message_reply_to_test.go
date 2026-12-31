@@ -74,3 +74,77 @@ func TestSendViaConversationRef_ReplyToFlagWirePayload(t *testing.T) {
 	_, hasKey := captured[1]["reply_to_message_id"]
 	assert.False(t, hasKey, "reply_to_message_id must be omitted when --reply-to is empty")
 }
+
+func TestSendViaAgentDM_ReplyToFlagWirePayload(t *testing.T) {
+	var captured []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/message") {
+			raw, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(raw, &body))
+			captured = append(captured, body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"message_id":      "msg-dm-reply-1",
+				"conversation_id": "conv-dm-1",
+				"status":          "dispatched",
+				"agent":           "reviewer",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+	hubCtx := &HubContext{Client: client, Endpoint: srv.URL, ProjectID: "proj-reply-to"}
+
+	origReplyTo := msgReplyTo
+	t.Cleanup(func() { msgReplyTo = origReplyTo })
+
+	parentID := "22222222-2222-4222-8222-222222222222"
+	ref := &messaging.Reference{Kind: messaging.RefAgent, Value: "reviewer", Raw: "@reviewer"}
+
+	// Agent context @agent sends reply_to_message_id on /message.
+	t.Setenv("SCION_AGENT_NAME", "builder")
+	msgReplyTo = parentID
+	require.NoError(t, sendMessageViaConversation(hubCtx, ref, "Fixed the lint warning.", false, false, nil))
+	require.Len(t, captured, 1)
+	assert.Equal(t, parentID, captured[0]["reply_to_message_id"])
+
+	// Agent context @agent without --reply-to omits reply_to_message_id.
+	msgReplyTo = ""
+	require.NoError(t, sendMessageViaConversation(hubCtx, ref, "Ordinary DM.", false, false, nil))
+	require.Len(t, captured, 2)
+	assert.NotContains(t, captured[1], "reply_to_message_id")
+
+	// Human context @agent also sends reply_to_message_id when set.
+	t.Setenv("SCION_AGENT_NAME", "")
+	msgReplyTo = parentID
+	require.NoError(t, sendMessageViaConversation(hubCtx, ref, "Human follow-up.", false, false, nil))
+	require.Len(t, captured, 3)
+	assert.Equal(t, parentID, captured[2]["reply_to_message_id"])
+
+	// Bare agent name via sendMessageViaHub also sends reply_to_message_id.
+	t.Setenv("SCION_AGENT_NAME", "builder")
+	msgReplyTo = parentID
+	require.NoError(t, sendMessageViaHub(hubCtx, "reviewer", "Bare agent reply.", false, false))
+	require.Len(t, captured, 4)
+	assert.Equal(t, parentID, captured[3]["reply_to_message_id"])
+}
+
+func TestMessageCmd_ReplyToRejectedWithGroupRecipients(t *testing.T) {
+	origReplyTo := msgReplyTo
+	t.Cleanup(func() {
+		msgReplyTo = origReplyTo
+		rootCmd.SetArgs(nil)
+		_ = messageCmd.Flags().Set("reply-to", "")
+	})
+
+	rootCmd.SetArgs([]string{"message", "group[agent:a,agent:b]", "hello", "--reply-to", "33333333-3333-4333-8333-333333333333"})
+	err := rootCmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--reply-to cannot be used with group[] recipients")
+}

@@ -773,6 +773,38 @@ func TestSendStructuredMessageWithOptions_ThreadRefSerialization(t *testing.T) {
 	assert.NotContains(t, captured[1], "thread_ref")
 }
 
+func TestSendStructuredMessageWithOptions_ReplyToSerialization(t *testing.T) {
+	var captured []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		captured = append(captured, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message_id":"m-1","status":"sent"}`))
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL)
+	require.NoError(t, err)
+
+	msg := messages.NewInstruction("agent:builder", "agent:reviewer", "answering your question")
+	parentID := "11111111-1111-4111-8111-111111111111"
+
+	_, err = client.ProjectAgents("proj-1").SendStructuredMessageWithOptions(
+		context.Background(), "reviewer", msg, SendMessageOptions{ReplyToMessageID: parentID},
+	)
+	require.NoError(t, err)
+
+	_, err = client.ProjectAgents("proj-1").SendStructuredMessageWithOptions(
+		context.Background(), "reviewer", msg, SendMessageOptions{},
+	)
+	require.NoError(t, err)
+
+	require.Len(t, captured, 2)
+	assert.Equal(t, parentID, captured[0]["reply_to_message_id"])
+	assert.NotContains(t, captured[1], "reply_to_message_id")
+}
+
 func TestCreateAgentResponse_ProvisionedAndProjectSlug(t *testing.T) {
 	tests := []struct {
 		name            string

@@ -1001,18 +1001,19 @@ func (p *MessageBrokerProxy) deliverToUser(ctx context.Context, projectID, topic
 		createdAt = time.Now()
 	}
 	storeMsg := &store.Message{
-		ID:          storeID,
-		ProjectID:   projectID,
-		Sender:      msg.Sender,
-		SenderID:    msg.SenderID,
-		Recipient:   msg.Recipient,
-		RecipientID: msg.RecipientID,
-		Msg:         msg.Msg,
-		Type:        msg.Type,
-		Urgent:      msg.Urgent,
-		Broadcasted: msg.Broadcasted,
-		AgentID:     agentID,
-		Channel:     msg.Channel,
+		ID:               storeID,
+		ProjectID:        projectID,
+		Sender:           msg.Sender,
+		SenderID:         msg.SenderID,
+		Recipient:        msg.Recipient,
+		RecipientID:      msg.RecipientID,
+		Msg:              msg.Msg,
+		Type:             msg.Type,
+		Urgent:           msg.Urgent,
+		Broadcasted:      msg.Broadcasted,
+		AgentID:          agentID,
+		Channel:          msg.Channel,
+		ReplyToMessageID: msg.PersistReplyToMessageID,
 		// This delivery *is* the dispatch; Ent defaults dispatch_state to
 		// "pending" if left unset (nc-promote-busy).
 		DispatchState: store.MessageDispatchDispatched,
@@ -1063,6 +1064,12 @@ func (p *MessageBrokerProxy) deliverToUser(ctx context.Context, projectID, topic
 	// references below). Pinned by
 	// TestDeliverToUser_RepublishCarriesNoArtifactAttachments.
 	linkedRefs := linkSenderOwnedAttachmentRefs(ctx, p.webChatStore, storeMsg.ID, projectID, msg.SenderID, parseAttachmentRefs(msg.Metadata), p.log)
+	if storeMsg.ReplyToMessageID != "" && p.webChatStore != nil {
+		if err := p.webChatStore.SetMessageReplyTo(ctx, storeMsg.ID, storeMsg.ReplyToMessageID); err != nil {
+			p.log.Error("Failed to store reply_to_id for broker user message",
+				"message_id", storeMsg.ID, "reply_to_id", storeMsg.ReplyToMessageID, "error", err)
+		}
+	}
 
 	// Artifact references are recorded only when the hub's admission step
 	// set them on this in-process message. Any other value is ignored: it

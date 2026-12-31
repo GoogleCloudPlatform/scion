@@ -1236,6 +1236,34 @@ func (s *Server) resolveAssertedDirectUserRecipient(ctx context.Context, w http.
 	return recipient, u.ID, nil
 }
 
+// validateConversationReplyTo validates a caller-supplied reply_to_message_id
+// against the already-authorized conversationID. It writes the HTTP error
+// response and returns false when the ID is malformed, no conversation was
+// resolved, the parent does not exist or belongs to a different conversation,
+// or the parent is a reaction row.
+func validateConversationReplyTo(ctx context.Context, st store.Store, w http.ResponseWriter, conversationID, replyToMessageID string) bool {
+	if _, parseErr := uuid.Parse(replyToMessageID); parseErr != nil {
+		ValidationError(w, "reply_to_message_id must be a valid UUID", map[string]any{"field": "reply_to_message_id"})
+		return false
+	}
+	if conversationID == "" {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"reply_to_message_id requires a resolved conversation", nil)
+		return false
+	}
+	parentMsg, parentErr := st.GetMessage(ctx, replyToMessageID)
+	if parentErr != nil || parentMsg == nil || parentMsg.ConversationID == "" || parentMsg.ConversationID != conversationID {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"reply_to_message_id is not authorized for this conversation", nil)
+		return false
+	}
+	if parentMsg.Type == messages.TypeReaction || parentMsg.Type == messages.TypeReactionNotice {
+		ValidationError(w, "cannot reply to a reaction", map[string]any{"field": "reply_to_message_id"})
+		return false
+	}
+	return true
+}
+
 // handleAgentOutboundMessage handles POST /api/v1/agents/{id}/outbound-message.
 // Agents use this to send messages to human inboxes. Authenticated via agent
 // token (self-access only). An explicit addressee is required — a recipient,
@@ -1411,22 +1439,8 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 					"reply_to_message_id is not authorized for this reply", nil)
 				return
 			}
-		} else {
-			if _, parseErr := uuid.Parse(replyToMessageID); parseErr != nil {
-				ValidationError(w, "reply_to_message_id must be a valid UUID", map[string]any{"field": "reply_to_message_id"})
-				return
-			}
-			if result.ConversationID == "" {
-				writeError(w, http.StatusForbidden, ErrCodeForbidden,
-					"reply_to_message_id requires a resolved conversation", nil)
-				return
-			}
-			parentMsg, parentErr := s.store.GetMessage(ctx, replyToMessageID)
-			if parentErr != nil || parentMsg == nil || parentMsg.ConversationID == "" || parentMsg.ConversationID != result.ConversationID {
-				writeError(w, http.StatusForbidden, ErrCodeForbidden,
-					"reply_to_message_id is not authorized for this conversation", nil)
-				return
-			}
+		} else if !validateConversationReplyTo(ctx, s.store, w, result.ConversationID, replyToMessageID) {
+			return
 		}
 	}
 
@@ -1514,24 +1528,25 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 
 		// Delegate to the shared agent DM operation (#1688).
 		dmResult, dmErr := s.ExecuteAgentDM(ctx, &AgentDMInput{
-			SenderAgent:    agent,
-			SenderIdentity: agentIdent,
-			TargetAgent:    freshTarget,
-			Msg:            req.Msg,
-			Type:           req.Type,
-			Urgent:         req.Urgent,
-			Attachments:    req.Attachments,
-			AttachRefs:     artifactAttachments,
-			Metadata:       stripClientAttachmentRefs(req.Metadata),
-			ConversationID: result.ConversationID,
-			ConvResult:     result.ConvResult,
-			Asserted:       result.Asserted,
-			Channel:        result.Channel,
-			ThreadID:       result.ThreadID,
-			ProjectID:      agent.ProjectID,
-			GroupID:        result.GroupID,
-			Wake:           req.Wake,
-			BeforeWake:     func() { s.extendWriteDeadlineForDMWake(ctx, w) },
+			SenderAgent:      agent,
+			SenderIdentity:   agentIdent,
+			TargetAgent:      freshTarget,
+			Msg:              req.Msg,
+			Type:             req.Type,
+			Urgent:           req.Urgent,
+			Attachments:      req.Attachments,
+			AttachRefs:       artifactAttachments,
+			Metadata:         stripClientAttachmentRefs(req.Metadata),
+			ConversationID:   result.ConversationID,
+			ConvResult:       result.ConvResult,
+			Asserted:         result.Asserted,
+			Channel:          result.Channel,
+			ThreadID:         result.ThreadID,
+			ProjectID:        agent.ProjectID,
+			GroupID:          result.GroupID,
+			ReplyToMessageID: replyToMessageID,
+			Wake:             req.Wake,
+			BeforeWake:       func() { s.extendWriteDeadlineForDMWake(ctx, w) },
 		})
 		if dmErr != nil {
 			WriteAgentDMError(w, dmErr)
@@ -1697,21 +1712,22 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	// so observers and the legacy envelope see real values, as
 	// ExecuteAgentDM does.
 	structuredMsg := &messages.StructuredMessage{
-		Version:              messages.Version,
-		Timestamp:            storeMsg.CreatedAt.UTC().Format(time.RFC3339),
-		Sender:               storeMsg.Sender,
-		SenderID:             storeMsg.SenderID,
-		Recipient:            storeMsg.Recipient,
-		RecipientID:          storeMsg.RecipientID,
-		Msg:                  storeMsg.Msg,
-		Type:                 storeMsg.Type,
-		Urgent:               storeMsg.Urgent,
-		Attachments:          req.Attachments,
-		Channel:              result.Channel,
-		Metadata:             stripClientAttachmentRefs(req.Metadata),
-		ConversationID:       result.ConversationID,
-		ConversationAsserted: result.Asserted,
-		Recipients:           result.Recipients,
+		Version:                 messages.Version,
+		Timestamp:               storeMsg.CreatedAt.UTC().Format(time.RFC3339),
+		Sender:                  storeMsg.Sender,
+		SenderID:                storeMsg.SenderID,
+		Recipient:               storeMsg.Recipient,
+		RecipientID:             storeMsg.RecipientID,
+		Msg:                     storeMsg.Msg,
+		Type:                    storeMsg.Type,
+		Urgent:                  storeMsg.Urgent,
+		Attachments:             req.Attachments,
+		Channel:                 result.Channel,
+		Metadata:                stripClientAttachmentRefs(req.Metadata),
+		ConversationID:          result.ConversationID,
+		ConversationAsserted:    result.Asserted,
+		Recipients:              result.Recipients,
+		PersistReplyToMessageID: replyToMessageID,
 	}
 
 	// Backfill native-chat side-effects for agent→user DM messages.
@@ -1796,6 +1812,12 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		wcs := s.webChatStore
 		s.mu.RUnlock()
 		linkAttachmentRefs(storeCtx, wcs, storeMsg.ID, attachmentRefs, s.messageLog)
+		if storeMsg.ReplyToMessageID != "" && wcs != nil {
+			if err := wcs.SetMessageReplyTo(storeCtx, storeMsg.ID, storeMsg.ReplyToMessageID); err != nil {
+				s.messageLog.Error("outbound message: failed to store reply_to_id",
+					"message_id", storeMsg.ID, "reply_to_id", storeMsg.ReplyToMessageID, "error", err)
+			}
+		}
 		recordedRefs := s.recordMessageArtifacts(storeCtx, storeMsg.ID, outboundArtifactRefs)
 		if stampWatermarks != nil {
 			stampWatermarks(storeCtx, storeMsg)
@@ -2129,6 +2151,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			ParentConv:              result.ConvResult,
 			ParentConvVerified:      result.Asserted,
 			ParentMessageID:         storeMsg.ID,
+			ReplyToMessageID:        replyToMessageID,
 			PrimaryPersisted:        primaryPersisted,
 			ParentAttachments:       boundAttachments,
 			ParentInlineAttachments: req.Attachments,
@@ -2156,6 +2179,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			AddressedToHuman:        s.isGroupPostAddressedToHuman(ctx, &req, result, humanMembers),
 			HumanMembers:            humanMembers,
 			ParentMessageID:         storeMsg.ID,
+			ReplyToMessageID:        replyToMessageID,
 			PrimaryPersisted:        primaryPersisted,
 			ParentAttachments:       boundAttachments,
 			ParentInlineAttachments: req.Attachments,
@@ -2602,6 +2626,12 @@ type MessageRequest struct {
 	// The primary recipient is automatically excluded from mention fan-out.
 	Mentions []string `json:"mentions,omitempty"`
 
+	// ReplyToMessageID is an optional explicit parent message ID (UUID) in
+	// the same conversation that this message replies to. Validated
+	// fail-closed against the resolved conversation before persistence or
+	// dispatch.
+	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
+
 	// ClientTimezone is an optional IANA time zone name auto-detected by the
 	// sending client (CLI or browser). Used as a fallback for sender_timezone
 	// (marked auto-detected) only when the human sender has no pinned profile
@@ -2830,6 +2860,16 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 	// Cap mentions to avoid oversized responses and wasted server resources (R1).
 	if len(req.Mentions) > messages.MaxMentionRecipients {
 		req.Mentions = req.Mentions[:messages.MaxMentionRecipients]
+	}
+
+	// Validate optional reply_to_message_id syntax before any lookup or wake
+	// so malformed values fail fast without waking a suspended target.
+	replyToMessageID := strings.TrimSpace(req.ReplyToMessageID)
+	if replyToMessageID != "" {
+		if _, parseErr := uuid.Parse(replyToMessageID); parseErr != nil {
+			ValidationError(w, "reply_to_message_id must be a valid UUID", map[string]any{"field": "reply_to_message_id"})
+			return
+		}
 	}
 
 	// Detect group[] recipient for multi-target fan-out.
@@ -3737,6 +3777,15 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 			}
 		}
 
+		// Validate optional reply_to_message_id against the resolved
+		// conversation before any persistence or dispatch.
+		if replyToMessageID != "" {
+			if !validateConversationReplyTo(ctx, s.store, w, storeMsg.ConversationID, replyToMessageID) {
+				return
+			}
+			storeMsg.ReplyToMessageID = replyToMessageID
+		}
+
 		// ── Agent DM fork (#1688) ────────────────────────────────────────
 		// When the sender is an agent, delegate to the shared ExecuteAgentDM
 		// operation. This consolidates rate limiting, authorization,
@@ -3756,26 +3805,27 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				groupConv = convResult
 			}
 			dmResult, dmErr := s.ExecuteAgentDM(ctx, &AgentDMInput{
-				SenderAgent:    senderAgentRec,
-				SenderIdentity: senderAgentIdent,
-				TargetAgent:    agent,
-				Msg:            plainMessage,
-				Type:           structuredMsg.Type,
-				Plain:          structuredMsg.Plain,
-				Urgent:         structuredMsg.Urgent,
-				Interrupt:      req.Interrupt,
-				Attachments:    structuredMsg.Attachments,
-				AttachRefs:     attachRefs,
-				Metadata:       structuredMsg.Metadata,
-				ConversationID: storeMsg.ConversationID,
-				ConvResult:     convResult,
-				Asserted:       structuredMsg.ConversationID != "" && storeMsg.ConversationID == structuredMsg.ConversationID,
-				Channel:        structuredMsg.Channel,
-				ThreadID:       req.ThreadRef,
-				ProjectID:      agent.ProjectID,
-				GroupID:        groupID,
-				Wake:           req.Wake,
-				BeforeWake:     func() { s.extendWriteDeadlineForDMWake(ctx, w) },
+				SenderAgent:      senderAgentRec,
+				SenderIdentity:   senderAgentIdent,
+				TargetAgent:      agent,
+				Msg:              plainMessage,
+				Type:             structuredMsg.Type,
+				Plain:            structuredMsg.Plain,
+				Urgent:           structuredMsg.Urgent,
+				Interrupt:        req.Interrupt,
+				Attachments:      structuredMsg.Attachments,
+				AttachRefs:       attachRefs,
+				Metadata:         structuredMsg.Metadata,
+				ConversationID:   storeMsg.ConversationID,
+				ConvResult:       convResult,
+				Asserted:         structuredMsg.ConversationID != "" && storeMsg.ConversationID == structuredMsg.ConversationID,
+				Channel:          structuredMsg.Channel,
+				ThreadID:         req.ThreadRef,
+				ProjectID:        agent.ProjectID,
+				GroupID:          groupID,
+				ReplyToMessageID: replyToMessageID,
+				Wake:             req.Wake,
+				BeforeWake:       func() { s.extendWriteDeadlineForDMWake(ctx, w) },
 				// Written once ExecuteAgentDM's admission and phase checks pass.
 				OnAdmitted:                func() { logReceivedForDelivery(storeMsg.ConversationID) },
 				RecordLogged:              true,
@@ -3821,6 +3871,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				ParentConv:              groupConv,
 				ParentConvVerified:      groupConvIsExistingReference,
 				ParentMessageID:         dmResult.MessageID,
+				ReplyToMessageID:        replyToMessageID,
 				PrimaryPersisted:        groupConv != nil && storeMsg.ConversationID != "" && storeMsg.ConversationID == groupConv.ConversationID && dmResult.MessageID != "",
 				ParentAttachments:       dmResult.BoundAttachments,
 				ParentInlineAttachments: structuredMsg.Attachments,
@@ -3953,6 +4004,17 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 		// B11/B13: only publish when persistence succeeded — publishing an
 		// unpersisted message is not legal.
 		if persistedMsgID != "" {
+			if storeMsg.ReplyToMessageID != "" {
+				s.mu.RLock()
+				replyWcs := s.webChatStore
+				s.mu.RUnlock()
+				if replyWcs != nil {
+					if err := replyWcs.SetMessageReplyTo(ctx, storeMsg.ID, storeMsg.ReplyToMessageID); err != nil {
+						s.messageLog.Error("agent message: failed to store reply_to_id",
+							"message_id", storeMsg.ID, "reply_to_id", storeMsg.ReplyToMessageID, "error", err)
+					}
+				}
+			}
 			// Publish SSE event so connected browser clients can update the
 			// per-agent conversation view in real time — mirrors the agent→user
 			// publish path in handleAgentOutboundMessage.
@@ -3977,6 +4039,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 				ConvResult:    convResult,
 				Msg:           structuredMsg,
 				CreatedAt:     storeMsg.CreatedAt,
+				ReplyToID:     storeMsg.ReplyToMessageID,
 				Plan:          structuredMsg.AttachmentPlan,
 				FirstDelivery: firstDelivery,
 			})
@@ -4010,6 +4073,7 @@ func (s *Server) handleAgentMessage(w http.ResponseWriter, r *http.Request, id s
 					ConvResult:    convResult,
 					Msg:           deliverMsg,
 					CreatedAt:     storeMsg.CreatedAt,
+					ReplyToID:     storeMsg.ReplyToMessageID,
 					Plan:          deliverMsg.AttachmentPlan,
 					FirstDelivery: firstDelivery,
 				})
