@@ -51,6 +51,25 @@ func (h *Handlers) managementClient() (ManagementClient, error) {
 	return mc, nil
 }
 
+// managementOperationIdentitySelector is an optional package-private
+// BrokerAdapter capability selecting the management-only signed command shape
+// (OperationID populated on ExpectedAllocation and Delete) explicitly per
+// broker. ManagementClient alone, a nonempty desktop OperationID, and
+// SourceVerified=false are each insufficient to opt in; absence keeps legacy
+// command bytes unchanged with no automatic fallback on rejection.
+type managementOperationIdentitySelector interface {
+	UsesManagementOperationIdentity(brokerID string) bool
+}
+
+func (h *Handlers) usesManagementOperationIdentity(brokerID string) bool {
+	adapter := h.deps.BrokerAdapter()
+	if adapter == nil {
+		return false
+	}
+	sel, ok := adapter.(managementOperationIdentitySelector)
+	return ok && sel.UsesManagementOperationIdentity(brokerID)
+}
+
 func writeAheadGuard(d *store.Desktop, statuses ...string) store.DesktopWriteGuard {
 	g := d.GuardFor(statuses...)
 	g.ExpectedRevision = d.Revision
@@ -388,6 +407,7 @@ func (h *Handlers) ReconcileBroker(ctx context.Context, brokerID string) (*Recon
 	if err != nil {
 		return nil, err
 	}
+	includeOpID := h.usesManagementOperationIdentity(brokerID)
 	var expected []desktop.ExpectedAllocation
 	byAlloc := map[string]*store.Desktop{}
 	for _, d := range rows {
@@ -396,12 +416,16 @@ func (h *Handlers) ReconcileBroker(ctx context.Context, brokerID string) (*Recon
 			continue
 		}
 		byAlloc[d.AllocationID] = d
-		expected = append(expected, desktop.ExpectedAllocation{
+		exp := desktop.ExpectedAllocation{
 			AllocationID: d.AllocationID, DesktopID: d.ID, ProjectID: d.ProjectID,
 			Incarnation: d.Incarnation, Revision: d.Revision, Name: d.Name,
 			SessionGen: d.SessionGeneration, ControlGen: d.ControlGeneration,
 			Deleting: d.DeletedAt != nil,
-		})
+		}
+		if includeOpID {
+			exp.OperationID = d.OperationID
+		}
+		expected = append(expected, exp)
 	}
 	res, err := mc.Manage(ctx, brokerID, desktop.ManagementCommand{Verb: desktop.VerbInventory, Expected: expected})
 	if err != nil {
@@ -425,8 +449,17 @@ func (h *Handlers) ReconcileBroker(ctx context.Context, brokerID string) (*Recon
 				out.Err = gerr
 				return
 			}
-			// An observation computed for an older revision is not applied.
-			if cur.Revision != d.Revision || cur.Incarnation != d.Incarnation {
+			// Recheck full durable identity under the delete lock before
+			// applying a management observation.
+			if cur.ProjectID != d.ProjectID ||
+				cur.ID != d.ID ||
+				cur.BrokerID != d.BrokerID ||
+				cur.AllocationID != d.AllocationID ||
+				cur.OperationID != d.OperationID ||
+				cur.Incarnation != d.Incarnation ||
+				cur.Revision != d.Revision ||
+				(e.ProjectID != "" && e.ProjectID != cur.ProjectID) ||
+				(e.DesktopID != "" && e.DesktopID != cur.ID) {
 				out.Err = ErrReportStale
 				return
 			}
@@ -443,10 +476,14 @@ func (h *Handlers) ReconcileBroker(ctx context.Context, brokerID string) (*Recon
 // this broker's record of a release it performed. An allocation the broker
 // knows nothing about is unknown, never absent.
 func (h *Handlers) teardownViaManagement(ctx context.Context, mc ManagementClient, deleting *store.Desktop) (brokerReleased bool, terr *teardownError) {
-	res, err := mc.Manage(ctx, deleting.BrokerID, desktop.ManagementCommand{
+	cmd := desktop.ManagementCommand{
 		Verb: desktop.VerbDelete, ProjectID: deleting.ProjectID, DesktopID: deleting.ID,
 		AllocationID: deleting.AllocationID, Incarnation: deleting.Incarnation, Revision: deleting.Revision,
-	})
+	}
+	if h.usesManagementOperationIdentity(deleting.BrokerID) {
+		cmd.OperationID = deleting.OperationID
+	}
+	res, err := mc.Manage(ctx, deleting.BrokerID, cmd)
 	if err != nil {
 		return false, &teardownError{503, "broker_teardown_failed", "runtime broker could not confirm teardown; retry delete to release capacity"}
 	}

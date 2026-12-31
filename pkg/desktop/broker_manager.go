@@ -45,6 +45,12 @@ var (
 	// has set the broker draining (ptone/scion#12807): no new desktop is
 	// admitted, existing allocations are untouched.
 	ErrBrokerDraining = errors.New("runtime broker is draining; new desktops are refused")
+	// ErrMixedProviderConfig is returned when a broker mixes the exclusive
+	// ManagementProvider backend with SourceFactory, Binding or legacy Provider.
+	ErrMixedProviderConfig = errors.New("desktop broker configuration mixes management-only provider with legacy capture or provider settings")
+	// ErrManagementOnlyUnsupported is returned when a legacy capture/shortcut or
+	// unsupported lifecycle verb is invoked on a management-only broker.
+	ErrManagementOnlyUnsupported = errors.New("operation is not supported in management-only desktop mode")
 )
 
 // SourceFactory creates a CaptureSource for a newly provisioned desktop
@@ -70,6 +76,12 @@ type BrokerDesktopConfig struct {
 	// until Reconcile has compared the provider inventory with the Hub's
 	// durable records.
 	Provider Provider
+	// ManagementProvider, when set, selects exclusive management-only mode:
+	// zero broker capture source, zero SessionMultiplexer, zero viewer
+	// credentials or media listeners. It is mutually exclusive with
+	// SourceFactory, Binding and legacy Provider; mixed configurations fail
+	// closed before any provider I/O.
+	ManagementProvider ManagementProvider
 }
 
 // BrokerAllocation represents one live desktop allocation owned by a flat
@@ -80,10 +92,13 @@ type BrokerAllocation struct {
 	BrokerID     string
 	TargetID     string
 	Mux          *SessionMultiplexer
-	// ProjectID, Incarnation and Name bind the allocation to the Hub record
-	// that created it; management commands are scoped by them.
+	// ProjectID, Incarnation, OperationID, InstanceID and Name bind the
+	// allocation to the Hub record and immutable provider instance that
+	// created it; management commands are scoped by them.
 	ProjectID   string
 	Incarnation int64
+	OperationID string
+	InstanceID  string
 	Name        string
 	released    bool
 	// stopped marks a run ended by an authorized Stop: it has no multiplexer.
@@ -141,9 +156,10 @@ func (p *pendingAllocation) finish(alloc *BrokerAllocation, err error) {
 // Completion, failure and cleanup act only while the manager still holds this
 // exact claim, so a late cleanup can never clear a newer claim.
 type claim struct {
-	spec CreateSpec
-	pend *pendingAllocation
-	rec  *opRecord
+	spec                CreateSpec
+	pend                *pendingAllocation
+	rec                 *opRecord
+	inheritedUnresolved bool
 }
 
 // abortClaimLocked removes c's registrations and returns its slot, but only
@@ -195,6 +211,7 @@ func (m *BrokerDesktopManager) legacyClaimLocked(allocationID string) bool {
 type BrokerDesktopManager struct {
 	mu                 sync.Mutex
 	cfg                BrokerDesktopConfig
+	configErr          error
 	allocations        map[string]*BrokerAllocation  // keyed by allocationID
 	byDesktopID        map[string]*BrokerAllocation  // keyed by desktopID
 	pending            map[string]*pendingAllocation // in-flight creates keyed by desktopID
@@ -259,6 +276,10 @@ type BrokerDesktopManager struct {
 	// joinedPendingHook, when set (tests only), runs once a create has found
 	// an in-flight claim to share, just before it waits on that claim.
 	joinedPendingHook func()
+
+	// beforePublishHook, when set (tests only), runs in management-only Create
+	// after exact-instance Inspect succeeds and before taking m.mu to publish.
+	beforePublishHook func()
 }
 
 // NewBrokerDesktopManager creates a flat Runtime Broker desktop manager.
@@ -274,8 +295,13 @@ func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
 	if cfg.MaxDesktops <= 0 {
 		cfg.MaxDesktops = 4
 	}
+	var configErr error
+	if cfg.ManagementProvider != nil && (cfg.SourceFactory != nil || cfg.Binding != nil || cfg.Provider != nil) {
+		configErr = ErrMixedProviderConfig
+	}
 	return &BrokerDesktopManager{
 		cfg:                cfg,
+		configErr:          configErr,
 		allocations:        make(map[string]*BrokerAllocation),
 		byDesktopID:        make(map[string]*BrokerAllocation),
 		pending:            make(map[string]*pendingAllocation),
@@ -286,7 +312,7 @@ func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
 		allocationReleases: make(map[string]int),
 		intents:            make(map[string]map[uint64]struct{}),
 		settled:            make(map[string]struct{}),
-		reconciled:         cfg.Provider == nil,
+		reconciled:         configErr == nil && cfg.Provider == nil && cfg.ManagementProvider == nil,
 		quarantined:        make(map[string]*quarantinedAllocation),
 		fences:             make(map[string]*cmdFence),
 		allocLocks:         make(map[string]*sync.Mutex),
@@ -294,6 +320,10 @@ func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
 		touched:            make(map[string]uint64),
 		ambiguous:          make(map[string]struct{}),
 	}
+}
+
+func (m *BrokerDesktopManager) managementOnly() bool {
+	return m.configErr == nil && m.cfg.ManagementProvider != nil
 }
 
 // maxSettledDesktops bounds the settled set; beyond it the oldest entries
@@ -373,14 +403,18 @@ func (m *BrokerDesktopManager) SourceUnverified() bool {
 
 // SourceVerified reports whether the broker has a source provider whose
 // origin is verified. Without one it has nothing to show or attach.
+// Management-only mode has no broker capture source, so SourceVerified stays
+// false.
 func (m *BrokerDesktopManager) SourceVerified() bool {
-	return m.cfg.SourceFactory != nil && !m.SourceUnverified()
+	return m.configErr == nil && m.cfg.SourceFactory != nil && !m.SourceUnverified()
 }
 
-// HasIsolatedProvider reports whether a source provider is configured. A
-// manager without one refuses every allocation.
+// HasIsolatedProvider reports whether an isolated backend (capture source
+// factory or exclusive management-only provider) is configured. A manager
+// without one, or with a mixed invalid configuration, refuses every
+// allocation.
 func (m *BrokerDesktopManager) HasIsolatedProvider() bool {
-	return m.cfg.SourceFactory != nil
+	return m.configErr == nil && (m.cfg.SourceFactory != nil || m.cfg.ManagementProvider != nil)
 }
 
 // CheckEligibility verifies target support ∩ local opt-in for desktops.
@@ -491,6 +525,12 @@ func (m *BrokerDesktopManager) Create(ctx context.Context, spec CreateSpec) (*Br
 // desktop; a managed Create instead refuses a desktop that is already live or
 // in flight under a different operation or allocation.
 func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coalesceByDesktop bool) (*BrokerAllocation, error) {
+	if m.configErr != nil {
+		return nil, m.configErr
+	}
+	if m.managementOnly() && coalesceByDesktop {
+		return nil, fmt.Errorf("%w: legacy desktop-coalesced create is denied in management-only mode", ErrManagementOnlyUnsupported)
+	}
 	if !spec.valid() {
 		return nil, fmt.Errorf("%w: operation, allocation, desktop and project IDs are required", ErrOperationMismatch)
 	}
@@ -528,7 +568,7 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 	}
 	// Fail closed before any reservation: without an isolated provider the
 	// only remaining option would be the infrastructure host itself.
-	if m.cfg.SourceFactory == nil {
+	if !m.managementOnly() && m.cfg.SourceFactory == nil {
 		m.mu.Unlock()
 		return nil, ErrIsolatedProviderRequired
 	}
@@ -556,6 +596,7 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 			return pend.alloc, pend.err
 		}
 	}
+	var reuseSlot *slotClaim
 	if rec, ok := m.ops[spec.OperationID]; ok {
 		if !rec.spec.sameOperation(spec) {
 			m.mu.Unlock()
@@ -566,6 +607,12 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 			return nil, ErrAllocationReleased
 		}
 		if alloc, ok := m.allocations[spec.AllocationID]; ok {
+			if m.managementOnly() {
+				instanceID := alloc.InstanceID
+				mp := m.cfg.ManagementProvider
+				m.mu.Unlock()
+				return m.verifyExistingManagementAllocation(ctx, mp, alloc, instanceID, spec)
+			}
 			m.mu.Unlock()
 			return alloc, nil
 		}
@@ -576,6 +623,13 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 			}
 			<-pend.ready
 			return pend.alloc, pend.err
+		}
+		if m.managementOnly() {
+			if held, ok := m.slots[spec.AllocationID]; ok &&
+				held.projectID == spec.ProjectID && held.desktopID == spec.DesktopID &&
+				held.incarnation == spec.Incarnation && held.operationID == spec.OperationID {
+				reuseSlot = held
+			}
 		}
 	}
 	if owner, ok := m.allocOps[spec.AllocationID]; ok && owner != spec.OperationID {
@@ -598,7 +652,7 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 	// retry of an already accepted desktop still returns its allocation
 	// while every new reservation is refused, whichever of reserve or
 	// drain came first.
-	if m.draining {
+	if m.draining && reuseSlot == nil {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%w (broker=%s)", ErrBrokerDraining, m.cfg.BrokerID)
 	}
@@ -606,23 +660,40 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%w (broker=%s)", ErrInventoryAmbiguous, m.cfg.BrokerID)
 	}
-	if held, ok := m.slots[spec.AllocationID]; ok {
-		// A workload already holds this allocation's slot (a provider
-		// workload nobody attributed, for instance): it is not this create.
-		m.mu.Unlock()
-		return nil, fmt.Errorf("%w: allocation %s is already held by another workload (project %s, desktop %s)", ErrOperationMismatch, spec.AllocationID, held.projectID, held.desktopID)
+	if reuseSlot == nil {
+		if held, ok := m.slots[spec.AllocationID]; ok {
+			// A workload already holds this allocation's slot (a provider
+			// workload nobody attributed, for instance): it is not this create.
+			m.mu.Unlock()
+			return nil, fmt.Errorf("%w: allocation %s is already held by another workload (project %s, desktop %s)", ErrOperationMismatch, spec.AllocationID, held.projectID, held.desktopID)
+		}
+		if used := m.usedLocked(); used >= m.cfg.MaxDesktops {
+			m.mu.Unlock()
+			return nil, fmt.Errorf("%w (broker=%s, used=%d, max=%d)", ErrDesktopCapacityExhausted, m.cfg.BrokerID, used, m.cfg.MaxDesktops)
+		}
 	}
-	if used := m.usedLocked(); used >= m.cfg.MaxDesktops {
-		m.mu.Unlock()
-		return nil, fmt.Errorf("%w (broker=%s, used=%d, max=%d)", ErrDesktopCapacityExhausted, m.cfg.BrokerID, used, m.cfg.MaxDesktops)
+	// Atomically reserve (or reuse on exact-operation uncertain retry) the slot
+	// and insert an in-flight placeholder before releasing lock for startup.
+	// Record whether this claim inherited an unresolved slot before mutating it.
+	inheritedUnresolved := reuseSlot != nil
+	var slot *slotClaim
+	if reuseSlot != nil {
+		slot = reuseSlot
+		slot.kind = slotPending
+		slot.createUnresolved = true
+		m.touchLocked(spec.AllocationID)
+	} else {
+		slot = m.reserveSlotLocked(spec.AllocationID, spec.ProjectID, spec.DesktopID, spec.Incarnation, slotPending)
+		slot.operationID = spec.OperationID
+		if m.managementOnly() {
+			slot.createUnresolved = true
+		}
 	}
-	// Atomically reserve the slot and insert an in-flight placeholder before
-	// releasing lock for source startup.
-	slot := m.reserveSlotLocked(spec.AllocationID, spec.ProjectID, spec.DesktopID, spec.Incarnation, slotPending)
 	c := &claim{
-		spec: spec,
-		pend: &pendingAllocation{ready: make(chan struct{}), legacy: coalesceByDesktop, spec: spec, owner: slot.owner},
-		rec:  &opRecord{spec: spec, legacy: coalesceByDesktop},
+		spec:                spec,
+		pend:                &pendingAllocation{ready: make(chan struct{}), legacy: coalesceByDesktop, spec: spec, owner: slot.owner},
+		rec:                 &opRecord{spec: spec, legacy: coalesceByDesktop},
+		inheritedUnresolved: inheritedUnresolved,
 	}
 	m.pending[spec.DesktopID] = c.pend
 	m.pendingByAlloc[spec.AllocationID] = c.pend
@@ -631,9 +702,14 @@ func (m *BrokerDesktopManager) create(ctx context.Context, spec CreateSpec, coal
 	allocationID := spec.AllocationID
 	desktopID := spec.DesktopID
 	factory := m.cfg.SourceFactory
+	mgmtProvider := m.cfg.ManagementProvider
 	brokerID := m.cfg.BrokerID
 	targetID := m.cfg.TargetID
 	m.mu.Unlock()
+
+	if mgmtProvider != nil {
+		return m.completeManagementCreate(ctx, mgmtProvider, c, brokerID, targetID)
+	}
 
 	src, err := factory(ctx, desktopID, allocationID)
 	if err != nil {
@@ -763,6 +839,12 @@ func (m *BrokerDesktopManager) GetByDesktopID(desktopID string) (*BrokerAllocati
 // concurrent calls for the same allocationID return released=false, err=nil
 // and never release a slot twice.
 func (m *BrokerDesktopManager) DeleteAllocation(allocationID string) (released bool, err error) {
+	if m.configErr != nil {
+		return false, m.configErr
+	}
+	if m.managementOnly() {
+		return false, fmt.Errorf("%w: management-only deletion requires authenticated VerbDelete", ErrManagementOnlyUnsupported)
+	}
 	// Retire a bound source first and for every Delete, known allocation or
 	// not: after a broker restart the allocation is gone from memory but the
 	// console may still hold the deleted desktop's content. A failed marker
@@ -818,8 +900,10 @@ func (m *BrokerDesktopManager) Close() error {
 	for id, alloc := range m.allocations {
 		if !alloc.released {
 			alloc.released = true
-			m.tombstones[id] = tombstoneReleased
-			m.releaseSlotLocked(id)
+			if !m.managementOnly() {
+				m.tombstones[id] = tombstoneReleased
+				m.releaseSlotLocked(id)
+			}
 			toClose = append(toClose, alloc)
 		}
 		delete(m.allocations, id)
