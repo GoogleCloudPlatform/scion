@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagereservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -278,33 +279,342 @@ func TestDeleteRace_G_DuplicateDeleteAndDelayedRetryLeaveReplacementCharge(t *te
 	assert.Equal(t, []string{bID}, chargedDesktopIDs(t, env.st, env.broker.ID), "the replacement's charge is untouched")
 }
 
-// (h) The in-process admission lock: a DELETE started while the create is
-// between admission and the Attempted commit cannot complete until the create
-// has committed; the delete then owns a dispatched row and releases once.
-func TestDeleteRace_H_InProcessDeleteWaitsForAdmissionToCommit(t *testing.T) {
-	env := newIntentEnv(t, 4)
-	var delCode atomicInt
-	deleteDone := make(chan struct{})
-	var blocked bool
-	env.handler.SetAfterBudgetAdmitHook(func(_, id string) {
-		go func() {
-			delCode.set(env.deleteDesktopHTTP(t, id))
-			close(deleteDone)
-		}()
+// oneDesktopBudget admits one default desktop (1000m/2048MiB) while leaving
+// spare broker slots so budget exhaustion and reuse are isolated from slot
+// limits.
+func oneDesktopBudget() *store.BrokerDesktopBudget {
+	return &store.BrokerDesktopBudget{
+		AllocatableCPUMillis: 1000, AllocatableMemoryMiB: 2048,
+		AgentDefaultCPUMillis: 500, AgentDefaultMemoryMiB: 512, MaxDesktops: 10,
+	}
+}
+
+type desktopReservationPair struct {
+	cpuRowID  uuid.UUID
+	memRowID  uuid.UUID
+	cpuAmount int64
+	memAmount int64
+	cpuRelAt  *time.Time
+	memRelAt  *time.Time
+}
+
+func queryDesktopReservationPair(t *testing.T, env *intentEnv, desktopID string) desktopReservationPair {
+	t.Helper()
+	rows, err := env.client.UsageReservation.Query().
+		Where(usagereservation.ResourceID("desktop:" + desktopID)).
+		WithLimitDefinition().
+		All(context.Background())
+	require.NoError(t, err)
+	require.Len(t, rows, 2, "expected exact CPU+memory reservation pair for desktop %s", desktopID)
+
+	var pair desktopReservationPair
+	var sawCPU, sawMem bool
+	for _, r := range rows {
+		require.NotNil(t, r.Edges.LimitDefinition, "reservation %s missing limit_definition edge", r.ID)
+		switch r.Edges.LimitDefinition.Name {
+		case "broker_budget_cpu_millis":
+			pair.cpuRowID = r.ID
+			pair.cpuAmount = r.Reserved
+			pair.cpuRelAt = r.ReleasedAt
+			sawCPU = true
+		case "broker_budget_memory_mib":
+			pair.memRowID = r.ID
+			pair.memAmount = r.Reserved
+			pair.memRelAt = r.ReleasedAt
+			sawMem = true
+		default:
+			t.Fatalf("unexpected limit definition %q on reservation %s", r.Edges.LimitDefinition.Name, r.ID)
+		}
+	}
+	require.True(t, sawCPU && sawMem, "expected both CPU and memory reservation rows for desktop %s", desktopID)
+	return pair
+}
+
+func totalDesktopReservationRows(t *testing.T, env *intentEnv) int {
+	t.Helper()
+	n, err := env.client.UsageReservation.Query().
+		Where(usagereservation.ResourceIDHasPrefix("desktop:")).
+		Count(context.Background())
+	require.NoError(t, err)
+	return n
+}
+
+func (e *intentEnv) deleteDesktopWithBody(t *testing.T, id string) (int, map[string]any) {
+	t.Helper()
+	resp := e.doJSON(t, http.MethodDelete, "/api/v1/desktops/"+id, "owner-1", store.DesktopPrincipalHuman, nil)
+	status := resp.StatusCode
+	return status, decodeBody(t, resp)
+}
+
+func assertDeleteResponseFlags(t *testing.T, body map[string]any, wantCapacityReleased, wantAlreadyDeleted bool) {
+	t.Helper()
+	capVal, hasCap := body["capacity_released"]
+	require.True(t, hasCap, "response missing capacity_released key: %v", body["_raw"])
+	assert.Equal(t, wantCapacityReleased, capVal)
+	alreadyVal, hasAlready := body["already_deleted"]
+	require.True(t, hasAlready, "response missing already_deleted key: %v", body["_raw"])
+	assert.Equal(t, wantAlreadyDeleted, alreadyVal)
+}
+
+// waitForDeleteLockContender observes contender registration during exclusion
+// by waiting until the concurrent DELETE goroutine has registered its ref on
+// the per-desktop delete lock under deleteMu while admitAndMarkAttempted still
+// holds the lock, and confirms DELETE has not completed before release.
+func waitForDeleteLockContender(t *testing.T, h *Handlers, desktopID string, deleteDone <-chan struct{}) bool {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(1 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		h.deleteMu.Lock()
+		dl := h.deleteLocks[desktopID]
+		refs := 0
+		if dl != nil {
+			refs = dl.refs
+		}
+		h.deleteMu.Unlock()
+		if refs >= 2 {
+			select {
+			case <-deleteDone:
+				return false
+			default:
+				return true
+			}
+		}
 		select {
 		case <-deleteDone:
-			blocked = false
-		case <-time.After(300 * time.Millisecond):
-			blocked = true
+			return false
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for DELETE contender registration under deleteMu for desktop %s", desktopID)
+		case <-ticker.C:
 		}
+	}
+}
+
+// (h) The in-process admission lock: a DELETE started while the create is
+// between admission and the Attempted commit registers as a contender under
+// deleteMu and cannot proceed until the create commits Attempted and releases
+// the lock. Once the lock is released, broker arrival order between Create and
+// Delete determines the teardown outcome; both schedules are tested explicitly.
+func TestDeleteRace_H_InProcessDeleteWaitsForAdmissionToCommit(t *testing.T) {
+	t.Run("ScheduleA_CreateReachesBrokerBeforeDelete", func(t *testing.T) {
+		env := newIntentEnv(t, 4)
+
+		brokerCreateDone := make(chan struct{})
+		deleteEnteredTeardown := make(chan struct{})
+		var closeCreateOnce, closeTeardownOnce sync.Once
+		// Order broker registration before DeleteDesktop teardown while also
+		// ensuring MarkDesktopDeleting commits before advanceCreate's Running
+		// transition so the stale-success 410 path is deterministic.
+		env.fa.loseReply = func() error {
+			closeCreateOnce.Do(func() { close(brokerCreateDone) })
+			<-deleteEnteredTeardown
+			return nil
+		}
+		env.fa.beforeDelete = func(_ string) {
+			closeTeardownOnce.Do(func() { close(deleteEnteredTeardown) })
+			<-brokerCreateDone
+		}
+
+		var delStatus int
+		var delBody map[string]any
+		deleteDone := make(chan struct{})
+		var blocked bool
+		var desktopID string
+		var admittedPair desktopReservationPair
+
+		env.handler.SetAfterBudgetAdmitHook(func(_, id string) {
+			desktopID = id
+			admittedPair = queryDesktopReservationPair(t, env, id)
+			require.EqualValues(t, 1000, admittedPair.cpuAmount)
+			require.EqualValues(t, 2048, admittedPair.memAmount)
+			require.Nil(t, admittedPair.cpuRelAt)
+			require.Nil(t, admittedPair.memRelAt)
+
+			go func() {
+				delStatus, delBody = env.deleteDesktopWithBody(t, id)
+				close(deleteDone)
+			}()
+			blocked = waitForDeleteLockContender(t, env.handler, id, deleteDone)
+		})
+
+		createResp := env.create(t, "owner-1", CreateDesktopRequest{Name: "HA", RequestID: "req-ha"})
+		<-deleteDone
+		env.handler.SetAfterBudgetAdmitHook(nil)
+		env.fa.loseReply = nil
+		env.fa.beforeDelete = nil
+
+		createStatus := createResp.StatusCode
+		createBody := decodeBody(t, createResp)
+
+		assert.True(t, blocked, "DELETE registered as contender during admission-lock exclusion without completing early")
+		assert.Equal(t, http.StatusOK, delStatus)
+		assertDeleteResponseFlags(t, delBody, true, false)
+		assert.Equal(t, http.StatusGone, createStatus)
+		assert.Equal(t, ErrCodeDesktopDeleted, errCode(createBody))
+
+		d, err := env.st.GetDesktop(context.Background(), desktopID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DesktopStatusDeleted, d.Status)
+		assert.True(t, d.CapacityReleased)
+
+		assert.Equal(t, budgetCounts{1, 1, 0}, env.budget(), "released exactly once")
+		finalPair := queryDesktopReservationPair(t, env, desktopID)
+		assert.Equal(t, admittedPair.cpuRowID, finalPair.cpuRowID)
+		assert.Equal(t, admittedPair.memRowID, finalPair.memRowID)
+		assert.NotNil(t, finalPair.cpuRelAt, "CPU reservation row stamped released")
+		assert.NotNil(t, finalPair.memRelAt, "memory reservation row stamped released")
 	})
-	resp := env.create(t, "owner-1", CreateDesktopRequest{Name: "H", RequestID: "req-h"})
-	env.handler.SetAfterBudgetAdmitHook(nil)
-	<-deleteDone
-	_ = resp.Body.Close()
-	assert.True(t, blocked, "the delete waited for the admission lock instead of interleaving")
-	assert.Equal(t, http.StatusOK, delCode.get())
-	assert.Equal(t, budgetCounts{1, 1, 0}, env.budget(), "released exactly once")
+
+	t.Run("ScheduleB_DeleteReachesBrokerBeforeCreate", func(t *testing.T) {
+		// One-desktop budget with spare broker slots (maxDesktops=4) isolates
+		// budget retention and reuse from broker slot limits.
+		env := newIntentEnv(t, 4)
+		env.putBrokerSettings(t, env.broker.ID, oneDesktopBudget(), false)
+
+		var delStatus int
+		var delBody map[string]any
+		deleteDone := make(chan struct{})
+		var blocked bool
+		var desktopID string
+		var admittedPair desktopReservationPair
+
+		env.handler.SetAfterBudgetAdmitHook(func(_, id string) {
+			desktopID = id
+			admittedPair = queryDesktopReservationPair(t, env, id)
+			require.EqualValues(t, 1000, admittedPair.cpuAmount)
+			require.EqualValues(t, 2048, admittedPair.memAmount)
+			require.Nil(t, admittedPair.cpuRelAt)
+			require.Nil(t, admittedPair.memRelAt)
+
+			go func() {
+				delStatus, delBody = env.deleteDesktopWithBody(t, id)
+				close(deleteDone)
+			}()
+			blocked = waitForDeleteLockContender(t, env.handler, id, deleteDone)
+		})
+
+		env.fa.beforeSend = func(_ desktop.CreateSpec) {
+			// Hold CreateDesktop until DELETE finishes MarkDesktopDeleting and
+			// teardown (tombstoneCancelled + AllocationUnknown -> 503).
+			<-deleteDone
+		}
+
+		createResp := env.create(t, "owner-1", CreateDesktopRequest{Name: "HB", RequestID: "req-hb"})
+		<-deleteDone
+		// Clear first-request hooks before B2/B3 follow-up requests.
+		env.handler.SetAfterBudgetAdmitHook(nil)
+		env.fa.beforeSend = nil
+
+		createStatus := createResp.StatusCode
+		createBody := decodeBody(t, createResp)
+
+		// Step B1: initial Delete (503) + refused Create (410) conservatively
+		// retain the exact admission-captured reservation pair.
+		assert.True(t, blocked, "DELETE registered as contender during admission-lock exclusion without completing early")
+		assert.Equal(t, http.StatusServiceUnavailable, delStatus)
+		assert.Equal(t, "broker_absence_unconfirmed", errCode(delBody))
+		assert.Equal(t, http.StatusGone, createStatus)
+		assert.Equal(t, ErrCodeDesktopDeleted, errCode(createBody))
+
+		d, err := env.st.GetDesktop(context.Background(), desktopID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DesktopStatusDeleting, d.Status)
+		assert.Equal(t, store.DesktopDispatchAttempted, d.DispatchState)
+		assert.False(t, d.CapacityReleased)
+		assert.True(t, d.Quarantined)
+
+		assert.Equal(t, budgetCounts{1, 0, 1}, env.budget(), "charge conservatively retained while broker presence is unknown")
+		pairB1 := queryDesktopReservationPair(t, env, desktopID)
+		assert.Equal(t, admittedPair.cpuRowID, pairB1.cpuRowID)
+		assert.Equal(t, admittedPair.memRowID, pairB1.memRowID)
+		assert.Nil(t, pairB1.cpuRelAt, "CPU reservation retained after ErrAllocationReleased")
+		assert.Nil(t, pairB1.memRelAt, "memory reservation retained after ErrAllocationReleased")
+
+		dispatchesBeforeB2 := env.effects(t).dispatches
+		rowsBeforeB2 := totalDesktopReservationRows(t, env)
+		require.Equal(t, 2, rowsBeforeB2)
+
+		// Step B2: retry DELETE while presence remains AllocationUnknown stays
+		// 503 with the same pair unreleased; a distinct Create is denied with
+		// 409 desktop_budget_exhausted, zero new dispatches, and zero new rows.
+		retryStatus, retryBody := env.deleteDesktopWithBody(t, desktopID)
+		assert.Equal(t, http.StatusServiceUnavailable, retryStatus)
+		assert.Equal(t, "broker_absence_unconfirmed", errCode(retryBody))
+
+		dRetry, err := env.st.GetDesktop(context.Background(), desktopID)
+		require.NoError(t, err)
+		assert.False(t, dRetry.CapacityReleased)
+
+		pairB2 := queryDesktopReservationPair(t, env, desktopID)
+		assert.Equal(t, admittedPair.cpuRowID, pairB2.cpuRowID)
+		assert.Equal(t, admittedPair.memRowID, pairB2.memRowID)
+		assert.Nil(t, pairB2.cpuRelAt)
+		assert.Nil(t, pairB2.memRelAt)
+
+		deniedResp := env.create(t, "owner-1", CreateDesktopRequest{Name: "HB-Denied", RequestID: "req-hb-denied"})
+		deniedStatus := deniedResp.StatusCode
+		deniedBody := decodeBody(t, deniedResp)
+		assert.Equal(t, http.StatusConflict, deniedStatus)
+		assert.Equal(t, "desktop_budget_exhausted", errCode(deniedBody))
+		assert.Equal(t, dispatchesBeforeB2, env.effects(t).dispatches, "denied create must not dispatch to broker")
+		assert.Equal(t, rowsBeforeB2, totalDesktopReservationRows(t, env), "denied create must not insert reservation rows")
+		assert.Equal(t, budgetCounts{1, 0, 1}, env.budget())
+
+		// Step B3: controlled inspection-only exact-absence settlement via the
+		// existing absenceFor fixture (no fabricated broker release). Supplying
+		// AllocationAbsent here proves Hub handling of an authoritative absence
+		// signal only; actual broker/provider recovery to authoritative absence
+		// remains outside this fixture's scope.
+		env.fa.absenceFor.Store(d.AllocationID)
+
+		settleStatus, settleBody := env.deleteDesktopWithBody(t, desktopID)
+		assert.Equal(t, http.StatusOK, settleStatus)
+		assertDeleteResponseFlags(t, settleBody, false, false)
+
+		dSettled, err := env.st.GetDesktop(context.Background(), desktopID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DesktopStatusDeleted, dSettled.Status)
+		assert.True(t, dSettled.CapacityReleased)
+		assert.Equal(t, budgetCounts{1, 1, 0}, env.budget(), "released exactly once on supplied AllocationAbsent")
+
+		pairB3 := queryDesktopReservationPair(t, env, desktopID)
+		assert.Equal(t, admittedPair.cpuRowID, pairB3.cpuRowID)
+		assert.Equal(t, admittedPair.memRowID, pairB3.memRowID)
+		require.NotNil(t, pairB3.cpuRelAt)
+		require.NotNil(t, pairB3.memRelAt)
+		cpuReleasedAt := *pairB3.cpuRelAt
+		memReleasedAt := *pairB3.memRelAt
+
+		// Idempotent replay DELETE after settlement.
+		replayStatus, replayBody := env.deleteDesktopWithBody(t, desktopID)
+		assert.Equal(t, http.StatusOK, replayStatus)
+		assertDeleteResponseFlags(t, replayBody, false, true)
+		assert.Equal(t, budgetCounts{1, 1, 0}, env.budget())
+		pairReplay := queryDesktopReservationPair(t, env, desktopID)
+		assert.Equal(t, admittedPair.cpuRowID, pairReplay.cpuRowID)
+		assert.Equal(t, admittedPair.memRowID, pairReplay.memRowID)
+		require.NotNil(t, pairReplay.cpuRelAt)
+		require.NotNil(t, pairReplay.memRelAt)
+		assert.True(t, pairReplay.cpuRelAt.Equal(cpuReleasedAt), "replay DELETE must not mutate CPU ReleasedAt")
+		assert.True(t, pairReplay.memRelAt.Equal(memReleasedAt), "replay DELETE must not mutate memory ReleasedAt")
+
+		// Fresh distinct Create succeeds immediately with a new reservation pair.
+		reuseResp := env.create(t, "owner-1", CreateDesktopRequest{Name: "HB-Reuse", RequestID: "req-hb-reuse"})
+		reuseStatus := reuseResp.StatusCode
+		reuseBody := decodeBody(t, reuseResp)
+		require.Equal(t, http.StatusCreated, reuseStatus, "body: %v", reuseBody["_raw"])
+		reuseID := stringID(t, reuseBody)
+
+		reusePair := queryDesktopReservationPair(t, env, reuseID)
+		assert.NotEqual(t, admittedPair.cpuRowID, reusePair.cpuRowID)
+		assert.NotEqual(t, admittedPair.memRowID, reusePair.memRowID)
+		assert.Nil(t, reusePair.cpuRelAt)
+		assert.Nil(t, reusePair.memRelAt)
+		assert.Equal(t, budgetCounts{2, 1, 1}, env.budget())
+	})
 }
 
 type atomicInt struct {

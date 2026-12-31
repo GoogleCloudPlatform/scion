@@ -73,13 +73,14 @@ func bigBudget() *store.BrokerDesktopBudget {
 // and counts dispatches.
 type faultAdapter struct {
 	BrokerAdapter
-	creates     atomic.Int64
-	beforeSend  func(spec desktop.CreateSpec)
-	loseReply   func() error // called after the broker really created; non-nil error replaces the reply
-	deleteErr   atomic.Pointer[error]
-	absenceFor  atomic.Value // string allocation id the provider authoritatively confirms absent
-	deleteCalls atomic.Int64
-	onPlacement func(desktopID string) // runs before the placement intent is registered
+	creates      atomic.Int64
+	beforeSend   func(spec desktop.CreateSpec)
+	beforeDelete func(allocationID string)
+	loseReply    func() error // called after the broker really created; non-nil error replaces the reply
+	deleteErr    atomic.Pointer[error]
+	absenceFor   atomic.Value // string allocation id the provider authoritatively confirms absent
+	deleteCalls  atomic.Int64
+	onPlacement  func(desktopID string) // runs before the placement intent is registered
 }
 
 func (f *faultAdapter) CreateDesktop(ctx context.Context, brokerID, targetID string, spec desktop.CreateSpec) (string, error) {
@@ -98,6 +99,9 @@ func (f *faultAdapter) CreateDesktop(ctx context.Context, brokerID, targetID str
 
 func (f *faultAdapter) DeleteDesktop(ctx context.Context, brokerID, allocationID string) (bool, error) {
 	f.deleteCalls.Add(1)
+	if f.beforeDelete != nil {
+		f.beforeDelete(allocationID)
+	}
 	if e := f.deleteErr.Load(); e != nil {
 		return false, *e
 	}
