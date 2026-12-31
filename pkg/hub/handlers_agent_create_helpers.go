@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -3494,6 +3495,32 @@ func agentGCPIdentityBlocked(agent *store.Agent) bool {
 	return agent.AppliedConfig.GCPIdentity.MetadataMode == store.GCPMetadataModeBlock
 }
 
+// colocatedHostCredentialFileNames returns the secret names of shipped
+// harness-declared host credential files present on this host when the start
+// targets an eligible co-located workstation broker and use_host_credentials
+// is enabled. For hosted hubs, dev-auth-off hubs, remote brokers, unassigned
+// brokers, or when use_host_credentials is off or unreadable, it returns nil.
+func colocatedHostCredentialFileNames(s *Server, agent *store.Agent, authMeta *config.HarnessAuthMetadata) map[string]struct{} {
+	if s == nil || agent == nil || authMeta == nil {
+		return nil
+	}
+	if !config.HostCredentialsEligible(!s.config.Workstation, s.config.DevAuthToken != "") {
+		return nil
+	}
+	if !s.isEmbeddedBroker(agent.RuntimeBrokerID) {
+		return nil
+	}
+	globalDir, err := config.GetGlobalDir()
+	if err != nil || !config.UseHostCredentials(globalDir) {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	return harness.InjectableHostCredentialFileNames(authMeta, home)
+}
+
 // hasRequiredAuthCredentials checks whether the required auth environment
 // variables and file secrets for the given harness type are available in the
 // agent's env, or in the hub's env/secret stores (user and project scopes).
@@ -3501,11 +3528,14 @@ func agentGCPIdentityBlocked(agent *store.Agent) bool {
 // When authMeta is non-nil (config-driven harness), file requirements from
 // required_files are also evaluated. Files marked with
 // SkippedWhenGCPServiceAccountAssigned are treated as satisfied when
-// agentGCPCredentialsAvailable reports GCP credentials for the agent.
+// agentGCPCredentialsAvailable reports GCP credentials for the agent. On an
+// eligible co-located workstation start, shipped harness-declared host login
+// files (excluding gcloud-adc) also satisfy their required_files entries.
 func (s *Server) hasRequiredAuthCredentials(ctx context.Context, agent *store.Agent, harnessType string, authMeta *config.HarnessAuthMetadata) (bool, error) {
 	// One owner material chain verdict for the whole probe: every hasAnyKey
 	// call below decides the agent's chain on it.
 	ctx = withOwnerChainMemo(ctx)
+	hostCredFiles := colocatedHostCredentialFileNames(s, agent, authMeta)
 	// When authMeta defines auth types and no explicit type was selected,
 	// check ALL config-defined auth types and return true if ANY is fully
 	// satisfiable. This prevents the compiled default (api-key) from
@@ -3516,7 +3546,7 @@ func (s *Server) hasRequiredAuthCredentials(ctx context.Context, agent *store.Ag
 			return false, err
 		}
 		for authType := range authMeta.Types {
-			satisfied, err := s.isAuthTypeSatisfied(ctx, agent, authMeta, authType, gcpSAAssigned)
+			satisfied, err := isAuthTypeSatisfiedWithHostFiles(s, ctx, agent, authMeta, authType, gcpSAAssigned, hostCredFiles)
 			if err != nil {
 				return false, err
 			}
@@ -3550,6 +3580,11 @@ func (s *Server) hasRequiredAuthCredentials(ctx context.Context, agent *store.Ag
 		}
 		fileSecrets := harness.RequiredAuthSecretsFromConfig(authMeta, agent.AppliedConfig.HarnessAuth, gcpSAAssigned)
 		for _, fs := range fileSecrets {
+			if fs.Key != "" {
+				if _, ok := hostCredFiles[fs.Key]; ok {
+					continue
+				}
+			}
 			keys := append([]string{fs.Key}, fs.AlternativeEnvKeys...)
 			found, err := s.hasAnyKey(ctx, agent, keys)
 			if err != nil {
@@ -3576,6 +3611,10 @@ func (s *Server) hasRequiredAuthCredentials(ctx context.Context, agent *store.Ag
 // runtime by the broker's resolveAuthEnvOverlay from settings.yaml or GCP
 // metadata — credentials the Hub cannot see at preflight time (#1165).
 func (s *Server) isAuthTypeSatisfied(ctx context.Context, agent *store.Agent, authMeta *config.HarnessAuthMetadata, authType string, gcpSAAssigned bool) (bool, error) {
+	return isAuthTypeSatisfiedWithHostFiles(s, ctx, agent, authMeta, authType, gcpSAAssigned, nil)
+}
+
+func isAuthTypeSatisfiedWithHostFiles(s *Server, ctx context.Context, agent *store.Agent, authMeta *config.HarnessAuthMetadata, authType string, gcpSAAssigned bool, hostCredFiles map[string]struct{}) (bool, error) {
 	if authMeta == nil {
 		return false, nil
 	}
@@ -3616,6 +3655,11 @@ func (s *Server) isAuthTypeSatisfied(ctx context.Context, agent *store.Agent, au
 		for _, f := range t.RequiredFiles {
 			if f.SkippedWhenGCPServiceAccountAssigned && gcpSAAssigned {
 				continue
+			}
+			if f.Name != "" {
+				if _, ok := hostCredFiles[f.Name]; ok {
+					continue
+				}
 			}
 			keys := []string{f.Name}
 			keys = append(keys, f.AlternativeEnvKeys...)

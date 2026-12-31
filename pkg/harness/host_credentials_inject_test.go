@@ -38,6 +38,7 @@ func TestShippedRequiredFiles_IncludesHarnessLoginFiles(t *testing.T) {
 		{"CLAUDE_AUTH", "ClaudeAuthFile", ".claude/.credentials.json"},
 		{"CODEX_AUTH", "CodexAuthFile", ".codex/auth.json"},
 		{"GEMINI_OAUTH_CREDS", "OAuthCreds", ".gemini/oauth_creds.json"},
+		{"AGY_TOKEN", "AntigravityAuthFile", ".gemini/antigravity-cli/antigravity-oauth-token"},
 	} {
 		if _, ok := set[want]; !ok {
 			t.Errorf("shipped required files missing %+v", want)
@@ -298,4 +299,72 @@ func TestReadInjectableHostCredentialFile_FIFODoesNotBlock(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("reading a FIFO blocked")
 	}
+}
+
+func TestInjectableHostCredentialFiles_AntigravityOAuthToken(t *testing.T) {
+	home := t.TempDir()
+	p := writeHomeFile(t, home, "/.gemini/antigravity-cli/antigravity-oauth-token")
+	meta := loadAuthMetaFromHarness(t, "antigravity")
+
+	got := InjectableHostCredentialFiles(meta, home)
+	if len(got) != 1 || got[0].Name != "AGY_TOKEN" || got[0].Field != "AntigravityAuthFile" {
+		t.Fatalf("InjectableHostCredentialFiles = %+v, want AGY_TOKEN / AntigravityAuthFile", got)
+	}
+	want, _ := filepath.EvalSymlinks(p)
+	if got[0].Path != want {
+		t.Fatalf("Path = %q, want resolved %q", got[0].Path, want)
+	}
+
+	detected := AutoDetectAuthType(meta, map[string]struct{}{"AGY_TOKEN": {}}, nil, false)
+	if detected != "oauth-token" {
+		t.Fatalf("AutoDetectAuthType(AGY_TOKEN file) = %q, want %q", detected, "oauth-token")
+	}
+}
+
+func TestInjectableHostCredentialFileNames(t *testing.T) {
+	t.Run("includes shipped login file and skips gcloud-adc", func(t *testing.T) {
+		home := t.TempDir()
+		writeHomeFile(t, home, "/.gemini/antigravity-cli/antigravity-oauth-token")
+		writeHomeFile(t, home, "/.config/gcloud/application_default_credentials.json")
+		meta := loadAuthMetaFromHarness(t, "antigravity")
+
+		names := InjectableHostCredentialFileNames(meta, home)
+		if _, ok := names["AGY_TOKEN"]; !ok || len(names) != 1 {
+			t.Fatalf("InjectableHostCredentialFileNames = %v, want only AGY_TOKEN", names)
+		}
+	})
+
+	t.Run("skips oversized file", func(t *testing.T) {
+		home := t.TempDir()
+		p := writeHomeFile(t, home, "/.claude/.credentials.json")
+		if err := os.WriteFile(p, make([]byte, maxHostCredentialFileSize+1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if names := InjectableHostCredentialFileNames(shippedClaudeAuthMeta(t), home); names != nil {
+			t.Fatalf("InjectableHostCredentialFileNames = %v, want nil for oversized file", names)
+		}
+	})
+
+	t.Run("copilot settings-only file excluded, token file included", func(t *testing.T) {
+		meta := loadAuthMetaFromHarness(t, "copilot")
+
+		homeSettingsOnly := t.TempDir()
+		p := writeHomeFile(t, homeSettingsOnly, "/.copilot/config.json")
+		if err := os.WriteFile(p, []byte(`{"trusted_folders":["/src"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if names := InjectableHostCredentialFileNames(meta, homeSettingsOnly); names != nil {
+			t.Fatalf("settings-only copilot config: got %v, want nil", names)
+		}
+
+		homeWithToken := t.TempDir()
+		p = writeHomeFile(t, homeWithToken, "/.copilot/config.json")
+		if err := os.WriteFile(p, []byte(`{"copilot_tokens":{"https://github.com:octo":"tok"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		names := InjectableHostCredentialFileNames(meta, homeWithToken)
+		if _, ok := names["COPILOT_CONFIG"]; !ok || len(names) != 1 {
+			t.Fatalf("token copilot config: got %v, want only COPILOT_CONFIG", names)
+		}
+	})
 }

@@ -269,3 +269,63 @@ func TestInjectHostCredentialFiles_CopilotConfigSignIn(t *testing.T) {
 		})
 	}
 }
+
+func shippedHarnessAuthMeta(t *testing.T, harnessName string) *config.HarnessAuthMetadata {
+	t.Helper()
+	data, err := fs.ReadFile(harnessesEmbed.FS, harnessName+"/config.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := config.ParseHarnessConfigYAML(data)
+	if err != nil || entry.Auth == nil {
+		t.Fatalf("parse %s config: %v", harnessName, err)
+	}
+	return entry.Auth
+}
+
+// TestInjectHostCredentialFiles_AntigravityOAuthToken verifies that the
+// shipped Antigravity harness config declares AGY_TOKEN with a field and
+// autodetect.files entry so an eligible co-located workstation start discovers,
+// ships, overlays, and autodetects the OAuth token file, while an ineligible
+// start (HostCredentialFiles=false) injects nothing.
+func TestInjectHostCredentialFiles_AntigravityOAuthToken(t *testing.T) {
+	meta := shippedHarnessAuthMeta(t, "antigravity")
+	home := t.TempDir()
+	tokenPath := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	if err := os.MkdirAll(filepath.Dir(tokenPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const tokenJSON = `{"refresh_token":"placeholder-refresh-token"}`
+	if err := os.WriteFile(tokenPath, []byte(tokenJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("eligible workstation start ships and autodetects AGY_TOKEN", func(t *testing.T) {
+		opts := &api.StartOptions{BrokerMode: true, HostCredentialFiles: true}
+		injected := injectHostCredentialFiles(opts, meta, home)
+		want := []api.ResolvedSecret{{
+			Name:   "AGY_TOKEN",
+			Type:   "file",
+			Target: "~/.gemini/antigravity-cli/antigravity-oauth-token",
+			Value:  tokenJSON,
+			Source: "runtime_broker",
+		}}
+		if !reflect.DeepEqual(injected, []string{"AGY_TOKEN"}) || !reflect.DeepEqual(opts.ResolvedSecrets, want) {
+			t.Fatalf("injected = %v, ResolvedSecrets = %+v", injected, opts.ResolvedSecrets)
+		}
+
+		var auth api.AuthConfig
+		harness.OverlayFileSecrets(&auth, opts.ResolvedSecrets, meta)
+		autoDetectAuthSelectedType(&auth, meta, opts)
+		if auth.SelectedType != "oauth-token" || auth.Files["AntigravityAuthFile"] != "~/.gemini/antigravity-cli/antigravity-oauth-token" {
+			t.Fatalf("auth = %+v, want SelectedType=oauth-token and AntigravityAuthFile", auth)
+		}
+	})
+
+	t.Run("ineligible start does not ship host token", func(t *testing.T) {
+		opts := &api.StartOptions{BrokerMode: true, HostCredentialFiles: false}
+		if injected := injectHostCredentialFiles(opts, meta, home); injected != nil || opts.ResolvedSecrets != nil {
+			t.Fatalf("expected nothing injected, got %v / %+v", injected, opts.ResolvedSecrets)
+		}
+	})
+}

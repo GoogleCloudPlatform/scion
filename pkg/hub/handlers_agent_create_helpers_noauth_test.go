@@ -19,11 +19,16 @@ package hub
 import (
 	"context"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	harnessesEmbed "github.com/GoogleCloudPlatform/scion/harnesses"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -461,4 +466,245 @@ func TestHasRequiredAuthCredentials_ExplicitBlockIgnoresProjectSA(t *testing.T) 
 			}
 		})
 	}
+}
+
+func loadShippedHarnessAuthMetaForNoAuthTest(t *testing.T, harnessName string) *config.HarnessAuthMetadata {
+	t.Helper()
+	data, err := fs.ReadFile(harnessesEmbed.FS, harnessName+"/config.yaml")
+	if err != nil {
+		t.Fatalf("read embedded %s/config.yaml: %v", harnessName, err)
+	}
+	entry, err := config.ParseHarnessConfigYAML(data)
+	if err != nil || entry.Auth == nil {
+		t.Fatalf("parse embedded %s/config.yaml: %v", harnessName, err)
+	}
+	return entry.Auth
+}
+
+func writeTestHomeFile(t *testing.T, home, rel, content string) {
+	t.Helper()
+	p := filepath.Join(home, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(p), err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", p, err)
+	}
+}
+
+// TestAutoNoAuthFallback_ColocatedWorkstationHostLoginFiles verifies that the
+// Hub's auto no-auth fallback (resolveDerivedConfig -> hasRequiredAuthCredentials)
+// treats a shipped harness's declared host login file as a credential ONLY on
+// an eligible co-located workstation start, and leaves hosted, remote-broker,
+// dev-auth-off, use_host_credentials=false, malformed-settings, non-shipped,
+// and gcloud-adc paths unchanged.
+func TestAutoNoAuthFallback_ColocatedWorkstationHostLoginFiles(t *testing.T) {
+	ctx := context.Background()
+	embeddedBrokerID := tid("embedded-broker")
+	remoteBrokerID := tid("remote-broker")
+
+	newServer := func(t *testing.T, workstation, devAuth bool) (*Server, store.Store, *store.Project) {
+		t.Helper()
+		s, err := newTestStore(t, ":memory:")
+		if err != nil {
+			t.Fatalf("newTestStore: %v", err)
+		}
+		cfg := testServerConfig()
+		cfg.Workstation = workstation
+		if !devAuth {
+			cfg.DevAuthToken = ""
+		}
+		srv, memStore := testServerWithStoreConfig(t, s, cfg)
+		srv.SetEmbeddedBrokerID(embeddedBrokerID)
+		project := &store.Project{
+			ID:   tid("proj-host-login"),
+			Name: "host-login-project",
+			Slug: "host-login-project",
+		}
+		if err := memStore.CreateProject(ctx, project); err != nil {
+			t.Fatalf("CreateProject: %v", err)
+		}
+		return srv, memStore, project
+	}
+
+	registerDropToShellHC := func(t *testing.T, memStore store.Store, slug, harnessName string, authMeta *config.HarnessAuthMetadata) {
+		t.Helper()
+		if err := memStore.CreateHarnessConfig(ctx, &store.HarnessConfig{
+			ID:      tid("hc-" + slug),
+			Name:    slug,
+			Slug:    slug,
+			Harness: harnessName,
+			Scope:   store.HarnessConfigScopeGlobal,
+			Status:  store.HarnessConfigStatusActive,
+			Config: &store.HarnessConfigData{
+				Harness:        harnessName,
+				NoAuthBehavior: "drop-to-shell",
+				AuthMeta:       authMeta,
+			},
+		}); err != nil {
+			t.Fatalf("CreateHarnessConfig(%s): %v", slug, err)
+		}
+	}
+
+	runFallback := func(t *testing.T, srv *Server, project *store.Project, hcSlug, brokerID string) *store.Agent {
+		t.Helper()
+		agent := &store.Agent{
+			ID:              tid("agent-" + hcSlug),
+			Name:            "agent-" + hcSlug,
+			Slug:            "agent-" + hcSlug,
+			OwnerID:         tid("user-1"),
+			ProjectID:       project.ID,
+			RuntimeBrokerID: brokerID,
+			AppliedConfig: &store.AgentAppliedConfig{
+				HarnessConfig: hcSlug,
+			},
+		}
+		if err := srv.resolveDerivedConfig(ctx, agent, project, nil); err != nil {
+			t.Fatalf("resolveDerivedConfig: %v", err)
+		}
+		return agent
+	}
+
+	t.Run("eligible co-located workstation skips no-auth fallback when host login file exists", func(t *testing.T) {
+		for _, tc := range []struct {
+			harnessName string
+			relPath     string
+			content     string
+		}{
+			{"antigravity", filepath.Join(".gemini", "antigravity-cli", "antigravity-oauth-token"), `{"refresh_token":"placeholder"}`},
+			{"claude", filepath.Join(".claude", ".credentials.json"), `{"oauth":"placeholder"}`},
+			{"codex", filepath.Join(".codex", "auth.json"), `{"token":"placeholder"}`},
+			{"copilot", filepath.Join(".copilot", "config.json"), `{"copilot_tokens":{"https://github.com:octo":"placeholder"}}`},
+		} {
+			t.Run(tc.harnessName, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				writeTestHomeFile(t, home, tc.relPath, tc.content)
+
+				srv, memStore, project := newServer(t, true, true)
+				registerDropToShellHC(t, memStore, tc.harnessName, tc.harnessName, loadShippedHarnessAuthMetaForNoAuthTest(t, tc.harnessName))
+
+				agent := runFallback(t, srv, project, tc.harnessName, embeddedBrokerID)
+				if agent.AppliedConfig.NoAuth {
+					t.Errorf("NoAuth = true, want false when host login file %s exists on eligible co-located workstation", tc.relPath)
+				}
+				if agent.AppliedConfig.HarnessAuth != "" {
+					t.Errorf("HarnessAuth = %q, want empty", agent.AppliedConfig.HarnessAuth)
+				}
+			})
+		}
+	})
+
+	t.Run("eligible co-located workstation falls back to no-auth when host login file is absent", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+
+		srv, memStore, project := newServer(t, true, true)
+		registerDropToShellHC(t, memStore, "claude", "claude", loadShippedHarnessAuthMetaForNoAuthTest(t, "claude"))
+
+		agent := runFallback(t, srv, project, "claude", embeddedBrokerID)
+		if !agent.AppliedConfig.NoAuth || agent.AppliedConfig.HarnessAuth != harness.AuthTypeNone {
+			t.Errorf("got NoAuth=%v HarnessAuth=%q, want true / %q", agent.AppliedConfig.NoAuth, agent.AppliedConfig.HarnessAuth, harness.AuthTypeNone)
+		}
+	})
+
+	t.Run("eligible co-located workstation falls back to no-auth for copilot settings-only file", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		writeTestHomeFile(t, home, filepath.Join(".copilot", "config.json"), `{"trusted_folders":["/src"],"logged_in_users":[{"host":"https://github.com","login":"octo"}]}`)
+
+		srv, memStore, project := newServer(t, true, true)
+		registerDropToShellHC(t, memStore, "copilot", "copilot", loadShippedHarnessAuthMetaForNoAuthTest(t, "copilot"))
+
+		agent := runFallback(t, srv, project, "copilot", embeddedBrokerID)
+		if !agent.AppliedConfig.NoAuth || agent.AppliedConfig.HarnessAuth != harness.AuthTypeNone {
+			t.Errorf("got NoAuth=%v HarnessAuth=%q, want true / %q for settings-only copilot config", agent.AppliedConfig.NoAuth, agent.AppliedConfig.HarnessAuth, harness.AuthTypeNone)
+		}
+	})
+
+	t.Run("ineligible starts still fall back to no-auth even when host login file exists", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			workstation bool
+			devAuth     bool
+			brokerID    string
+			settings    string
+		}{
+			{"hosted mode", false, true, embeddedBrokerID, ""},
+			{"hosted mode without dev auth", false, false, embeddedBrokerID, ""},
+			{"workstation without dev auth", true, false, embeddedBrokerID, ""},
+			{"remote broker", true, true, remoteBrokerID, ""},
+			{"unassigned broker", true, true, "", ""},
+			{"use_host_credentials false", true, true, embeddedBrokerID, "schema_version: \"1\"\nuse_host_credentials: false\n"},
+			{"malformed settings fails closed", true, true, embeddedBrokerID, ":\x00invalid: [yaml"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				writeTestHomeFile(t, home, filepath.Join(".claude", ".credentials.json"), `{"oauth":"placeholder"}`)
+				if tc.settings != "" {
+					writeTestHomeFile(t, home, filepath.Join(".scion", "settings.yaml"), tc.settings)
+				}
+
+				srv, memStore, project := newServer(t, tc.workstation, tc.devAuth)
+				registerDropToShellHC(t, memStore, "claude", "claude", loadShippedHarnessAuthMetaForNoAuthTest(t, "claude"))
+
+				agent := runFallback(t, srv, project, "claude", tc.brokerID)
+				if !agent.AppliedConfig.NoAuth || agent.AppliedConfig.HarnessAuth != harness.AuthTypeNone {
+					t.Errorf("%s: got NoAuth=%v HarnessAuth=%q, want true / %q", tc.name, agent.AppliedConfig.NoAuth, agent.AppliedConfig.HarnessAuth, harness.AuthTypeNone)
+				}
+			})
+		}
+	})
+
+	t.Run("non-shipped arbitrary host file does not satisfy fallback", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		writeTestHomeFile(t, home, filepath.Join(".ssh", "id_ed25519"), "PRIVATE KEY")
+
+		customMeta := &config.HarnessAuthMetadata{
+			Types: map[string]api.HarnessAuthTypeMetadata{
+				"auth-file": {
+					RequiredFiles: []api.HarnessAuthFileRequirement{
+						{Name: "SSH_KEY", Type: "file", Field: "SSHKeyFile", TargetSuffix: "/.ssh/id_ed25519"},
+					},
+				},
+			},
+		}
+		srv, memStore, project := newServer(t, true, true)
+		registerDropToShellHC(t, memStore, "custom-ssh", "custom", customMeta)
+
+		agent := runFallback(t, srv, project, "custom-ssh", embeddedBrokerID)
+		if !agent.AppliedConfig.NoAuth || agent.AppliedConfig.HarnessAuth != harness.AuthTypeNone {
+			t.Errorf("got NoAuth=%v HarnessAuth=%q, want true / %q for non-shipped host file", agent.AppliedConfig.NoAuth, agent.AppliedConfig.HarnessAuth, harness.AuthTypeNone)
+		}
+	})
+
+	t.Run("host gcloud-adc file alone does not satisfy fallback", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		writeTestHomeFile(t, home, filepath.Join(".config", "gcloud", "application_default_credentials.json"), `{"type":"authorized_user"}`)
+
+		adcMeta := &config.HarnessAuthMetadata{
+			Types: map[string]api.HarnessAuthTypeMetadata{
+				"vertex-ai": {
+					RequiredFiles: []api.HarnessAuthFileRequirement{
+						{
+							Name:         "gcloud-adc",
+							Type:         "file",
+							Field:        "GoogleAppCredentials",
+							TargetSuffix: "/.config/gcloud/application_default_credentials.json",
+						},
+					},
+				},
+			},
+		}
+		srv, memStore, project := newServer(t, true, true)
+		registerDropToShellHC(t, memStore, "adc-only", "claude", adcMeta)
+
+		agent := runFallback(t, srv, project, "adc-only", embeddedBrokerID)
+		if !agent.AppliedConfig.NoAuth || agent.AppliedConfig.HarnessAuth != harness.AuthTypeNone {
+			t.Errorf("got NoAuth=%v HarnessAuth=%q, want true / %q when only gcloud-adc exists on host", agent.AppliedConfig.NoAuth, agent.AppliedConfig.HarnessAuth, harness.AuthTypeNone)
+		}
+	})
 }

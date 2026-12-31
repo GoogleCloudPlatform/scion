@@ -122,6 +122,42 @@ func InjectableHostCredentialFiles(authMeta *config.HarnessAuthMetadata, home st
 	return result
 }
 
+// InjectableHostCredentialFileNames returns the secret names of the
+// harness-declared host credential files under home that a co-located
+// workstation broker would inject as file secrets: entries accepted by
+// InjectableHostCredentialFiles, excluding unnamed entries and gcloud-adc,
+// bounded by maxHostCredentialFileSize, and passing any registered sign-in
+// content check (e.g. copilot config.json). It never returns or logs file
+// contents, and avoids reading files that have no content check. Returns nil
+// when no files qualify.
+func InjectableHostCredentialFileNames(authMeta *config.HarnessAuthMetadata, home string) map[string]struct{} {
+	files := InjectableHostCredentialFiles(authMeta, home)
+	if len(files) == 0 {
+		return nil
+	}
+	var names map[string]struct{}
+	for _, f := range files {
+		if f.Name == "" || f.IsGcloudADC() {
+			continue
+		}
+		if hostCredentialHasContentCheck(f) {
+			if _, err := ReadInjectableHostCredentialFile(f, home); err != nil {
+				continue
+			}
+		} else {
+			info, err := os.Stat(f.Path)
+			if err != nil || !info.Mode().IsRegular() || info.Size() > maxHostCredentialFileSize {
+				continue
+			}
+		}
+		if names == nil {
+			names = make(map[string]struct{})
+		}
+		names[f.Name] = struct{}{}
+	}
+	return names
+}
+
 // pathWithin reports whether path lies strictly below dir. Both must be
 // absolute and already symlink-resolved.
 func pathWithin(dir, path string) bool {
