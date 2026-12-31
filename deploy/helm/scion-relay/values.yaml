@@ -72,11 +72,17 @@ internalTls:
   certDir: /var/run/scion/conduit-tls
   caDir: /var/run/scion/conduit-ca
   allowUnverifiedImage: false
-  # Optional GKE Secret Manager CSI mode (provider: gcp). When enabled, mounts
-  # tls.crt, tls.key, and ca.crt via secrets-store.csi.k8s.io instead of
-  # existingSecret/caSecret.
+  # Optional Secret Manager CSI mode. When enabled, mounts tls.crt, tls.key,
+  # and ca.crt via the configured CSI driver instead of existingSecret/caSecret.
+  # driver and provider also apply to peerSecret.csi when enabled:
+  #   - Upstream Secrets Store CSI Driver + GCP provider (default):
+  #       driver: secrets-store.csi.k8s.io, provider: gcp
+  #   - GKE managed Secret Manager add-on (--enable-secret-manager):
+  #       driver: secrets-store-gke.csi.k8s.io, provider: gke
   csi:
     enabled: false
+    driver: secrets-store.csi.k8s.io
+    provider: gcp
     secretProviderClassName: ""
     certSecret: ""
     keySecret: ""
@@ -89,9 +95,10 @@ peerSecret:
   # Plan-time-known rotation token hash (never the secret bytes). Placed on
   # pod annotation scion.dev/conduit-peer-checksum to trigger rolling restarts.
   checksum: ""
-  # Optional GKE Secret Manager CSI mode (provider: gcp). When enabled, uses
-  # SecretProviderClass secretObjects to project the Secret Manager peer secret
-  # into a namespace-local Kubernetes Secret consumed via secretKeyRef.
+  # Optional Secret Manager CSI mode. When enabled, uses SecretProviderClass
+  # secretObjects to project the Secret Manager peer secret into a
+  # namespace-local Kubernetes Secret consumed via secretKeyRef. Uses
+  # internalTls.csi.driver and internalTls.csi.provider.
   csi:
     enabled: false
     secret: ""

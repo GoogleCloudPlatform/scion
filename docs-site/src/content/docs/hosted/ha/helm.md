@@ -545,6 +545,32 @@ conduit:
     existingSecret: scion-relay-tls   # issued for <fullname>-relay.<namespace>.svc
 ```
 
+**Secret Manager CSI mode.** Instead of managing Kubernetes Secrets directly,
+both `scion-hub` (`conduit.internalTls.csi` / `conduit.peerSecretCsi`) and the
+standalone `scion-relay` chart (`internalTls.csi` / `peerSecret.csi`) can render
+a `SecretProviderClass` (`secrets-store.csi.x-k8s.io/v1`) and mount TLS material
+and sync the HMAC peer secret from Google Cloud Secret Manager. By default the
+charts target the upstream Secrets Store CSI Driver with the GCP provider
+(`driver: secrets-store.csi.k8s.io`, `provider: gcp`). On clusters using the
+GKE managed Secret Manager add-on (`--enable-secret-manager`), set both fields
+under `conduit.internalTls.csi` (or `internalTls.csi` in `scion-relay`):
+
+```yaml
+conduit:
+  internalTls:
+    enabled: true
+    csi:
+      enabled: true
+      driver: secrets-store-gke.csi.k8s.io
+      provider: gke
+      certSecret: projects/<project>/secrets/conduit-tls-hub/versions/latest
+      caSecret: projects/<project>/secrets/conduit-ca/versions/latest
+```
+
+`driver` and `provider` apply to the chart's shared `SecretProviderClass` and
+CSI volumes for both internal TLS and peer-secret CSI mode (`conduit.peerSecretCsi`
+/ `peerSecret.csi`).
+
 **Hub image version.** The chart refuses the relay wiring when the hub image is
 older than the first release that honours the `internal_tls_*` settings, because
 an older hub would serve the relay listener in plaintext. The same check applies

@@ -79,7 +79,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- end }}
 
-{{/* SecretProviderClass name for GKE Secret Manager CSI mode. */}}
+{{/* SecretProviderClass name for Secret Manager CSI mode. */}}
 {{- define "scion-relay.csiSecretProviderClassName" -}}
 {{- $tlsCsi := .Values.internalTls.csi | default dict -}}
 {{- $override := trim (toString ($tlsCsi.secretProviderClassName | default "")) -}}
@@ -95,6 +95,26 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- printf "%s-%s-conduit-csi" ($base | trunc 41 | trimSuffix "-") $digest -}}
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/* CSI driver name for Secret Manager CSI mode (shared by internalTls.csi and peerSecret.csi). */}}
+{{- define "scion-relay.csiDriver" -}}
+{{- $tlsCsi := .Values.internalTls.csi | default dict -}}
+{{- $driver := "secrets-store.csi.k8s.io" -}}
+{{- if and (hasKey $tlsCsi "driver") (not (kindIs "invalid" (index $tlsCsi "driver"))) -}}
+{{- $driver = trim (toString (index $tlsCsi "driver")) -}}
+{{- end -}}
+{{- $driver -}}
+{{- end }}
+
+{{/* SecretProviderClass spec.provider for Secret Manager CSI mode (shared by internalTls.csi and peerSecret.csi). */}}
+{{- define "scion-relay.csiProvider" -}}
+{{- $tlsCsi := .Values.internalTls.csi | default dict -}}
+{{- $provider := "gcp" -}}
+{{- if and (hasKey $tlsCsi "provider") (not (kindIs "invalid" (index $tlsCsi "provider"))) -}}
+{{- $provider = trim (toString (index $tlsCsi "provider")) -}}
+{{- end -}}
+{{- $provider -}}
 {{- end }}
 
 {{/* Effective Kubernetes Secret name for SCION_SERVER_HUB_CONDUIT_PEERSECRET. */}}
@@ -354,6 +374,27 @@ Core render guards for scion-relay (design.md §3.2).
 {{- end -}}
 {{- if not (regexMatch $k8sNameRe $spcName) -}}
 {{- fail (printf "internalTls.csi.secretProviderClassName is %s; it must be a valid Kubernetes resource name." (include "scion-relay.diagValue" $spcName)) -}}
+{{- end -}}
+{{- end -}}
+{{- $csiDriver := include "scion-relay.csiDriver" . -}}
+{{- $csiProvider := include "scion-relay.csiProvider" . -}}
+{{- $dnsSubdomainRe := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" -}}
+{{- if ne $csiDriver "secrets-store.csi.k8s.io" -}}
+{{- if and (not $tlsCsiOn) (not $peerCsiOn) -}}
+{{- fail "internalTls.csi.driver may only be set when internalTls.csi.enabled or peerSecret.csi.enabled is true." -}}
+{{- end -}}
+{{- end -}}
+{{- if ne $csiProvider "gcp" -}}
+{{- if and (not $tlsCsiOn) (not $peerCsiOn) -}}
+{{- fail "internalTls.csi.provider may only be set when internalTls.csi.enabled or peerSecret.csi.enabled is true." -}}
+{{- end -}}
+{{- end -}}
+{{- if or $tlsCsiOn $peerCsiOn -}}
+{{- if or (not $csiDriver) (gt (len $csiDriver) 253) (not (regexMatch $dnsSubdomainRe $csiDriver)) -}}
+{{- fail (printf "internalTls.csi.driver is %s; it must be a valid CSI driver name (RFC 1123 lowercase DNS subdomain, e.g. secrets-store.csi.k8s.io or secrets-store-gke.csi.k8s.io)." (include "scion-relay.diagValue" $csiDriver)) -}}
+{{- end -}}
+{{- if not (has $csiProvider (list "gcp" "gke")) -}}
+{{- fail (printf "internalTls.csi.provider is %s; it must be \"gcp\" or \"gke\"." (include "scion-relay.diagValue" $csiProvider)) -}}
 {{- end -}}
 {{- end -}}
 {{- $serverName := trim (toString (.Values.internalTls.serverName | default "")) -}}

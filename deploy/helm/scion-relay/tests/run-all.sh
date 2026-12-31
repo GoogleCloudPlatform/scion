@@ -351,6 +351,40 @@ else
   fail "CSI Deployment volume or settings mismatch"
 fi
 
+CSI_GKE_OUT="${TMP_DIR}/render-csi-gke.yaml"
+if helm template tfha-gke-h3-scion-relay "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-csi.yaml" \
+     --set-string internalTls.csi.driver=secrets-store-gke.csi.k8s.io \
+     --set-string internalTls.csi.provider=gke \
+     --namespace ci-test >"${CSI_GKE_OUT}" \
+   && kubeconform -strict -skip SecretProviderClass -summary "${CSI_GKE_OUT}" \
+   && grep -q '^  provider: gke$' "${CSI_GKE_OUT}" \
+   && grep -q '^            driver: secrets-store-gke.csi.k8s.io$' "${CSI_GKE_OUT}" \
+   && ! grep -q 'provider: gcp' "${CSI_GKE_OUT}" \
+   && ! grep -q 'driver: secrets-store.csi.k8s.io' "${CSI_GKE_OUT}"; then
+  pass "GKE managed Secret Manager CSI override renders provider: gke and driver: secrets-store-gke.csi.k8s.io"
+else
+  fail "GKE managed Secret Manager CSI override did not render expected driver/provider"
+fi
+
+CSI_PEER_GKE_OUT="${TMP_DIR}/render-csi-peer-gke.yaml"
+if helm template ci-csi-peer-gke "${CHART_DIR}" \
+     -f "${CHART_DIR}/ci/values-minimal.yaml" \
+     --set peerSecret.existingSecret="" \
+     --set peerSecret.csi.enabled=true \
+     --set-string peerSecret.csi.secret=projects/example-project/secrets/peer/versions/latest \
+     --set-string internalTls.csi.driver=secrets-store-gke.csi.k8s.io \
+     --set-string internalTls.csi.provider=gke \
+     --namespace ci-test >"${CSI_PEER_GKE_OUT}" \
+   && kubeconform -strict -skip SecretProviderClass -summary "${CSI_PEER_GKE_OUT}" \
+   && grep -q '^  provider: gke$' "${CSI_PEER_GKE_OUT}" \
+   && grep -q '^            driver: secrets-store-gke.csi.k8s.io$' "${CSI_PEER_GKE_OUT}" \
+   && ! grep -q 'driver: secrets-store.csi.k8s.io' "${CSI_PEER_GKE_OUT}"; then
+  pass "peerSecret.csi-only mode honors internalTls.csi.driver/provider for SecretProviderClass and conduit-peer-csi volume"
+else
+  fail "peerSecret.csi-only mode did not honor internalTls.csi.driver/provider"
+fi
+
 expect_fail "schema: unknown key under internalTls.csi rejected" "additionalProperties|not allowed" --set internalTls.csi.unknownField=true
 expect_fail "schema: unknown key under peerSecret.csi rejected" "additionalProperties|not allowed" --set peerSecret.csi.unknownField=true
 
@@ -438,6 +472,36 @@ expect_fail "guard csi: peerSecret.existingSecret mutually exclusive with peerSe
 expect_fail "guard csi: peerSecret.csi.enabled requires secret" "peerSecret.csi.secret" \
   --set peerSecret.existingSecret="" \
   --set peerSecret.csi.enabled=true
+expect_fail "guard csi: invalid internalTls.csi.provider rejected by schema" "gcp|gke|provider" \
+  --set internalTls.existingSecret="" \
+  --set internalTls.csi.enabled=true \
+  --set internalTls.csi.certSecret=projects/p/secrets/s/versions/latest \
+  --set internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest \
+  --set-string internalTls.csi.provider=aws
+expect_fail "guard csi: invalid internalTls.csi.provider rejected by template guard" 'internalTls.csi.provider.*must be "gcp" or "gke"' \
+  --skip-schema-validation \
+  --set internalTls.existingSecret="" \
+  --set internalTls.csi.enabled=true \
+  --set internalTls.csi.certSecret=projects/p/secrets/s/versions/latest \
+  --set internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest \
+  --set-string internalTls.csi.provider=aws
+expect_fail "guard csi: invalid internalTls.csi.driver rejected by schema" "driver|pattern" \
+  --set internalTls.existingSecret="" \
+  --set internalTls.csi.enabled=true \
+  --set internalTls.csi.certSecret=projects/p/secrets/s/versions/latest \
+  --set internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest \
+  --set-string internalTls.csi.driver=BAD_DRIVER
+expect_fail "guard csi: empty internalTls.csi.driver rejected by template guard" "internalTls.csi.driver.*valid CSI driver name" \
+  --skip-schema-validation \
+  --set internalTls.existingSecret="" \
+  --set internalTls.csi.enabled=true \
+  --set internalTls.csi.certSecret=projects/p/secrets/s/versions/latest \
+  --set internalTls.csi.caSecret=projects/p/secrets/ca/versions/latest \
+  --set-string internalTls.csi.driver=""
+expect_fail "guard csi: non-default internalTls.csi.driver refused when CSI is disabled" "internalTls.csi.driver may only be set" \
+  --set-string internalTls.csi.driver=secrets-store-gke.csi.k8s.io
+expect_fail "guard csi: non-default internalTls.csi.provider refused when CSI is disabled" "internalTls.csi.provider may only be set" \
+  --set-string internalTls.csi.provider=gke
 
 echo "=== 6. External / in-cluster PostgreSQL (cloudsql.enabled=false + database.existingSecret) ==="
 EXT_PG_OUT="${TMP_DIR}/render-ext-pg.yaml"

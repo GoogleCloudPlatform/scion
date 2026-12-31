@@ -58,6 +58,18 @@
           "additionalProperties": false,
           "properties": {
             "enabled": { "type": "boolean" },
+            "driver": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+              "description": "CSI driver name mounted on pod volumes when CSI mode is enabled. Default secrets-store.csi.k8s.io (upstream Secrets Store CSI Driver); set to secrets-store-gke.csi.k8s.io for the GKE managed Secret Manager add-on (--enable-secret-manager)."
+            },
+            "provider": {
+              "type": "string",
+              "enum": ["gcp", "gke"],
+              "description": "SecretProviderClass spec.provider when CSI mode is enabled. Default gcp (upstream GCP provider); set to gke for the GKE managed Secret Manager add-on (--enable-secret-manager)."
+            },
             "secretProviderClassName": { "type": "string" },
             "certSecret": { "type": "string" },
             "keySecret": { "type": "string" },

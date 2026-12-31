@@ -21,7 +21,7 @@
 # too.
 set -u
 
-EXPECTED_TOTAL=552   # 544 (prior) + 8 (runtime.gcpServiceAccount guards and render shape).
+EXPECTED_TOTAL=562   # 552 (prior) + 10 (conduit.internalTls.csi.driver/provider guards and render shape).
 CHART="${CHART:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 HELM="${HELM:-helm}"
 # auth.sessionSecret became REQUIRED in the session-secret phase, and it is here for the same
@@ -2614,7 +2614,75 @@ else
   echo "FAIL  SecretProviderClass shape:${_csi_fail}"
   failed=$((failed + 1))
 fi
-unset _csi_out _csi_fail _want CSI_TLS_ON CSI_PEER_ON
+unset _csi_out _csi_fail _want
+
+accept "GKE managed Secret Manager CSI driver/provider accepted with inline relay" \
+  "${PG[@]}" "${TRANSPORT[@]}" \
+  --set conduit.relayMode=external --set relay.enabled=true \
+  "${CSI_TLS_ON[@]}" "${CSI_PEER_ON[@]}" \
+  --set-string conduit.internalTls.csi.driver=secrets-store-gke.csi.k8s.io \
+  --set-string conduit.internalTls.csi.provider=gke
+
+executed=$((executed + 1))
+_csi_gke_out="$(render "${PG[@]}" "${TRANSPORT[@]}" \
+  --set conduit.relayMode=external --set relay.enabled=true \
+  "${CSI_TLS_ON[@]}" "${CSI_PEER_ON[@]}" \
+  --set-string conduit.internalTls.csi.driver=secrets-store-gke.csi.k8s.io \
+  --set-string conduit.internalTls.csi.provider=gke)"
+_csi_gke_drivers="$(printf '%s\n' "$_csi_gke_out" | grep -cFx '            driver: secrets-store-gke.csi.k8s.io' || true)"
+if printf '%s\n' "$_csi_gke_out" | grep -qxF '  provider: gke' \
+   && [ "$_csi_gke_drivers" -eq 2 ] \
+   && ! printf '%s\n' "$_csi_gke_out" | grep -qF 'provider: gcp' \
+   && ! printf '%s\n' "$_csi_gke_out" | grep -qF 'driver: secrets-store.csi.k8s.io'; then
+  echo "ok    GKE managed CSI driver/provider wired into SecretProviderClass, Hub Deployment, and inline Relay Deployment"
+else
+  echo "FAIL  GKE managed CSI driver/provider shape (driver matches=${_csi_gke_drivers})"
+  failed=$((failed + 1))
+fi
+unset _csi_gke_out _csi_gke_drivers
+
+executed=$((executed + 1))
+_csi_peer_only="$(render "${PG[@]}" "${TRANSPORT[@]}" \
+  --set conduit.relayMode=external --set relay.enabled=true \
+  --set conduit.internalTls.enabled=true --set conduit.internalTls.allowUnverifiedImage=true \
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+  --set-string conduit.internalTls.existingSecret=rg-relay-cert \
+  "${CSI_PEER_ON[@]}" \
+  --set-string conduit.internalTls.csi.driver=secrets-store-gke.csi.k8s.io \
+  --set-string conduit.internalTls.csi.provider=gke)"
+_csi_peer_drivers="$(printf '%s\n' "$_csi_peer_only" | grep -cFx '            driver: secrets-store-gke.csi.k8s.io' || true)"
+if printf '%s\n' "$_csi_peer_only" | grep -qxF '  provider: gke' \
+   && [ "$_csi_peer_drivers" -eq 2 ] \
+   && ! printf '%s\n' "$_csi_peer_only" | grep -qF 'driver: secrets-store.csi.k8s.io'; then
+  echo "ok    peerSecretCsi-only mode honors conduit.internalTls.csi.driver/provider on Hub and inline Relay"
+else
+  echo "FAIL  peerSecretCsi-only GKE CSI driver/provider shape (driver matches=${_csi_peer_drivers})"
+  failed=$((failed + 1))
+fi
+unset _csi_peer_only _csi_peer_drivers
+
+CSI_TLS_OFF=(
+  --set conduit.internalTls.enabled=true
+  --set conduit.internalTls.allowUnverifiedImage=true
+  --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+  --set-string conduit.internalTls.existingSecret=rg-relay-cert
+)
+reject "internalTls CSI invalid provider rejected by schema" "conduit.internalTls.csi.provider" \
+  "${CSI_TLS_ON[@]}" --set-string conduit.internalTls.csi.provider=aws
+reject "internalTls CSI invalid provider rejected by template guard" 'conduit.internalTls.csi.provider is "aws"; it must be "gcp" or "gke".' \
+  --skip-schema-validation "${CSI_TLS_ON[@]}" --set-string conduit.internalTls.csi.provider=aws
+reject "internalTls CSI invalid driver rejected by schema" "conduit.internalTls.csi.driver" \
+  "${CSI_TLS_ON[@]}" --set-string conduit.internalTls.csi.driver=BAD_DRIVER
+reject "internalTls CSI invalid driver rejected by template guard" "it must be a valid CSI driver name" \
+  --skip-schema-validation "${CSI_TLS_ON[@]}" --set-string conduit.internalTls.csi.driver=""
+reject "internalTls CSI non-default driver refused when CSI is disabled" "conduit.internalTls.csi.driver may only be set" \
+  "${CSI_TLS_OFF[@]}" --set-string conduit.internalTls.csi.driver=secrets-store-gke.csi.k8s.io
+reject "internalTls CSI non-default provider refused when CSI is disabled" "conduit.internalTls.csi.provider may only be set" \
+  "${CSI_TLS_OFF[@]}" --set-string conduit.internalTls.csi.provider=gke
+reject "internalTls CSI non-default driver refused when relay hop is disabled" "conduit.internalTls.csi.driver set while the relay hop is off" \
+  --set conduit.internalTls.enabled=false --set-string conduit.internalTls.csi.driver=secrets-store-gke.csi.k8s.io
+
+unset CSI_TLS_ON CSI_TLS_OFF CSI_PEER_ON
 
 echo "== S3-compatible object storage =="
 S3=(--set storage.provider=s3 --set storage.bucket=b)

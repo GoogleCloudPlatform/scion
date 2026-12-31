@@ -584,7 +584,8 @@ config:
   # Pod-mount and env-injection values that do not write to settings.yaml at
   # all remain fully live under config.existingSecret: conduit.internalTls
   # volume values (existingSecret, caSecret, caKey, allowUnverifiedImage,
-  # csi.secretProviderClassName, csi.certSecret, csi.keySecret, csi.caSecret)
+  # csi.driver, csi.provider, csi.secretProviderClassName, csi.certSecret,
+  # csi.keySecret, csi.caSecret)
   # and database.existingSecret / database.existingSecretKey.
   #
   # The list is generated from the chart, not maintained by hand: hack/verify.sh
@@ -1075,10 +1076,11 @@ conduit:
   # relay) pods so rotating the peer secret triggers a rolling restart.
   peerSecretChecksum: ""
 
-  # Optional GKE Secret Manager CSI mode (provider: gcp) for the shared HMAC
-  # relay-peer secret. When enabled, renders SecretProviderClass secretObjects
-  # to project the Secret Manager peer secret into a namespace-local Kubernetes
-  # Secret consumed via SCION_SERVER_HUB_CONDUIT_PEERSECRET secretKeyRef.
+  # Optional Secret Manager CSI mode for the shared HMAC relay-peer secret.
+  # When enabled, renders SecretProviderClass secretObjects to project the
+  # Secret Manager peer secret into a namespace-local Kubernetes Secret
+  # consumed via SCION_SERVER_HUB_CONDUIT_PEERSECRET secretKeyRef. Uses
+  # conduit.internalTls.csi.driver and conduit.internalTls.csi.provider.
   # Mutually exclusive with conduit.existingPeerSecret and conduit.peerSecret.
   peerSecretCsi:
     enabled: false
@@ -1120,11 +1122,18 @@ conduit:
     # serve the relay hop in plaintext. Does not bypass known-old version tags.
     allowUnverifiedImage: false
 
-    # Optional GKE Secret Manager CSI mode (provider: gcp) for internal hop TLS.
-    # When enabled, renders a SecretProviderClass and mounts tls.crt, tls.key,
-    # and ca.crt via secrets-store.csi.k8s.io instead of existingSecret/caSecret.
+    # Optional Secret Manager CSI mode for internal hop TLS. When enabled,
+    # renders a SecretProviderClass and mounts tls.crt, tls.key, and ca.crt via
+    # the configured CSI driver instead of existingSecret/caSecret.
+    # driver and provider also apply to conduit.peerSecretCsi when enabled:
+    #   - Upstream Secrets Store CSI Driver + GCP provider (default):
+    #       driver: secrets-store.csi.k8s.io, provider: gcp
+    #   - GKE managed Secret Manager add-on (--enable-secret-manager):
+    #       driver: secrets-store-gke.csi.k8s.io, provider: gke
     csi:
       enabled: false
+      driver: secrets-store.csi.k8s.io
+      provider: gcp
       secretProviderClassName: ""
       certSecret: ""
       keySecret: ""

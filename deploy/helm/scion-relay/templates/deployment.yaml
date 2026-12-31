@@ -257,7 +257,7 @@ spec:
         {{- if $tlsCsiOn }}
         - name: relay-tls-csi
           csi:
-            driver: secrets-store.csi.k8s.io
+            driver: {{ include "scion-relay.csiDriver" . }}
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "scion-relay.csiSecretProviderClassName" . | quote }}
@@ -281,7 +281,7 @@ spec:
         {{- if $peerCsiOn }}
         - name: conduit-peer-csi
           csi:
-            driver: secrets-store.csi.k8s.io
+            driver: {{ include "scion-relay.csiDriver" . }}
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "scion-relay.csiSecretProviderClassName" . | quote }}

@@ -5476,7 +5476,7 @@ the certificate and key when they change, without a restart. It reads the CA
 bundle and serverName once at startup, so changing either needs a rolling
 restart.
 */}}
-{{/* SecretProviderClass name for GKE Secret Manager CSI mode. */}}
+{{/* SecretProviderClass name for Secret Manager CSI mode. */}}
 {{- define "scion-hub.csiSecretProviderClassName" -}}
 {{- $tlsCsi := ((.Values.conduit | default (dict)).internalTls | default (dict)).csi | default (dict) }}
 {{- $override := trim (toString ($tlsCsi.secretProviderClassName | default "")) }}
@@ -5494,6 +5494,26 @@ restart.
 {{- end }}
 {{- end }}
 
+{{/* CSI driver name for Secret Manager CSI mode (shared by internalTls.csi and peerSecretCsi). */}}
+{{- define "scion-hub.csiDriver" -}}
+{{- $tlsCsi := ((.Values.conduit | default (dict)).internalTls | default (dict)).csi | default (dict) }}
+{{- $driver := "secrets-store.csi.k8s.io" }}
+{{- if and (hasKey $tlsCsi "driver") (not (kindIs "invalid" (index $tlsCsi "driver"))) }}
+{{- $driver = trim (toString (index $tlsCsi "driver")) }}
+{{- end }}
+{{- $driver }}
+{{- end }}
+
+{{/* SecretProviderClass spec.provider for Secret Manager CSI mode (shared by internalTls.csi and peerSecretCsi). */}}
+{{- define "scion-hub.csiProvider" -}}
+{{- $tlsCsi := ((.Values.conduit | default (dict)).internalTls | default (dict)).csi | default (dict) }}
+{{- $provider := "gcp" }}
+{{- if and (hasKey $tlsCsi "provider") (not (kindIs "invalid" (index $tlsCsi "provider"))) }}
+{{- $provider = trim (toString (index $tlsCsi "provider")) }}
+{{- end }}
+{{- $provider }}
+{{- end }}
+
 {{- define "scion-hub.relayTls" -}}
 {{- $c := (.Values.conduit | default (dict)).internalTls | default (dict) }}
 {{- $secret := trim (toString ($c.existingSecret | default "")) }}
@@ -5504,12 +5524,21 @@ restart.
 {{- $allowUnverified := eq (toString ($c.allowUnverifiedImage | default false)) "true" }}
 {{- $csi := $c.csi | default (dict) }}
 {{- $csiOn := eq (toString ($csi.enabled | default false)) "true" }}
+{{- $csiDriver := "secrets-store.csi.k8s.io" }}
+{{- if and (hasKey $csi "driver") (not (kindIs "invalid" (index $csi "driver"))) }}
+{{- $csiDriver = trim (toString (index $csi "driver")) }}
+{{- end }}
+{{- $csiProvider := "gcp" }}
+{{- if and (hasKey $csi "provider") (not (kindIs "invalid" (index $csi "provider"))) }}
+{{- $csiProvider = trim (toString (index $csi "provider")) }}
+{{- end }}
 {{- $csiSpcName := trim (toString ($csi.secretProviderClassName | default "")) }}
 {{- $csiCert := trim (toString ($csi.certSecret | default "")) }}
 {{- $csiKey := trim (toString ($csi.keySecret | default "")) }}
 {{- $csiCa := trim (toString ($csi.caSecret | default "")) }}
 {{- $smResRe := "^projects/[^/\\s]+/secrets/[^/\\s]+/versions/[^/\\s]+$" }}
 {{- $k8sNameRe := "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }}
+{{- $dnsSubdomainRe := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" }}
 {{- /*
 enabled is true, false or "auto" (the default). "auto" turns the relay hop on
 when replicaCount is above one (or external relay is active): those replicas
@@ -5539,6 +5568,8 @@ bringing their own settings.yaml can still mount TLS credentials onto Hub pods.
 {{- if $serverName }}{{- $inert = append $inert "conduit.internalTls.serverName" }}{{- end }}
 {{- if ne $port 9443 }}{{- $inert = append $inert "conduit.internalTls.port" }}{{- end }}
 {{- if $csiOn }}{{- $inert = append $inert "conduit.internalTls.csi.enabled" }}{{- end }}
+{{- if and (ne $csiDriver "secrets-store.csi.k8s.io") (not $peerCsiOn) }}{{- $inert = append $inert "conduit.internalTls.csi.driver" }}{{- end }}
+{{- if and (ne $csiProvider "gcp") (not $peerCsiOn) }}{{- $inert = append $inert "conduit.internalTls.csi.provider" }}{{- end }}
 {{- if $csiCert }}{{- $inert = append $inert "conduit.internalTls.csi.certSecret" }}{{- end }}
 {{- if $csiKey }}{{- $inert = append $inert "conduit.internalTls.csi.keySecret" }}{{- end }}
 {{- if $csiCa }}{{- $inert = append $inert "conduit.internalTls.csi.caSecret" }}{{- end }}
@@ -5567,6 +5598,14 @@ bringing their own settings.yaml can still mount TLS credentials onto Hub pods.
 {{- end }}
 {{- if and $csiSpcName $peerCsiOn (not (regexMatch $k8sNameRe $csiSpcName)) }}
 {{- fail (printf "conduit.internalTls.csi.secretProviderClassName is %s; it must be a valid Kubernetes resource name." (include "scion-hub.diagValue" $csiSpcName)) }}
+{{- end }}
+{{- if $peerCsiOn }}
+{{- if or (not $csiDriver) (gt (len $csiDriver) 253) (not (regexMatch $dnsSubdomainRe $csiDriver)) }}
+{{- fail (printf "conduit.internalTls.csi.driver is %s; it must be a valid CSI driver name (RFC 1123 lowercase DNS subdomain, e.g. secrets-store.csi.k8s.io or secrets-store-gke.csi.k8s.io)." (include "scion-hub.diagValue" $csiDriver)) }}
+{{- end }}
+{{- if not (has $csiProvider (list "gcp" "gke")) }}
+{{- fail (printf "conduit.internalTls.csi.provider is %s; it must be \"gcp\" or \"gke\"." (include "scion-hub.diagValue" $csiProvider)) }}
+{{- end }}
 {{- end }}
 {{- else }}
 {{- if $csiOn }}
@@ -5609,6 +5648,24 @@ bringing their own settings.yaml can still mount TLS credentials onto Hub pods.
 {{- end }}
 {{- if not (regexMatch $k8sNameRe $csiSpcName) }}
 {{- fail (printf "conduit.internalTls.csi.secretProviderClassName is %s; it must be a valid Kubernetes resource name." (include "scion-hub.diagValue" $csiSpcName)) }}
+{{- end }}
+{{- end }}
+{{- if ne $csiDriver "secrets-store.csi.k8s.io" }}
+{{- if and (not $csiOn) (not $peerCsiOn) }}
+{{- fail "conduit.internalTls.csi.driver may only be set when conduit.internalTls.csi.enabled or conduit.peerSecretCsi.enabled is true." }}
+{{- end }}
+{{- end }}
+{{- if ne $csiProvider "gcp" }}
+{{- if and (not $csiOn) (not $peerCsiOn) }}
+{{- fail "conduit.internalTls.csi.provider may only be set when conduit.internalTls.csi.enabled or conduit.peerSecretCsi.enabled is true." }}
+{{- end }}
+{{- end }}
+{{- if or $csiOn $peerCsiOn }}
+{{- if or (not $csiDriver) (gt (len $csiDriver) 253) (not (regexMatch $dnsSubdomainRe $csiDriver)) }}
+{{- fail (printf "conduit.internalTls.csi.driver is %s; it must be a valid CSI driver name (RFC 1123 lowercase DNS subdomain, e.g. secrets-store.csi.k8s.io or secrets-store-gke.csi.k8s.io)." (include "scion-hub.diagValue" $csiDriver)) }}
+{{- end }}
+{{- if not (has $csiProvider (list "gcp" "gke")) }}
+{{- fail (printf "conduit.internalTls.csi.provider is %s; it must be \"gcp\" or \"gke\"." (include "scion-hub.diagValue" $csiProvider)) }}
 {{- end }}
 {{- end }}
 {{- if not (regexMatch "^[-._a-zA-Z0-9]+$" $caKey) }}
