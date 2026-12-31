@@ -665,20 +665,38 @@ func (m *Manager) ConfigureBroker(name string, extra map[string]string) error {
 	}
 
 	// Start from the original plugin config and layer the extra values on top.
-	merged := make(map[string]string)
+	persisted := make(map[string]string, len(dp.Config)+len(extra))
 	if hasDP {
 		for k, v := range dp.Config {
-			merged[k] = v
+			persisted[k] = v
 		}
+	}
+	for k, v := range extra {
+		persisted[k] = v
+	}
+
+	merged := make(map[string]string, len(persisted)+1)
+	for k, v := range persisted {
+		merged[k] = v
 	}
 	if rpcClient.hostCallbacksAvailable {
 		merged[hostCallbacksConfigKey] = "true"
 	}
-	for k, v := range extra {
-		merged[k] = v
+
+	if err := rpcClient.Configure(merged); err != nil {
+		return err
 	}
 
-	return rpcClient.Configure(merged)
+	// Persist the layered config (without the internal hostCallbacksConfigKey)
+	// so subsequent reloads such as UpdatePlugin retain hub wiring keys like hub_url.
+	m.mu.Lock()
+	if cur, exists := m.configs[key]; exists {
+		cur.Config = persisted
+		m.configs[key] = cur
+	}
+	m.mu.Unlock()
+
+	return nil
 }
 
 // RestartBrokerPlugin kills a running hub-managed broker plugin process and

@@ -409,3 +409,44 @@ func TestManager_BrokerPluginInfo_GRPC(t *testing.T) {
 	assert.Equal(t, want.ChannelID, ch)
 	assert.Equal(t, want.Capabilities, caps)
 }
+
+func TestConfigureBroker_PersistsHubWiringKeys(t *testing.T) {
+	mock := &mockBrokerPlugin{}
+	rpcClient := startTestBrokerRPCServer(t, mock)
+	rpcClient.hostCallbacksAvailable = true
+
+	mgr := NewManager(slog.Default())
+	key := PluginTypeBroker + ":telegram"
+	mgr.mu.Lock()
+	mgr.dispensed[key] = rpcClient
+	mgr.configs[key] = DiscoveredPlugin{
+		Name: "telegram",
+		Type: PluginTypeBroker,
+		Config: map[string]string{
+			"bot_token":   "tok",
+			"config_file": "/etc/scion/scion-telegram.yaml",
+		},
+	}
+	mgr.mu.Unlock()
+
+	err := mgr.ConfigureBroker("telegram", map[string]string{
+		"hub_url":   "https://hub.example.test",
+		"hmac_key":  "secret-key",
+		"broker_id": "broker-123",
+	})
+	require.NoError(t, err)
+
+	// The RPC call must have received both original config, host callbacks flag, and hub wiring keys.
+	assert.Equal(t, "https://hub.example.test", mock.configured["hub_url"])
+	assert.Equal(t, "true", mock.configured[hostCallbacksConfigKey])
+
+	// Stored config must persist the injected hub wiring keys (without the internal hostCallbacksConfigKey)
+	// so subsequent reloads such as UpdatePlugin do not launch the plugin with an empty hub_url.
+	stored := mgr.GetPluginConfig(PluginTypeBroker, "telegram")
+	assert.Equal(t, "tok", stored["bot_token"])
+	assert.Equal(t, "/etc/scion/scion-telegram.yaml", stored["config_file"])
+	assert.Equal(t, "https://hub.example.test", stored["hub_url"])
+	assert.Equal(t, "secret-key", stored["hmac_key"])
+	assert.Equal(t, "broker-123", stored["broker_id"])
+	assert.NotContains(t, stored, hostCallbacksConfigKey)
+}

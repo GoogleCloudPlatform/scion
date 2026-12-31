@@ -1061,13 +1061,20 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 								log.Printf("Warning: failed to provision secret for broker plugin %q: %v", bt, secretErr)
 							} else {
 								pluginHubURL, pluginPublicURL := hubSrv.PluginHubURLs()
+								if pluginHubURL == "" {
+									log.Printf("Warning: resolved empty hub_url for broker plugin %q; Hub API calls from the plugin will fail until a Hub URL is configured", bt)
+								}
 								hubCreds := map[string]string{
-									"hub_url":     pluginHubURL,
-									"public_url":  pluginPublicURL,
 									"hmac_key":    secretKey,
 									"broker_id":   brokerID,
 									"plugin_name": bt,
 									scionplugin.ConfigKeyHubInboundConversation: "1",
+								}
+								if pluginHubURL != "" {
+									hubCreds["hub_url"] = pluginHubURL
+								}
+								if pluginPublicURL != "" {
+									hubCreds["public_url"] = pluginPublicURL
 								}
 								// Inject project slug map so hub-managed plugins can resolve
 								// human-readable project names without user-level API access.

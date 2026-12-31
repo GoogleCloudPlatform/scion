@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -401,6 +402,20 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		return nil, fmt.Errorf("bot_token is required")
 	}
 
+	// Validate hub_url up front so a missing or malformed Hub URL fails fast
+	// without mutating the running broker. Phase 1 startup (before hub
+	// credentials are injected) omits hub_url, broker_id, and hmac_key.
+	nextHubURL := b.hubURL
+	if rawHubURL, hasHubURL := config["hub_url"]; hasHubURL {
+		validated, err := validateHubURL(rawHubURL)
+		if err != nil {
+			return nil, err
+		}
+		nextHubURL = validated
+	} else if nextHubURL == "" && (strings.TrimSpace(config["broker_id"]) != "" || strings.TrimSpace(config["hmac_key"]) != "") {
+		return nil, fmt.Errorf("hub_url is required when hub credentials (broker_id or hmac_key) are configured")
+	}
+
 	// Parse optional agent cache TTL.
 	agentCacheTTL := b.agentCacheTTL
 	if v, ok := config["agent_cache_ttl"]; ok && v != "" {
@@ -553,8 +568,10 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		}
 	}
 
-	if v, ok := config["hub_url"]; ok {
-		b.hubURL = v
+	prevHubURL := b.hubURL
+	b.hubURL = nextHubURL
+	if prevHubURL != b.hubURL {
+		b.clearUserProjectsCache()
 	}
 	b.registerBaseURL = resolveRegisterBaseURL(config, b.hubURL)
 	if v, ok := config["hmac_key"]; ok {
@@ -746,6 +763,9 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	if _, ok := config["database_url"]; ok && config["database_url"] != "" {
 		storeBackend = "postgres"
 	}
+	if b.hubURL == "" {
+		b.log.Warn("Telegram v2 broker configured without hub_url; Hub API calls and DM project checks will fail until hub_url is configured")
+	}
 	b.log.Info("Telegram v2 broker configured",
 		"bot_username", bot.Username,
 		"bot_id", bot.ID,
@@ -755,6 +775,19 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		"inbound_mode", b.inboundMode,
 	)
 	return retired, nil
+}
+
+// validateHubURL checks that raw is a non-empty absolute http(s) URL with a host.
+func validateHubURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("hub_url must not be empty")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("invalid hub_url %q: must be an absolute http(s) URL with scheme and host", raw)
+	}
+	return trimmed, nil
 }
 
 // resolveRegisterBaseURL selects the base URL for user-facing /register links
@@ -3272,15 +3305,29 @@ func (b *TelegramBrokerV2) cachedUserProjects(principal string) (userProjectsEnt
 	return e, true
 }
 
+// clearUserProjectsCache drops all cached recipient project entries.
+func (b *TelegramBrokerV2) clearUserProjectsCache() {
+	b.userProjectsMu.Lock()
+	defer b.userProjectsMu.Unlock()
+	clear(b.userProjects)
+}
+
 // userProjectsFetchTimeout bounds one shared recipient project-list call.
 const userProjectsFetchTimeout = 10 * time.Second
 
 // fetchUserProjects lists the user's projects as that user and caches the
 // result or any failure (including a timeout), evicting expired entries.
+// An unconfigured hub_url is not cached so that DMs succeed immediately once
+// hub_url is configured.
 func (b *TelegramBrokerV2) fetchUserProjects(ctx context.Context, hubClient HubClient, principal string) userProjectsEntry {
 	entry := userProjectsEntry{fetchedAt: time.Now()}
 	projects, err := hubClient.ListProjectsForUser(ctx, principal)
 	if err != nil {
+		if errors.Is(err, errHubURLNotConfigured) {
+			b.log.Warn("Hub base URL is not configured; cannot list projects for notification recipient", "error", err)
+			entry.failed = true
+			return entry
+		}
 		b.log.Warn("Failed to list projects for notification recipient", "error", err)
 		entry.failed = true
 	} else {

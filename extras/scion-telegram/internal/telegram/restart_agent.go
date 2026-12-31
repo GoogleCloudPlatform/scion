@@ -45,6 +45,9 @@ type AgentRestarter interface {
 }
 
 func (c *httpHubClient) RestartAgent(ctx context.Context, projectID, agentID, onBehalfOf string) ([]string, error) {
+	if err := c.requireHubURL(); err != nil {
+		return nil, err
+	}
 	endpoint := fmt.Sprintf("%s/api/v1/projects/%s/agents/%s/restart", c.hubURL,
 		neturl.PathEscape(projectID), neturl.PathEscape(agentID))
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", endpoint, nil)
