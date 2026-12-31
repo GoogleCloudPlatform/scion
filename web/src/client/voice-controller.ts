@@ -952,8 +952,12 @@ export class VoiceController {
   private nextConnectClaimPlayback = false;
   /** Whether the currently in-flight connect attempt requested playback ownership. */
   private connectAttemptClaimPlayback = false;
+  /** Monotonic sequence identifying the latest connect attempt for safe finally cleanup. */
+  private connectAttemptSeq = 0;
   /** In-flight openConnection promise for single-flight deduping while connecting. */
   private connectInFlight: Promise<void> | null = null;
+  /** Monotonic counter incremented on every output interruption (tracks interruptions during preflight). */
+  private outputInterruptionSeq = 0;
   private readonly injectedProactiveStore?: VoiceProactiveStore | undefined;
   private audioReadyValue = false;
   private readinessTimer: ReturnType<typeof setInterval> | null = null;
@@ -1151,15 +1155,20 @@ export class VoiceController {
           (() => {
             const visible =
               typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
-            const claimPlayback = this.nextConnectClaimPlayback;
+            const requestedClaim = this.nextConnectClaimPlayback;
             this.nextConnectClaimPlayback = false;
+            const audioReady = visible && this.audioReady;
+            const claimPlayback = requestedClaim && audioReady;
+            if (!claimPlayback) {
+              this.connectAttemptClaimPlayback = false;
+            }
             return {
               continuation_id: this.continuityStorage.getContinuationId() ?? undefined,
               device_id: this.continuityStorage.getDeviceId(),
               installation_id: this.continuityStorage.getInstallationId(),
               claim_playback: claimPlayback,
               visible,
-              audio_ready: visible && this.audioReady,
+              audio_ready: audioReady,
             };
           }),
       }
@@ -1371,6 +1380,7 @@ export class VoiceController {
 
   /** Clears bounded tab diagnostics on account change / sign-out. */
   clearDiagnosticsForAccountChange(): void {
+    this.connectAttemptSeq++;
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
     this.cancelReconnectPreflight();
@@ -1921,6 +1931,7 @@ export class VoiceController {
     if (this.connectionState === 'connected') {
       return;
     }
+    const attemptId = ++this.connectAttemptSeq;
     const claimPlayback = Boolean(opts.claimPlayback);
     this.nextConnectClaimPlayback = claimPlayback;
     this.connectAttemptClaimPlayback = claimPlayback;
@@ -1951,8 +1962,10 @@ export class VoiceController {
           this.notify();
         }
       } finally {
-        this.nextConnectClaimPlayback = false;
-        this.connectAttemptClaimPlayback = false;
+        if (this.connectAttemptSeq === attemptId) {
+          this.nextConnectClaimPlayback = false;
+          this.connectAttemptClaimPlayback = false;
+        }
         if (this.connectInFlight === attempt) {
           this.connectInFlight = null;
         }
@@ -1985,6 +1998,7 @@ export class VoiceController {
       // awaiting /auth/me; never opens a socket or broadcasts takeover before authorization.
       this.audioEngine.unlockPlayback?.();
     }
+    const interruptionSeqAtGesture = this.outputInterruptionSeq;
     const abort = new AbortController();
     this.reconnectPreflightAbort = abort;
     const epoch = this.explicitDisconnectEpoch;
@@ -2002,7 +2016,9 @@ export class VoiceController {
     } finally {
       if (this.reconnectPreflightAbort === abort) this.reconnectPreflightAbort = null;
     }
-    await this.openConnection({ claimPlayback, skipUnlock: claimPlayback });
+    const interruptedDuringPreflight = this.outputInterruptionSeq !== interruptionSeqAtGesture;
+    const effectiveClaimPlayback = claimPlayback && !interruptedDuringPreflight;
+    await this.openConnection({ claimPlayback: effectiveClaimPlayback, skipUnlock: claimPlayback });
   }
 
   private showReconnectPreflightCopy(): void {
@@ -2012,6 +2028,7 @@ export class VoiceController {
   }
 
   private cancelReconnectPreflight(): void {
+    this.connectAttemptSeq++;
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
     this.reconnectPreflightAbort?.abort();
@@ -2032,6 +2049,7 @@ export class VoiceController {
    */
   disconnect(): void {
     this.explicitDisconnectEpoch++;
+    this.connectAttemptSeq++;
     this.nextConnectClaimPlayback = false;
     this.connectAttemptClaimPlayback = false;
     this.connectInFlight = null;
@@ -5420,6 +5438,7 @@ export class VoiceController {
       this.playbackLeaseSeq++;
       this.unresolvedIntents = [];
       this.replayOfferedReplyIds.clear();
+      this.connectAttemptSeq++;
       this.nextConnectClaimPlayback = false;
       this.connectAttemptClaimPlayback = false;
       this.audioReady = false;
@@ -8178,6 +8197,7 @@ export class VoiceController {
    * only after the output context is verifiably running again.
    */
   private invalidateReadinessOnOutputLoss(): void {
+    this.outputInterruptionSeq++;
     // Only an already-armed, renewing tab may auto-rearm after the context
     // recovers; a stale interruption must never arm anything else.
     const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
@@ -8471,13 +8491,15 @@ export class VoiceController {
         this.playbackMovePending = false;
         this.playbackLeaseSeq++;
         this.playbackLeaseGeneration = incomingGen ?? 0;
-        playbackClaimGranted = this.playbackOwner && !this.continuityDegraded;
+        // Require explicit positive ownership evidence from a current, non-degraded
+        // continuity-enabled session before notifying sibling tabs; local compatibility
+        // defaults (absent playback_owner or unnegotiated continuity) never trigger takeover.
+        playbackClaimGranted = ready.playback_owner === true && !this.continuityDegraded;
       }
     } else {
       this.playbackOwner = true;
       this.playbackActiveElsewhere = false;
       this.playbackLeaseGeneration = 0;
-      playbackClaimGranted = !this.continuityDegraded;
     }
 
     if (Array.isArray(ready.unresolved_intents)) {

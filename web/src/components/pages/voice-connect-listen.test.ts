@@ -722,32 +722,271 @@ describe('Voice page Connect includes Listen here (ptone/scion#13353)', () => {
     expect(tabB.audio.acquireCalls).toBe(0);
   });
 
-  it('interrupted output before open clears audio_ready in hello, and after ready sends audio_ready: false', async () => {
+  it('suppresses takeover when output is interrupted or tab is hidden before open (and during 4401 preflight), then explicit recovery yields sibling A once', async () => {
+    let authResponse: () => Promise<Response> = () => Promise.resolve(json({ id: 'u-1' }));
+    stubDefaultFetch(() => authResponse());
+    const storage = new MemoryStorage();
+    const tabA = await createTab(storage, { allowAnnouncements: true, muted: false });
+    const tabB = await createTab(storage, {
+      userId: 'u-1',
+      allowAnnouncements: true,
+      muted: false,
+    });
+
+    // Tab A connects and is actively playing.
+    connectButton(tabA.el).click();
+    await vi.waitFor(() => expect(tabA.sockets).toHaveLength(1));
+    tabA.sockets[0].completeExtHandshake({
+      session_id: 'vs_a',
+      playback_owner: true,
+      playback_lease_generation: 1,
+    });
+    await vi.waitFor(() => expect(tabA.controller.getState().connectionState).toBe('connected'));
+    tabA.sockets[0].receiveJson({
+      v: 1,
+      type: 'playback.start',
+      epoch: 1,
+      playback_id: 'pb_a_active',
+      stream_id: 1,
+      generation: 1,
+      kind: 'proactive_update',
+      update_id: 'upd_a1',
+      audio: defaultAudioFormat(),
+    });
+    tabA.sockets[0].receiveBinary(
+      encodeAudioFrame({
+        version: 1,
+        kind: FrameKind.Playback,
+        flags: 0,
+        streamId: 1,
+        epoch: 1,
+        generation: 1,
+        sequence: 0,
+        payload: new Uint8Array([1, 2, 3, 4]),
+      })
+    );
+    await vi.waitFor(() => expect(tabA.controller.getState().playbackActive).toBe(true));
+
+    // 1) Interrupted before open: must suppress BOTH claim_playback and audio_ready, leaving A undisturbed.
+    connectButton(tabB.el).click();
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(1));
+    tabB.audio.outputRunning = false;
+    tabB.audio.interruptionListener?.();
+
+    tabB.sockets[0].completeExtHandshake({
+      session_id: 'vs_b_int',
+      playback_owner: false,
+      playback_lease_generation: 1,
+    });
+    await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
+    expect(tabB.sockets[0].helloMessages[0].claim_playback).toBeUndefined();
+    expect(tabB.sockets[0].helloMessages[0].audio_ready).toBeUndefined();
+    expect(tabA.controller.getState().playbackActive).toBe(true);
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
+
+    // 2) Hidden before open: must also suppress BOTH claim_playback and audio_ready, leaving A undisturbed.
+    tabB.controller.disconnect();
+    await tabB.el.updateComplete;
+    tabB.audio.outputRunning = true;
+    setVisibility('hidden');
+    connectButton(tabB.el).click();
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(2));
+    tabB.sockets[1].completeExtHandshake({
+      session_id: 'vs_b_hidden',
+      playback_owner: false,
+      playback_lease_generation: 1,
+    });
+    await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
+    expect(tabB.sockets[1].helloMessages[0].claim_playback).toBeUndefined();
+    expect(tabB.sockets[1].helloMessages[0].audio_ready).toBeUndefined();
+    expect(tabA.controller.getState().playbackActive).toBe(true);
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
+
+    // 3) Interruption during 4401 preflight: suppresses takeover on the post-preflight hello.
+    setVisibility('visible');
+    tabB.sockets[1].drop(4401, 'unauthorized');
+    await tabB.el.updateComplete;
+    let releaseAuth!: (r: Response) => void;
+    authResponse = () => new Promise<Response>((r) => (releaseAuth = r));
+    connectButton(tabB.el).click();
+    await vi.waitFor(() => expect(releaseAuth).toBeDefined());
+    tabB.audio.outputRunning = false;
+    tabB.audio.interruptionListener?.();
+    releaseAuth(json({ id: 'u-1' }));
+
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(3));
+    tabB.sockets[2].completeExtHandshake({
+      session_id: 'vs_b_4401_int',
+      playback_owner: false,
+      playback_lease_generation: 1,
+    });
+    await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
+    expect(tabB.sockets[2].helloMessages[0].claim_playback).toBeUndefined();
+    expect(tabB.sockets[2].helloMessages[0].audio_ready).toBeUndefined();
+    expect(tabA.controller.getState().playbackActive).toBe(true);
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
+
+    // 4) Explicit recovery via Listen here once output is ready yields sibling A once.
+    tabB.audio.outputRunning = true;
+    await tabB.el.updateComplete;
+    const listenHereBtn =
+      tabB.el.shadowRoot!.querySelector<HTMLButtonElement>('[data-listen-here]');
+    expect(listenHereBtn).not.toBeNull();
+    listenHereBtn!.click();
+    expect(tabB.sockets[2].controls('playback.claim')).toHaveLength(1);
+    expect(tabA.controller.getState().playbackActive).toBe(false);
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(true);
+
+    // Subsequent interruption after ready still sends app.readiness(visible, false).
+    tabB.audio.outputRunning = false;
+    tabB.audio.interruptionListener?.();
+    const readinessMsgs = tabB.sockets[2].controls('app.readiness');
+    expect(readinessMsgs.some((m) => m.audio_ready === false)).toBe(true);
+  });
+
+  it('requires explicit current continuity grant before signaling siblings (missing ownership, degraded, old peer, stale ready)', async () => {
     stubDefaultFetch();
     const storage = new MemoryStorage();
-    const tab = await createTab(storage);
+    const tabA = await createTab(storage, { allowAnnouncements: true, muted: false });
+    const tabB = await createTab(storage, { allowAnnouncements: true, muted: false });
 
-    connectButton(tab.el).click();
-    await vi.waitFor(() => expect(tab.sockets).toHaveLength(1));
+    // Tab A is listening at generation 5.
+    connectButton(tabA.el).click();
+    await vi.waitFor(() => expect(tabA.sockets).toHaveLength(1));
+    tabA.sockets[0].completeExtHandshake({
+      session_id: 'vs_a',
+      playback_owner: true,
+      playback_lease_generation: 5,
+    });
+    await vi.waitFor(() => expect(tabA.controller.getState().connectionState).toBe('connected'));
 
-    // Output interruption occurs before socket.onopen fires.
-    tab.audio.outputRunning = false;
-    tab.audio.interruptionListener?.();
+    // 1) Missing playback_owner field on continuity-enabled peer -> local default does not notify sibling.
+    connectButton(tabB.el).click();
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(1));
+    tabB.sockets[0].completeExtHandshake({
+      session_id: 'vs_b_missing',
+      playback_owner: undefined,
+      playback_lease_generation: 5,
+    });
+    await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
 
-    tab.sockets[0].completeExtHandshake({ playback_owner: true, playback_lease_generation: 1 });
-    await vi.waitFor(() => expect(tab.controller.getState().connectionState).toBe('connected'));
+    // 2) Degraded continuity (even if playback_owner: true) -> does not notify sibling.
+    tabB.controller.disconnect();
+    await tabB.el.updateComplete;
+    connectButton(tabB.el).click();
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(2));
+    tabB.sockets[1].completeExtHandshake({
+      session_id: 'vs_b_degraded',
+      continuity_degraded: true,
+      playback_owner: true,
+      playback_lease_generation: 5,
+    });
+    await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
 
-    expect(tab.sockets[0].helloMessages[0].claim_playback).toBe(true);
-    expect(tab.sockets[0].helloMessages[0].audio_ready).toBeUndefined();
+    // 3) Old peer without continuity capability -> local compat default playbackOwner=true, no sibling broadcast.
+    tabB.controller.disconnect();
+    await tabB.el.updateComplete;
+    connectButton(tabB.el).click();
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(3));
+    tabB.sockets[2].completeExtHandshake({
+      session_id: 'vs_b_legacy',
+      capabilities: ['spoken_confirm_v1', 'proactive'],
+      playback_owner: undefined,
+      playback_lease_generation: undefined,
+    });
+    await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
+    expect(tabB.controller.getState().playbackOwner).toBe(true);
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
 
-    // Re-arm output and verify subsequent interruption sends app.readiness(visible, false).
-    tab.audio.outputRunning = true;
-    tab.controller.claimPlaybackHere();
-    tab.audio.outputRunning = false;
-    tab.audio.interruptionListener?.();
+    // 4) Stale ready (generation 4 < observed 5) -> does not overwrite ownership or notify sibling.
+    tabB.controller.disconnect();
+    await tabB.el.updateComplete;
+    const seedP = tabB.controller.connect();
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(4));
+    tabB.sockets[3].completeExtHandshake({
+      session_id: 'vs_b_seed',
+      playback_owner: false,
+      playback_lease_generation: 5,
+    });
+    await seedP;
+    tabB.controller.disconnect();
+    await tabB.el.updateComplete;
 
-    const readinessMsgs = tab.sockets[0].controls('app.readiness');
-    expect(readinessMsgs.some((m) => m.audio_ready === false)).toBe(true);
+    connectButton(tabB.el).click();
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(5));
+    tabB.sockets[4].completeExtHandshake({
+      session_id: 'vs_b_stale',
+      playback_owner: true,
+      playback_lease_generation: 4,
+    });
+    await vi.waitFor(() => expect(tabB.controller.getState().connectionState).toBe('connected'));
+    expect(tabB.controller.getState().playbackOwner).toBe(false);
+    expect(tabB.controller.getState().playbackLeaseGeneration).toBe(5);
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(false);
+  });
+
+  it('disconnect + immediate new explicit Connect B is not clobbered by old attempt A settling, claims & broadcasts once, and passive retry does not claim', async () => {
+    stubDefaultFetch();
+    const storage = new MemoryStorage();
+    const tabA = await createTab(storage, { allowAnnouncements: true, muted: false });
+    const tabB = await createTab(storage, { allowAnnouncements: true, muted: false });
+
+    // Tab A is listening.
+    connectButton(tabA.el).click();
+    await vi.waitFor(() => expect(tabA.sockets).toHaveLength(1));
+    tabA.sockets[0].completeExtHandshake({
+      session_id: 'vs_a',
+      playback_owner: true,
+      playback_lease_generation: 1,
+    });
+    await vi.waitFor(() => expect(tabA.controller.getState().connectionState).toBe('connected'));
+
+    // Attempt A starts connecting, then disconnects and IMMEDIATELY (same tick, before A's finally microtask runs)
+    // explicit Connect B begins.
+    const attemptA = tabB.controller.connect({ claimPlayback: true });
+    expect(tabB.sockets).toHaveLength(1);
+    tabB.controller.disconnect();
+    const attemptB = tabB.controller.connect({ claimPlayback: true });
+    expect(tabB.sockets).toHaveLength(2);
+
+    // Let attempt A's rejection + finally microtasks flush before socket B opens.
+    await attemptA;
+    await Promise.resolve();
+
+    let broadcastCount = 0;
+    const origClaimListenHere = tabB.proactiveStore.claimListenHere.bind(tabB.proactiveStore);
+    vi.spyOn(tabB.proactiveStore, 'claimListenHere').mockImplementation((invoke) => {
+      broadcastCount++;
+      origClaimListenHere(invoke);
+    });
+
+    tabB.sockets[1].completeExtHandshake({
+      session_id: 'vs_b_second',
+      playback_owner: true,
+      playback_lease_generation: 2,
+    });
+    await attemptB;
+
+    expect(tabB.sockets[1].helloMessages).toHaveLength(1);
+    expect(tabB.sockets[1].helloMessages[0].claim_playback).toBe(true);
+    expect(tabB.controller.getState().playbackOwner).toBe(true);
+    expect(broadcastCount).toBe(1);
+    expect(tabA.proactiveStore.getState().playbackOwnerElsewhere).toBe(true);
+
+    // Subsequent passive reconnect must NOT carry any claim_playback or broadcast again.
+    tabB.controller.disconnect();
+    const passiveP = tabB.controller.connect();
+    await vi.waitFor(() => expect(tabB.sockets).toHaveLength(3));
+    tabB.sockets[2].completeExtHandshake({
+      session_id: 'vs_b_passive',
+      playback_owner: false,
+      playback_lease_generation: 2,
+    });
+    await passiveP;
+    expect(tabB.sockets[2].helloMessages[0].claim_playback).toBeUndefined();
+    expect(broadcastCount).toBe(1);
   });
 
   it('stale completion after a newer claim does not overwrite ownership or yield sibling', async () => {
