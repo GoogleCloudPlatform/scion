@@ -118,6 +118,7 @@ export async function publish(opts: {
   project?: string;
   artifactId?: string;
   title?: string;
+  note?: string;
   entry: string;
   files: Record<string, Buffer>;
   force?: boolean;
@@ -129,6 +130,7 @@ export async function publish(opts: {
   }));
   const req: Record<string, unknown> = { entry: opts.entry, files: manifest };
   if (opts.title) req.title = opts.title;
+  if (opts.note) req.note = opts.note;
   if (opts.force) req.force = true;
   if (!opts.artifactId && opts.project) req.scope = opts.project;
   const created = await ok(

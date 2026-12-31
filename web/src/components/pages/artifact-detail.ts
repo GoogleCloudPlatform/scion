@@ -1022,11 +1022,24 @@ export class ScionPageArtifactDetail extends LitElement {
       .version-info .v-state.current {
         color: var(--sl-color-success-700);
       }
+      .version-menu sl-menu {
+        --auto-size-available-width: calc(100vw - 1.5rem);
+        max-width: calc(100vw - 1.5rem);
+        box-sizing: border-box;
+      }
+      .version-menu sl-menu-item::part(base) {
+        white-space: normal;
+      }
+      .version-menu sl-menu-item::part(label) {
+        min-width: 0;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
       .menu-note {
         display: block;
         font-size: 0.75rem;
         color: var(--sl-color-neutral-500);
-        max-width: 22rem;
+        max-width: min(22rem, 100%);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -5535,7 +5548,7 @@ export class ScionPageArtifactDetail extends LitElement {
     const v = this.data!.version;
     const draft = this.reviewDraftsEnabled ? this.savedDraft : null;
     return html`
-      <sl-dropdown class="version-menu">
+      <sl-dropdown class="version-menu" hoist>
         <sl-button slot="trigger" size="small" caret> Version ${this.versionLabel(v)} </sl-button>
         <sl-menu
           @sl-select=${(e: CustomEvent<{ item: { value: string } }>): void => {

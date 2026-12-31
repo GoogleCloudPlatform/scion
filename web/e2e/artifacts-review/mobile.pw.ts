@@ -1119,3 +1119,130 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
     });
   }
 });
+
+test.describe('version menu on phone widths', () => {
+  test.beforeAll(async () => {
+    await setReviewDrafts(true);
+  });
+
+  test.afterAll(async () => {
+    await setReviewDrafts(null);
+  });
+
+  for (const width of [375, 430]) {
+    test(`opening version menu causes no horizontal overflow at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      const v1 = await publish({
+        project,
+        title: `Version Menu Mobile ${width}px`,
+        note: 'Initial publication note with enough words to exceed a narrow mobile viewport width',
+        entry: 'index.md',
+        files: { 'index.md': Buffer.from('# Version 1\n\nInitial content.\n') },
+      });
+      await publish({
+        artifactId: v1.id,
+        note: 'Follow-up revision note describing layout changes across narrow phone viewports',
+        entry: 'index.md',
+        files: { 'index.md': Buffer.from('# Version 2\n\nUpdated content.\n') },
+      });
+
+      // Save a review draft on v2 so the Draft badge renders in the Version menu.
+      await openArtifact(page, project, v1.id);
+      await startGraphicalReview(page);
+      await editor(page).click();
+      await expect(editor(page)).toBeFocused();
+      await settleAfterFocus(page);
+      await page.keyboard.type('X');
+      const saveBtn = toolbar(page).locator('.g-review-actions sl-button.save-draft-btn');
+      await expect(saveBtn).not.toHaveAttribute('disabled', '');
+      await saveBtn.click();
+      await expect(toolbar(page).locator('.draft-status-icon')).toBeVisible();
+
+      // Reopen the artifact detail view (outside review mode) so the header
+      // Version menu is visible with the saved draft attached to v2.
+      await openArtifact(page, project, v1.id);
+      const dropdown = page.locator('scion-page-artifact-detail sl-dropdown.version-menu');
+      const trigger = dropdown.locator('sl-button[slot="trigger"]');
+      await expect(trigger).toBeVisible();
+
+      const beforeOverflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(beforeOverflow.scrollWidth).toBeLessThanOrEqual(beforeOverflow.innerWidth);
+
+      await trigger.click();
+      await expect(dropdown).toHaveAttribute('open', '');
+      const menu = dropdown.locator('sl-menu');
+      await expect(menu).toBeVisible();
+
+      const layout = await dropdown.evaluate((dd) => {
+        const m = dd.querySelector('sl-menu')!;
+        const menuRect = m.getBoundingClientRect();
+        const checkedItem = m.querySelector('sl-menu-item[value="2"]')!;
+        const checkedRect = checkedItem.getBoundingClientRect();
+        const checkIcon = checkedItem.shadowRoot?.querySelector('.menu-item__check');
+        const checkStyle = checkIcon ? getComputedStyle(checkIcon) : null;
+        const checkRect = checkIcon ? checkIcon.getBoundingClientRect() : null;
+        const labelEl = checkedItem.shadowRoot?.querySelector('.menu-item__label');
+        const labelStyle = labelEl ? getComputedStyle(labelEl) : null;
+        const badge = checkedItem.querySelector('sl-badge.draft-chip-badge');
+        const badgeRect = badge ? badge.getBoundingClientRect() : null;
+        const note = checkedItem.querySelector('.menu-note');
+        const noteRect = note ? note.getBoundingClientRect() : null;
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          menuLeft: menuRect.left,
+          menuRight: menuRect.right,
+          menuWidth: menuRect.width,
+          checkedAttr: checkedItem.hasAttribute('checked'),
+          checkedRight: checkedRect.right,
+          checkVisible: checkStyle?.visibility === 'visible',
+          checkWidth: checkRect?.width ?? 0,
+          labelWhiteSpace: labelStyle?.whiteSpace ?? '',
+          labelScrollWidth: labelEl?.scrollWidth ?? 0,
+          labelClientWidth: labelEl?.clientWidth ?? 0,
+          badgeText: badge?.textContent?.trim() ?? '',
+          badgeRight: badgeRect?.right ?? 0,
+          badgeWidth: badgeRect?.width ?? 0,
+          noteText: note?.textContent?.trim() ?? '',
+          noteRight: noteRect?.right ?? 0,
+          noteHeight: noteRect?.height ?? 0,
+        };
+      });
+
+      expect(layout.scrollWidth, `${width}px: document scrollWidth`).toBeLessThanOrEqual(
+        layout.innerWidth
+      );
+      expect(layout.menuLeft, `${width}px: menu left inside viewport`).toBeGreaterThanOrEqual(-0.5);
+      expect(layout.menuRight, `${width}px: menu right inside viewport`).toBeLessThanOrEqual(
+        layout.innerWidth + 0.5
+      );
+      expect(layout.menuWidth, `${width}px: menu width capped to viewport`).toBeLessThanOrEqual(
+        layout.innerWidth
+      );
+      expect(layout.checkedAttr, `${width}px: current version checked`).toBe(true);
+      expect(layout.checkVisible, `${width}px: check icon visible`).toBe(true);
+      expect(layout.checkWidth, `${width}px: check icon rendered`).toBeGreaterThan(0);
+      expect(layout.labelWhiteSpace, `${width}px: label wraps`).toBe('normal');
+      expect(
+        layout.labelScrollWidth,
+        `${width}px: label has no horizontal overflow`
+      ).toBeLessThanOrEqual(layout.labelClientWidth + 1);
+      expect(layout.checkedRight, `${width}px: item fits inside menu`).toBeLessThanOrEqual(
+        layout.menuRight + 0.5
+      );
+      expect(layout.badgeText, `${width}px: Draft badge text`).toBe('Draft');
+      expect(layout.badgeWidth, `${width}px: Draft badge rendered`).toBeGreaterThan(0);
+      expect(layout.badgeRight, `${width}px: Draft badge inside menu`).toBeLessThanOrEqual(
+        layout.menuRight + 0.5
+      );
+      expect(layout.noteText, `${width}px: note text present`).toContain('Follow-up revision note');
+      expect(layout.noteHeight, `${width}px: note rendered`).toBeGreaterThan(0);
+      expect(layout.noteRight, `${width}px: note inside menu`).toBeLessThanOrEqual(
+        layout.menuRight + 0.5
+      );
+    });
+  }
+});
