@@ -992,6 +992,8 @@ func TestHeadlessCreate_ProjectDefaultsParityTable(t *testing.T) {
 			projectSettingSystemOneEvaluation:                SystemOneEvaluationModeOff,
 			projectSettingSystemOneEvaluationInstances:       `["inst-a"]`,
 			projectSettingSystemOneEvaluationDefaultInstance: "inst-a",
+			projectSettingAPIRateLimitRequestsPerMinute:      "120",
+			projectSettingAPIRateLimitBurst:                  "240",
 		})
 	})
 
