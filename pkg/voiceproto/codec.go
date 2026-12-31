@@ -82,6 +82,9 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypeAppReadiness:
 		var m AppReadinessMessage
 		return decodeAndValidate(data, &m)
+	case TypeRecapPresented:
+		var m RecapPresentedMessage
+		return decodeAndValidate(data, &m)
 	case TypeSessionCancel:
 		var m SessionCancelMessage
 		return decodeAndValidate(data, &m)

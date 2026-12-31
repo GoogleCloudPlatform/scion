@@ -54,9 +54,10 @@ func f1r3AdapterUtt(exact bool, pos, qual string) string {
 func TestVM12717F1R3_HintedOrdinalBothScriptedAdapters(t *testing.T) {
 	setups := map[string]func(t *testing.T, e *f1rEnv){
 		"presented": func(t *testing.T, e *f1rEnv) {},
-		// Ann revoked and an explicit focus on A2 refused.
+		// Ann & Cam revoked and an explicit focus on A2 refused.
 		"refused_focus": func(t *testing.T, e *f1rEnv) {
 			e.rec.revoked["ag_gp"] = true
+			e.rec.revoked["ag_cam"] = true
 			if errs := e.card(voiceproto.CardActionFocus, "A2"); len(errs) == 0 || errs[0].Code != voiceproto.ErrCodeFocusUnavailable {
 				t.Fatalf("want focus_unavailable, got %+v", errs)
 			}
@@ -81,12 +82,12 @@ func TestVM12717F1R3_HintedOrdinalBothScriptedAdapters(t *testing.T) {
 		name, setup, target, project, pos, qual, want string // want "" = terminal
 	}{
 		{"third_bob", "presented", "Bob", "", "third", "from Bob", "B1"},
-		{"duplicate_speaker_second_ann", "presented", "Ann", "", "second", "from Ann", "A2"},
+		{"speaker_second_cam", "presented", "Cam", "", "second", "from Cam", "A2"},
 		{"project_only_second_yard", "presented", "", "yard", "second", "in yard", "A2"},
 		{"unconfirmed_hint_second", "presented", "Bob", "", "second", "", "A2"},
 		{"pruned_first_ann", "pruned_slots", "Ann", "", "first", "from Ann", "A1"},
 		{"mismatch_second_bob", "presented", "Bob", "", "second", "from Bob", ""},
-		{"duplicate_speaker_third_ann", "presented", "Ann", "", "third", "from Ann", ""},
+		{"mismatch_third_ann", "presented", "Ann", "", "third", "from Ann", ""},
 		{"out_of_range_fourth_bob", "presented", "Bob", "", "fourth", "from Bob", ""},
 		{"project_only_mismatch_garden", "presented", "", "garden", "second", "in garden", ""},
 		{"missing_ledger_second_ann", "missing_ledger_after_reconnect", "Ann", "", "second", "from Ann", ""},

@@ -89,6 +89,7 @@ const (
 	TypeDraftAction    MessageType = "draft.action"
 	TypeActivityUpdate MessageType = "activity.update"
 	TypeAppReadiness   MessageType = "app.readiness"
+	TypeRecapPresented MessageType = "recap.presented"
 	TypeSessionCancel  MessageType = "session.cancel"
 	TypeSessionSilence MessageType = "session.silence"
 
@@ -780,6 +781,12 @@ const CapabilityPlayRetryV1 = "play_retry_v1"
 // spoken catch-up recaps (playback kind catchup_recap, recap_id/recap_status on
 // caption.update, and recap_outcome on reply.card).
 const CapabilityCatchupRecapV1 = "catchup_recap_v1"
+
+// CapabilityRecapPresentAckV1 is the additive session capability that enables
+// client-to-Hub recap.presented confirmation for grouped catch-up recaps over
+// SubprotocolV1Ext. It requires CapabilityCatchupRecapV1 and is renegotiated
+// on every connection epoch.
+const CapabilityRecapPresentAckV1 = "recap_present_ack_v1"
 
 // CapabilityReplyStateV1 is the session capability that opts a client into
 // reply.state_changed frames, session.error(ack_failed) and reply.card
@@ -1507,6 +1514,40 @@ func (m AppReadinessMessage) Validate() error {
 	case MicStateOff, MicStateOnDevice, MicStateSending:
 	default:
 		return fmt.Errorf("invalid mic_state %q", m.MicState)
+	}
+	return nil
+}
+
+// RecapPresentedMessage confirms that the foreground client visibly rendered
+// the active grouped catch-up recap identified by (epoch, recap_id,
+// playback_id, generation). It carries no client-supplied source IDs.
+type RecapPresentedMessage struct {
+	V          int         `json:"v"`
+	Type       MessageType `json:"type"`
+	Epoch      uint64      `json:"epoch"`
+	RecapID    string      `json:"recap_id"`
+	PlaybackID string      `json:"playback_id"`
+	Generation uint64      `json:"generation"`
+}
+
+func (m RecapPresentedMessage) MessageType() MessageType { return TypeRecapPresented }
+func (m RecapPresentedMessage) Version() int             { return m.V }
+
+func (m RecapPresentedMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeRecapPresented); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.RecapID == "" || len(m.RecapID) > MaxIdentifierLen {
+		return fmt.Errorf("recap_id must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if m.PlaybackID == "" || len(m.PlaybackID) > MaxIdentifierLen {
+		return fmt.Errorf("playback_id must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if m.Generation == 0 {
+		return errors.New("generation must be >= 1")
 	}
 	return nil
 }

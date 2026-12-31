@@ -979,7 +979,8 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 
 	s.lastLinkedRecapProvenance = slices.Clone(boundProvenance)
 	cleanTranscript := strings.TrimSpace(speech.StripPrivate(renderRes.Caption))
-	if err := s.beginRecapPlaybackWithFramesLocked(recapID, boundIDs, cleanTranscript, frames); err != nil {
+	orderedSlotsUnambiguous := s.recapOrderedSlotsUnambiguousLocked(cleanTranscript, includedIDs, boundIDs, boundProvenance, renderRes.VerifyReq)
+	if err := s.beginRecapPlaybackWithFramesLocked(recapID, boundIDs, cleanTranscript, frames, orderedSlotsUnambiguous); err != nil {
 		s.releaseOwnRecapClaimLocked(mySynthID)
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(boundIDs), "", "recap_playback_start_failed")
 		s.emitRecapStatusCaptionLocked(recapID, RecapStatusCountOnly, boundIDs, formatCountOnlyOverview(renderRes.VerifyReq.Groups, len(boundIDs)), false)
@@ -988,24 +989,27 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 	}
 }
 
-func (s *Session) beginRecapPlaybackWithFramesLocked(recapID string, messageIDs []string, text string, frames [][]byte) error {
+func (s *Session) beginRecapPlaybackWithFramesLocked(recapID string, messageIDs []string, text string, frames [][]byte, orderedSlotsUnambiguous bool) error {
 	s.generation++
 	s.nextStreamID++
 	s.nextPlaybackID++
 	pbID := fmt.Sprintf("pb_%04d", s.nextPlaybackID)
 
 	pb := &activePlaybackState{
-		PlaybackID:   pbID,
-		StreamID:     s.nextStreamID,
-		Generation:   s.generation,
-		Kind:         PlaybackKindCatchupRecap,
-		MessageIDs:   slices.Clone(messageIDs),
-		Frames:       frames,
-		StartSeq:     0,
-		LastSentSeq:  -1,
-		LastAckedSeq: -1,
-		CaptionText:  text,
-		RecapID:      recapID,
+		PlaybackID:              pbID,
+		StreamID:                s.nextStreamID,
+		Epoch:                   s.epoch,
+		Generation:              s.generation,
+		Kind:                    PlaybackKindCatchupRecap,
+		MessageIDs:              slices.Clone(messageIDs),
+		Frames:                  frames,
+		StartSeq:                0,
+		LastSentSeq:             -1,
+		LastAckedSeq:            -1,
+		CaptionText:             text,
+		RecapID:                 recapID,
+		RecapSources:            s.freezeRecapSourcesLocked(messageIDs),
+		OrderedSlotsUnambiguous: orderedSlotsUnambiguous,
 	}
 
 	startMsg := PlaybackStartMessage{
@@ -1046,33 +1050,133 @@ func (s *Session) beginRecapPlaybackWithFramesLocked(recapID string, messageIDs 
 	}
 
 	s.activePlayback = pb
-	s.recordFocusedRecapLocked(messageIDs)
+	// Do not bind focus at playback.start; clear and fence prior focus until
+	// presentation is confirmed via foreground recap.presented or validated
+	// playback.ack(completed) at EOF.
+	s.recall.focus = nil
+	s.recall.focusRefusedEpoch = 0
+	s.recall.incompleteRecapEpoch = s.epoch
+	s.spokenPresented = spokenPresentation{Epoch: s.epoch, Fenced: true}
 	s.pumpPlaybackFramesLocked()
 	return nil
 }
 
-// recordFocusedRecapLocked makes the items of a spoken catch-up recap the
-// focused answer, in the order the recap named them, so zero-click follow-ups
-// ("the second one", "tell me more", "what exactly did it say") resolve to a
-// recap item without a manual card selection. Later arrivals never touch the
-// ledger. Caller holds s.mu.
-func (s *Session) recordFocusedRecapLocked(messageIDs []string) {
-	cites := make([]recall.Fact, 0, len(messageIDs))
-	for _, id := range messageIDs {
+// recapOrderedSlotsUnambiguousLocked reports whether a grouped catch-up recap
+// has an unambiguous 1-to-1 ordered presentation suitable for ordinal binding:
+// a verified complete caption for the presented set, no dropped slots relative
+// to includedIDs, and exactly one item per group in matching bound order and
+// provenance. Count equality (len(Groups) == len(boundIDs)) alone is never
+// sufficient. Caller holds s.mu.
+func (s *Session) recapOrderedSlotsUnambiguousLocked(
+	cleanCaption string,
+	includedIDs []string,
+	boundIDs []string,
+	boundProvenance []replyrender.LinkedRecapProvenance,
+	verifyReq CatchupRecapRequest,
+) bool {
+	if cleanCaption == "" || len(boundIDs) < replyrender.MinLinkedRecapItems {
+		return false
+	}
+	if speech.VerifyCatchupRecapTranscript(verifyReq, cleanCaption) != speech.VerifyOK {
+		return false
+	}
+	if len(boundIDs) != len(includedIDs) || len(boundProvenance) != len(boundIDs) {
+		return false
+	}
+	if len(verifyReq.Groups) != len(boundIDs) {
+		return false
+	}
+	for i, id := range boundIDs {
+		g := verifyReq.Groups[i]
+		wantOrdinalID := fmt.Sprintf("item_%d", i+1)
+		if len(g.Items) != 1 || g.Items[0].MessageID != wantOrdinalID {
+			return false
+		}
+		prov := boundProvenance[i]
+		if prov.MessageID != id || strings.TrimSpace(prov.SourceKey) == "" || strings.TrimSpace(prov.SenderAgentID) == "" {
+			return false
+		}
 		rec, ok := s.replies[id]
 		if !ok || rec.Dismissed || rec.SenderAgentID == "" {
+			return false
+		}
+		if prov.SenderAgentID != strings.TrimSpace(rec.SenderAgentID) ||
+			prov.SourceKey != strings.TrimSpace(rec.SourceKey) ||
+			prov.ReplyToMessageID != strings.TrimSpace(rec.ReplyToMessageID) {
+			return false
+		}
+		if !strings.EqualFold(strings.TrimSpace(g.Sender), strings.TrimSpace(spokenName(rec.Sender))) {
+			return false
+		}
+		if (g.ProjectRequired || strings.TrimSpace(g.Project) != "") &&
+			!strings.EqualFold(strings.TrimSpace(g.Project), strings.TrimSpace(spokenName(rec.Project))) {
+			return false
+		}
+	}
+	return true
+}
+
+// freezeRecapSourcesLocked captures the exact presented order of a grouped
+// catch-up recap at playback start. Missing or dismissed entries keep an
+// unavailable slot so later ordinals never shift onto a neighbour. Caller
+// holds s.mu.
+func (s *Session) freezeRecapSourcesLocked(messageIDs []string) []focusedSourceRef {
+	sources := make([]focusedSourceRef, len(messageIDs))
+	for i, id := range messageIDs {
+		rec, ok := s.replies[id]
+		if !ok || rec.Dismissed || rec.SenderAgentID == "" {
+			sources[i] = focusedSourceRef{Unavailable: true}
 			continue
 		}
-		cites = append(cites, recall.Fact{
-			Kind:      recall.FactReply,
+		sources[i] = focusedSourceRef{
 			MessageID: rec.MessageID,
 			AgentID:   rec.SenderAgentID,
 			Speaker:   rec.Sender,
 			Project:   rec.Project,
+			Kind:      recall.FactReply,
 			Verified:  rec.ParentVerified,
-		})
+		}
 	}
-	s.recordFocusedSourcesLocked("", cites)
+	return sources
+}
+
+// commitRecapSourcesLocked commits the frozen presentation order of a
+// confirmed catch-up recap into the focus ledger and spoken-play list. Any
+// slot whose reply was removed or dismissed before commit stays unavailable at
+// its original index so later ordinals never shift. Caller holds s.mu.
+func (s *Session) commitRecapSourcesLocked(frozen []focusedSourceRef) {
+	if len(frozen) == 0 {
+		return
+	}
+	sources := make([]focusedSourceRef, len(frozen))
+	for i, src := range frozen {
+		if src.Unavailable || src.MessageID == "" || src.AgentID == "" {
+			sources[i] = focusedSourceRef{Unavailable: true}
+			continue
+		}
+		rec, ok := s.replies[src.MessageID]
+		if !ok || rec.Dismissed || rec.SenderAgentID != src.AgentID {
+			sources[i] = focusedSourceRef{Unavailable: true}
+			continue
+		}
+		src.Verified = rec.ParentVerified
+		sources[i] = src
+	}
+	s.recall.focus = &focusedAnswer{Epoch: s.epoch, Sources: sources}
+	s.recall.focusRefusedEpoch = 0
+	s.recall.incompleteRecapEpoch = 0
+	if len(sources) == 1 && !sources[0].Unavailable {
+		s.noteForegroundPrimaryFocusLocked(sources[0].AgentID, sources[0].Speaker, sources[0].Project, "")
+	}
+	s.bindSpokenPresentedToFocusLocked(sources)
+}
+
+// recordFocusedRecapLocked makes the items of a spoken catch-up recap the
+// focused answer, in the order the recap named them, preserving unavailable
+// slots for missing or dismissed items so later ordinals never shift.
+// Caller holds s.mu.
+func (s *Session) recordFocusedRecapLocked(messageIDs []string) {
+	s.commitRecapSourcesLocked(s.freezeRecapSourcesLocked(messageIDs))
 }
 
 func (s *Session) emitRecapStatusCaptionLocked(recapID, status string, messageIDs []string, text string, interrupted bool) {

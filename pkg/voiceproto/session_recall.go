@@ -67,6 +67,13 @@ const (
 	RecallTimeoutText       = "Couldn't check the Hub right now."
 	RecallAccessChangedText = "That source is no longer available to you."
 	RecallNeedsTargetText   = "Which agent do you mean?"
+	// RecallIncompleteRecapText is the Hub-authored clarification spoken when
+	// an interrupted catch-up recap was never confirmed presented and the user
+	// refers to an item by ordinal or unqualified follow-up.
+	RecallIncompleteRecapText = "The catch-up recap didn't finish, so I'm not sure which reply you mean. Which agent's reply would you like?"
+	// IncompleteRecapClarifyReason marks a StatusNeedsTarget pre-resolved fact
+	// produced for an unconfirmed interrupted catch-up recap.
+	IncompleteRecapClarifyReason = "incomplete_recap"
 )
 
 // Recall defaults.
@@ -125,6 +132,9 @@ type recallState struct {
 	// focusRefusedEpoch is the connection epoch in which an explicit focus
 	// selection was last refused, or 0. See noteFocusRefusedLocked.
 	focusRefusedEpoch uint64
+	// incompleteRecapEpoch is the connection epoch in which a grouped catch-up
+	// recap started playback without yet being confirmed presented, or 0.
+	incompleteRecapEpoch uint64
 }
 
 // SetRecall installs the Hub read seam and records whether the connection
@@ -735,6 +745,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			UtteranceID: in.UtteranceID,
 			VisibleKind: VisibleAnswerRecall,
 		}); err == nil {
+			s.bindRecallPlaybackAccessLocked(out, in.UtteranceID, reqID)
 			s.recordDebugPlaybackStartedLocked(PlaybackKindReceipt, nil, playText, rawRecallTr, captionCorrelation{
 				RequestID:   reqID,
 				UtteranceID: in.UtteranceID,
@@ -980,6 +991,9 @@ func projectSummaryFallbackText(p *recall.ProjectSummary) string {
 
 func clarificationText(f recall.Facts) string {
 	if len(f.Candidates) == 0 {
+		if f.Reason == IncompleteRecapClarifyReason {
+			return RecallIncompleteRecapText
+		}
 		return RecallNeedsTargetText
 	}
 	labels := make([]string, 0, len(f.Candidates))

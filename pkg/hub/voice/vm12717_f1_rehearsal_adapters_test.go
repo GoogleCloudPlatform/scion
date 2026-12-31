@@ -48,7 +48,7 @@ var f1rQuotes = map[string]string{"A1": "Basil for the window.", "A2": "Thyme fo
 func newF1rEnv(t *testing.T, adapter string) *f1rEnv {
 	t.Helper()
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
-	const approved = "Ann picked basil for the window and thyme for the border. Bob picked mint for the patio."
+	const approved = "Ann picked basil for the window. Cam picked thyme for the border. Bob picked mint for the patio."
 	var mock *recapAdapterMock
 	if adapter == "gemini" {
 		mock = newRecapGeminiScriptedMock(t)
@@ -58,13 +58,13 @@ func newF1rEnv(t *testing.T, adapter string) *f1rEnv {
 	sim := voiceproto.NewSimProvider()
 	prov := &f1HybridProvider{SimProvider: sim, tts: mock.provider}
 	rec := &f1Recaller{facts: map[string]recall.Fact{}, revoked: map[string]bool{}}
-	for _, id := range []string{"A1", "B1", "A2"} {
-		sp, ag := "Ann", "ag_gp"
-		if id == "B1" {
-			sp, ag = "Bob", "ag_bob"
-		}
-		rec.facts[id] = recall.Fact{Ref: "f-" + id, Kind: recall.FactReply, Speaker: sp, Project: "yard",
-			QuotedText: f1rQuotes[id], Verified: true, MessageID: id, AgentID: ag, RecordedAt: now.Add(-time.Hour)}
+	for _, spec := range []struct{ id, sp, ag string }{
+		{"A1", "Ann", "ag_gp"},
+		{"A2", "Cam", "ag_cam"},
+		{"B1", "Bob", "ag_bob"},
+	} {
+		rec.facts[spec.id] = recall.Fact{Ref: "f-" + spec.id, Kind: recall.FactReply, Speaker: spec.sp, Project: "yard",
+			QuotedText: f1rQuotes[spec.id], Verified: true, MessageID: spec.id, AgentID: spec.ag, RecordedAt: now.Add(-time.Hour)}
 	}
 	answer := func(f recall.Facts) (voiceproto.SpokenResponse, error) {
 		if len(f.Facts) == 1 {
@@ -78,6 +78,7 @@ func newF1rEnv(t *testing.T, adapter string) *f1rEnv {
 	s := voiceproto.NewSession(prov, voiceproto.NewSimDispatcher(nil), voiceproto.SessionConfig{
 		SessionID: "vs_f1r", Clock: func() time.Time { return now }, FeedCorrelation: true, IdleTimeout: time.Minute,
 	})
+	s.SetExtSubprotocol(true)
 	s.SetReplyRenderer(replyrender.NewRenderer(replyrender.Config{Generator: gen, BudgetTokens: 10000}), "user_f1r", true)
 	s.SetRecall(rec, true)
 	s.SetRecallTuning(time.Second, time.Minute, 20)
@@ -92,16 +93,44 @@ func newF1rEnv(t *testing.T, adapter string) *f1rEnv {
 	}
 	if err := s.DeliverInitialBacklog(context.Background(), []voiceproto.IncomingReply{
 		mk("A1", "Ann", "ag_gp", "window", "Basil.", 3),
-		mk("B1", "Bob", "ag_bob", "patio", "Mint.", 2),
-		mk("A2", "Ann", "ag_gp", "border", "Thyme.", 1),
+		mk("A2", "Cam", "ag_cam", "border", "Thyme.", 2),
+		mk("B1", "Bob", "ag_bob", "patio", "Mint.", 1),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	var recap f1Result
-	f1Drain(t, s, e.epoch, &recap)
-	if len(recap.starts) == 0 || recap.frames == 0 {
+	var recapStart *voiceproto.PlaybackStartMessage
+	var recapID string
+	for _, it := range s.DrainOutboundOrdered() {
+		if it.Frame != nil {
+			recap.frames++
+			continue
+		}
+		switch m := it.Message.(type) {
+		case voiceproto.CaptionUpdateMessage:
+			if m.RecapID != "" {
+				recapID = m.RecapID
+			}
+		case voiceproto.PlaybackStartMessage:
+			recap.starts = append(recap.starts, fmt.Sprintf("%s(total=%d)", m.Kind, m.TotalFrames))
+			if m.Kind == voiceproto.PlaybackKindCatchupRecap {
+				cp := m
+				recapStart = &cp
+			}
+		}
+	}
+	if recapStart == nil || recapID == "" || recap.frames == 0 {
 		t.Fatalf("recap did not play through %s adapter", adapter)
 	}
+	if err := s.HandleRecapPresented(voiceproto.RecapPresentedMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeRecapPresented, Epoch: e.epoch,
+		RecapID: recapID, PlaybackID: recapStart.PlaybackID, Generation: recapStart.Generation,
+	}); err != nil {
+		t.Fatalf("HandleRecapPresented: %v", err)
+	}
+	_ = s.HandleSessionCancel(voiceproto.SessionCancelMessage{V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionCancel,
+		Epoch: e.epoch, Generation: recapStart.Generation, PlaybackID: recapStart.PlaybackID, Reason: "f1_probe"})
+	s.DrainOutboundOrdered()
 	t.Logf("recap via %s: playback=%v frames=%d ledger=%v", adapter, recap.starts, recap.frames, s.FocusedAnswerSources())
 	return e
 }
@@ -109,8 +138,8 @@ func newF1rEnv(t *testing.T, adapter string) *f1rEnv {
 func (e *f1rEnv) hello() {
 	ready, err := e.s.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
 		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello, ClientKind: voiceproto.ClientKindWeb,
-		Audio: voiceproto.DefaultAudioFormat(), SessionID: "vs_f1r",
-		Capabilities: []string{voiceproto.CapabilityOfferStatusV1, voiceproto.CapabilityCatchupRecapV1},
+		Audio: voiceproto.DefaultAudioFormat(), SessionID: "vs_f1r", Visible: true,
+		Capabilities: []string{voiceproto.CapabilityOfferStatusV1, voiceproto.CapabilityCatchupRecapV1, voiceproto.CapabilityRecapPresentAckV1},
 	})
 	if err != nil {
 		e.t.Fatal(err)
@@ -205,6 +234,7 @@ func TestVM12717F1R_BothScriptedAdapters(t *testing.T) {
 		t.Run(adapter+"/c3_refused_focus_unqualified_exact", func(t *testing.T) {
 			e := newF1rEnv(t, adapter)
 			e.rec.revoked["ag_gp"] = true
+			e.rec.revoked["ag_cam"] = true
 			if errs := e.card(voiceproto.CardActionFocus, "A2"); len(errs) == 0 || errs[0].Code != voiceproto.ErrCodeFocusUnavailable {
 				t.Fatalf("want focus_unavailable, got %+v", errs)
 			}
@@ -221,6 +251,7 @@ func TestVM12717F1R_BothScriptedAdapters(t *testing.T) {
 		t.Run(adapter+"/c3_fresh_selection_after_refusal", func(t *testing.T) {
 			e := newF1rEnv(t, adapter)
 			e.rec.revoked["ag_gp"] = true
+			e.rec.revoked["ag_cam"] = true
 			e.card(voiceproto.CardActionFocus, "A2")
 			e.card(voiceproto.CardActionFocus, "B1")
 			// A fresh explicit focus after the refusal binds and quotes B1.

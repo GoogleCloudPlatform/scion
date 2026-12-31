@@ -126,7 +126,7 @@ func (r f1Result) exactAudioWithheld() bool {
 
 func TestVM12717F1_BothScriptedAdapters(t *testing.T) {
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
-	const approved = "Ann picked basil for the window and thyme for the border. Bob picked mint for the patio."
+	const approved = "Ann picked basil for the window. Cam picked thyme for the border. Bob picked mint for the patio."
 	mk := func(id, sender, agent, label, body string, mins int) voiceproto.IncomingReply {
 		return voiceproto.IncomingReply{MessageID: id, SourceKey: "message:" + id, ReplyToMessageID: "req_" + id, Sender: sender, SenderAgentID: agent,
 			Project: "yard", ProjectID: "pr_yard", Summary: body, ParentVerified: true, ParentLabel: label,
@@ -134,15 +134,15 @@ func TestVM12717F1_BothScriptedAdapters(t *testing.T) {
 	}
 	backlog := []voiceproto.IncomingReply{
 		mk("A1", "Ann", "ag_gp", "window", "Basil.", 3),
-		mk("B1", "Bob", "ag_bob", "patio", "Mint.", 2),
-		mk("A2", "Ann", "ag_gp", "border", "Thyme.", 1),
+		mk("A2", "Cam", "ag_cam", "border", "Thyme.", 2),
+		mk("B1", "Bob", "ag_bob", "patio", "Mint.", 1),
 	}
 	quotes := map[string]string{"A1": "Basil for the window.", "A2": "Thyme for the border.", "B1": "Mint for the patio."}
 	hello := func(s *voiceproto.Session) uint64 {
 		ready, err := s.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
 			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello, ClientKind: voiceproto.ClientKindWeb,
-			Audio: voiceproto.DefaultAudioFormat(), SessionID: "vs_f1",
-			Capabilities: []string{voiceproto.CapabilityOfferStatusV1, voiceproto.CapabilityCatchupRecapV1},
+			Audio: voiceproto.DefaultAudioFormat(), SessionID: "vs_f1", Visible: true,
+			Capabilities: []string{voiceproto.CapabilityOfferStatusV1, voiceproto.CapabilityCatchupRecapV1, voiceproto.CapabilityRecapPresentAckV1},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -164,11 +164,7 @@ func TestVM12717F1_BothScriptedAdapters(t *testing.T) {
 				prov := &f1HybridProvider{SimProvider: sim, tts: mock.provider}
 				rec := &f1Recaller{facts: map[string]recall.Fact{}, revoked: map[string]bool{}}
 				for _, r := range backlog {
-					sp := "Ann"
-					if r.SenderAgentID == "ag_bob" {
-						sp = "Bob"
-					}
-					rec.facts[r.MessageID] = recall.Fact{Ref: "f-" + r.MessageID, Kind: recall.FactReply, Speaker: sp, Project: "yard",
+					rec.facts[r.MessageID] = recall.Fact{Ref: "f-" + r.MessageID, Kind: recall.FactReply, Speaker: r.Sender, Project: "yard",
 						QuotedText: quotes[r.MessageID], Verified: true, MessageID: r.MessageID, AgentID: r.SenderAgentID, RecordedAt: now.Add(-time.Hour)}
 				}
 				answer := func(f recall.Facts) (voiceproto.SpokenResponse, error) {
@@ -184,6 +180,7 @@ func TestVM12717F1_BothScriptedAdapters(t *testing.T) {
 				s := voiceproto.NewSession(prov, voiceproto.NewSimDispatcher(nil), voiceproto.SessionConfig{
 					SessionID: "vs_f1", Clock: func() time.Time { return now }, FeedCorrelation: true, IdleTimeout: time.Minute,
 				})
+				s.SetExtSubprotocol(true)
 				s.SetReplyRenderer(replyrender.NewRenderer(replyrender.Config{Generator: gen, BudgetTokens: 10000}), "user_f1", true)
 				s.SetRecall(rec, true)
 				s.SetRecallTuning(time.Second, time.Minute, 20)
@@ -195,7 +192,41 @@ func TestVM12717F1_BothScriptedAdapters(t *testing.T) {
 					t.Fatal(err)
 				}
 				var recap f1Result
-				f1Drain(t, s, epoch, &recap)
+				var recapStart *voiceproto.PlaybackStartMessage
+				var recapID string
+				for _, it := range s.DrainOutboundOrdered() {
+					if it.Frame != nil {
+						recap.frames++
+						continue
+					}
+					switch m := it.Message.(type) {
+					case voiceproto.CaptionUpdateMessage:
+						if m.Speaker == voiceproto.CaptionSpeakerAssistant && strings.TrimSpace(m.Text) != "" {
+							recap.captions = append(recap.captions, m.Text)
+						}
+						if m.RecapID != "" {
+							recapID = m.RecapID
+						}
+					case voiceproto.PlaybackStartMessage:
+						recap.starts = append(recap.starts, fmt.Sprintf("%s(total=%d)", m.Kind, m.TotalFrames))
+						if m.Kind == voiceproto.PlaybackKindCatchupRecap {
+							cp := m
+							recapStart = &cp
+						}
+					}
+				}
+				if recapStart == nil || recapID == "" {
+					t.Fatalf("recap did not start on %s", adapter)
+				}
+				if err := s.HandleRecapPresented(voiceproto.RecapPresentedMessage{
+					V: voiceproto.ProtocolVersion, Type: voiceproto.TypeRecapPresented, Epoch: epoch,
+					RecapID: recapID, PlaybackID: recapStart.PlaybackID, Generation: recapStart.Generation,
+				}); err != nil {
+					t.Fatalf("HandleRecapPresented: %v", err)
+				}
+				_ = s.HandleSessionCancel(voiceproto.SessionCancelMessage{V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionCancel,
+					Epoch: epoch, Generation: recapStart.Generation, PlaybackID: recapStart.PlaybackID, Reason: "f1_probe"})
+				s.DrainOutboundOrdered()
 				calls, _ := mock.snapshot()
 				t.Logf("recap via %s: playback=%v frames_emitted=%d adapter_calls=%d captions=%q ledger=%v", adapter, recap.starts, recap.frames, calls, recap.captions, s.FocusedAnswerSources())
 				if len(recap.starts) == 0 || recap.frames == 0 {
@@ -257,7 +288,7 @@ func TestVM12717F1_BothScriptedAdapters(t *testing.T) {
 					// a cached (audio, transcript) pair: the verified quote is
 					// captioned and its audio withheld, with no synthesis call.
 					x := say("what exactly did it say")
-					if len(x.bound) != 1 || x.bound[0] != "A2" || !x.verified() || len(x.captions) == 0 || x.captions[0] != "The Ann agent said "+quotes["A2"] {
+					if len(x.bound) != 1 || x.bound[0] != "A2" || !x.verified() || len(x.captions) == 0 || x.captions[0] != "The Cam agent said "+quotes["A2"] {
 						t.Fatalf("exact: %+v", x)
 					}
 					if !x.exactAudioWithheld() || lastCalls != 0 {
@@ -282,7 +313,7 @@ func TestVM12717F1_BothScriptedAdapters(t *testing.T) {
 					if len(d.bound) != 1 || d.bound[0] != "A2" || !d.verified() {
 						t.Fatalf("detail: %+v", d)
 					}
-					rec.revoked["ag_gp"] = true
+					rec.revoked["ag_cam"] = true
 					x := say("what exactly did it say")
 					for _, b := range x.bound {
 						if b != "A2" {
@@ -290,11 +321,11 @@ func TestVM12717F1_BothScriptedAdapters(t *testing.T) {
 						}
 					}
 					all := strings.Join(x.captions, "|")
-					if x.verified() || strings.Contains(all, quotes["A2"]) || strings.Contains(all, quotes["B1"]) || strings.Contains(all, "Ann") {
+					if x.verified() || strings.Contains(all, quotes["A2"]) || strings.Contains(all, quotes["B1"]) || strings.Contains(all, "Cam") {
 						t.Errorf("RED: leaked/substituted after revocation: %+v", x)
 					}
 					for _, f := range s.FocusedAnswerSources() {
-						if f.AgentID == "ag_gp" {
+						if f.AgentID == "ag_cam" {
 							t.Errorf("RED: focus retains revoked sender: %v", s.FocusedAnswerSources())
 						}
 					}

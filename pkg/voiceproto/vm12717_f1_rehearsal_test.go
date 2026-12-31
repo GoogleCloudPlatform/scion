@@ -133,8 +133,9 @@ func f1AssertNoQuote(t *testing.T, r f1Turn, ids ...string) {
 func TestVM12717F1R_C3_RefusedFocusNoSubstitution(t *testing.T) {
 	refused := func(t *testing.T) *probeEnv {
 		e := newF1Env(t)
-		e.withRecap() // A1, A2, B1
+		e.withRecap() // A1(Ann), A2(Cam), B1(Bob)
 		e.f1Revoke("agent_ann")
+		e.f1Revoke("agent_cam")
 		fr := e.f1CardAction(CardActionFocus, "A2")
 		if len(fr.errors) == 0 || fr.errors[0].Code != ErrCodeFocusUnavailable {
 			t.Fatalf("want focus_unavailable, got %s", fr)
@@ -190,6 +191,7 @@ func TestVM12717F1R_C3_RefusedFocusNoSubstitution(t *testing.T) {
 		e := newF1Env(t)
 		e.withRecap()
 		e.f1Revoke("agent_ann")
+		e.f1Revoke("agent_cam")
 		r := e.f1Say("what exactly did it say")
 		if got := r.boundTo(); len(got) != 1 || got[0] != "B1" || !r.verified() || !r.captionHas(f1Quotes["B1"]) {
 			t.Errorf("survivor rule without a refused selection should bind B1: %s", r)
@@ -220,7 +222,7 @@ func TestVM12717F1R_UnavailableSlotsNoReindex(t *testing.T) {
 		}
 		slots := e.f1LedgerSlots()
 		t.Logf("ledger slots after access recheck: %q", slots)
-		want := []string{"A1|agent_ann|Ann|yard", "A2|agent_ann|Ann|yard", "|||"}
+		want := []string{"A1|agent_ann|Ann|yard", "A2|agent_cam|Cam|yard", "|||"}
 		if strings.Join(slots, ",") != strings.Join(want, ",") {
 			t.Errorf("RED: ledger slots %q, want %q (positions kept, revoked content cleared)", slots, want)
 		}
@@ -243,13 +245,13 @@ func TestVM12717F1R_UnavailableSlotsNoReindex(t *testing.T) {
 	t.Run("mid_recap_access_loss_slots", func(t *testing.T) {
 		e := newF1Env(t)
 		e.f1WithLiveRecap()
-		e.f1Revoke("agent_ann")
-		e.s.InterruptRecapOnAccessLoss("agent_ann")
+		e.f1Revoke("agent_cam")
+		e.s.InterruptRecapOnAccessLoss("agent_cam")
 		var r f1Turn
 		e.f1Drain(&r)
 		slots := e.f1LedgerSlots()
 		t.Logf("ledger slots after InterruptRecapOnAccessLoss: %q", slots)
-		want := []string{"|||", "|||", "B1|agent_bob|Bob|yard"}
+		want := []string{"A1|agent_ann|Ann|yard", "|||", "B1|agent_bob|Bob|yard"}
 		if strings.Join(slots, ",") != strings.Join(want, ",") {
 			t.Errorf("RED: ledger slots %q, want %q (positions kept, revoked content cleared)", slots, want)
 		}
@@ -275,8 +277,8 @@ func TestVM12717F1R_LatePriorEpochWrites(t *testing.T) {
 		var late f1Turn
 		e.f1Drain(&late)
 		t.Logf("epoch N+1 focus before=[%s] after late epoch-N recheck=[%s]; late outbound: %s", before, e.f1Focus(), late)
-		if got := e.f1Focus(); got != "A2@agent_ann" {
-			t.Errorf("RED: late epoch-N access recheck rewrote the epoch N+1 focus: [%s], want [A2@agent_ann]", got)
+		if got := e.f1Focus(); got != "A2@agent_cam" {
+			t.Errorf("RED: late epoch-N access recheck rewrote the epoch N+1 focus: [%s], want [A2@agent_cam]", got)
 		}
 		if late.verified() || len(late.starts) > 0 {
 			t.Errorf("RED: late epoch-N turn emitted on epoch N+1: %s", late)
