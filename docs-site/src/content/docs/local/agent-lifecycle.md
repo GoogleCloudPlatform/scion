@@ -619,8 +619,54 @@ runtime, so new work no longer wakes it.
 | Stalled auto-suspend | `server.hub.auto_suspend_stalled` |
 | Idle auto-suspend sweep | `lifecycle.idle_suspend` **and** `server.hub.auto_suspend_idle` |
 | Auto-wake of `idle`- or `stalled`-suspended agents, and converting them to `user` with suspend | `lifecycle.idle_suspend` |
+| Automatic end-of-day agent shut-off (stop-only) | `hub.auto_shutoff` **and** `server.hub.auto_shutoff_enabled` (with valid `auto_shutoff_time` and `auto_shutoff_timezone`) |
 
 For the settings, see [`server.hub`](/scion/reference/server-config/#hub-settings-serverhub).
+
+## Automatic End-of-Day Agent Shut-off
+
+To avoid paying for idle or forgotten agent compute overnight, Hub administrators can enable **Automatic End-of-Day Shut-off** to stop all running agents once per local calendar day at a configured wall-clock time.
+
+**Experiment gate (`hub.auto_shutoff`):** Automatic end-of-day shut-off is gated behind the alpha, default-off [`hub.auto_shutoff`](/scion/reference/experiments/#server-experiments-with-notes) experiment (server and web layers). Enable `hub.auto_shutoff` in **Admin > Operations Settings > Experiments** (`/admin/operations-settings`) first. While `hub.auto_shutoff` is off, the daily sweep does not fire, enabling or changing `server.hub.auto_shutoff_*` settings via `PUT /api/v1/admin/server-config` is refused with `412 experiment_disabled` (echoing stored values or disabling/clearing still succeeds), and the Admin UI hides the shut-off controls (showing a warning banner with actions to open the Experiments tab or disable the stored setting if `auto_shutoff_enabled` is stored as `true`).
+
+**Stop-only behavior:** Unlike idle auto-suspend, end-of-day shut-off stops running agents cleanly (`stopped` phase) and **never auto-starts or auto-wakes them**. Users start agents again when they resume work.
+
+### Configuring via the Admin UI
+
+With `hub.auto_shutoff` enabled, open **Admin > Operations Settings > Lifecycle & Retention** (`/admin/operations-settings`) and configure **Automatic End-of-Day Shut-off** inside the **Agent Lifecycle** card:
+
+- **Enable automatic end-of-day agent shut-off** (`server.hub.auto_shutoff_enabled`): Off by default.
+- **End-of-Day Shut-off Time** (`server.hub.auto_shutoff_time`): Strict 24-hour local wall-clock time in `HH:MM` format (`00:00` to `23:59`, for example `17:00`). Required when enabled.
+- **End-of-Day Shut-off Timezone** (`server.hub.auto_shutoff_timezone`): Portable IANA timezone name (for example `America/Edmonton` or `UTC`). Non-portable names such as `Local` are rejected. Required when enabled.
+- **End-of-Day Shut-off Exempt Projects** (`server.hub.auto_shutoff_exempt_projects`): Multi-select list of projects whose running agents are skipped by the daily shut-off and left running. Leave empty to apply to all projects.
+
+Changes apply live across all Hub replicas without a restart.
+
+### Configuring via `settings.yaml` or Seed Environment Variables
+
+```yaml
+server:
+  hub:
+    auto_shutoff_enabled: true
+    auto_shutoff_time: "17:00"
+    auto_shutoff_timezone: "America/Edmonton"
+    auto_shutoff_exempt_projects:
+      - "<project-id>"
+```
+
+Because `lifecycle` is a Layer-1 operational section, seed initial values on database-backed Hubs using `SCION_SEED_*` environment variables (see [Environment Variable Namespaces](/scion/reference/admin-settings/#environment-variable-namespaces)):
+
+- `SCION_SEED_SERVER_HUB_AUTOSHUTOFFENABLED` (`true` or `false`)
+- `SCION_SEED_SERVER_HUB_AUTOSHUTOFFTIME` (24-hour `HH:MM`, e.g. `17:00`)
+- `SCION_SEED_SERVER_HUB_AUTOSHUTOFFTIMEZONE` (portable IANA timezone, e.g. `America/Edmonton`, `UTC`)
+- `SCION_SEED_SERVER_HUB_AUTOSHUTOFFEXEMPTPROJECTS` (comma-separated project IDs)
+
+### Scheduling and Safeguards
+
+- **Once per local day & HA-safe:** A recurring singleton job (`agent-eod-shutoff`) checks once per minute behind a distributed lock and records a durable per-day watermark so at most one sweep runs per local calendar day within a 15-minute window after the configured time.
+- **DST-safe evaluation:** Spring-forward gaps fire once at the end of the gap; fall-back ambiguous times fire once on the first occurrence only.
+- **Fail-safe on incomplete config:** Enabling shut-off without a valid `auto_shutoff_time` and `auto_shutoff_timezone` is rejected with HTTP `422`. If invalid carried-forward values exist on disk or in the database, the Hub fails safe with end-of-day shut-off disabled until valid values are saved.
+- **Audit trail:** Each sweep records a Hub audit entry (`agent_eod_shutoff`) with the targeted and stopped agent counts.
 
 ## Never-Suspend Agents
 
