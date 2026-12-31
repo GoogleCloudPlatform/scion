@@ -85,6 +85,10 @@ const (
 	projectSettingSystemOneEvaluation                = "scion.io/system-one-evaluation"
 	projectSettingSystemOneEvaluationInstances       = "scion.io/system-one-evaluation-instances"
 	projectSettingSystemOneEvaluationDefaultInstance = "scion.io/system-one-evaluation-default-instance"
+
+	// API rate limiting overrides (ptone/scion#302, ptone/scion#13349)
+	projectSettingAPIRateLimitRequestsPerMinute = "scion.dev/api-rate-limit-requests-per-minute"
+	projectSettingAPIRateLimitBurst             = "scion.dev/api-rate-limit-burst"
 )
 
 // Valid values for projectSettingSystemOneEvaluation (design §4.6).
@@ -206,6 +210,10 @@ var projectSettingKeys = []string{
 	projectSettingSystemOneEvaluation,
 	projectSettingSystemOneEvaluationInstances,
 	projectSettingSystemOneEvaluationDefaultInstance,
+
+	// API rate limiting overrides
+	projectSettingAPIRateLimitRequestsPerMinute,
+	projectSettingAPIRateLimitBurst,
 }
 
 // handleProjectSettings handles GET/PUT on /api/v1/projects/{projectId}/settings.
@@ -457,6 +465,49 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 
+		// API rate limiting overrides (ptone/scion#302, ptone/scion#13349).
+		if present[projectSettingsFieldAPIRateLimitRPM] && merged.APIRateLimitRequestsPerMinute != nil {
+			rpm := *merged.APIRateLimitRequestsPerMinute
+			if rpm < 0 || rpm > config.HubAPIRateLimitsMaxRPM {
+				writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+					fmt.Sprintf("invalid %s %d: must be between 0 and %d; send null to clear it", projectSettingsFieldAPIRateLimitRPM, rpm, config.HubAPIRateLimitsMaxRPM),
+					map[string]interface{}{"field": projectSettingsFieldAPIRateLimitRPM})
+				return
+			}
+			s.mu.RLock()
+			maxProjRPM := s.config.APIRateLimits.MaxProjectRequestsPerMinute
+			s.mu.RUnlock()
+			if maxProjRPM > 0 {
+				if rpm == 0 {
+					writeLimitCeilingRefusal(w, &limitCeilingViolation{
+						Field:     projectSettingsFieldAPIRateLimitRPM,
+						Ceiling:   maxProjRPM,
+						Requested: 0,
+						Message:   fmt.Sprintf("%s cannot be 0 (unlimited) while hub ceiling (%d) is set", projectSettingsFieldAPIRateLimitRPM, maxProjRPM),
+					})
+					return
+				}
+				if rpm > maxProjRPM {
+					writeLimitCeilingRefusal(w, &limitCeilingViolation{
+						Field:     projectSettingsFieldAPIRateLimitRPM,
+						Ceiling:   maxProjRPM,
+						Requested: rpm,
+						Message:   fmt.Sprintf("%s (%d) exceeds hub ceiling (%d)", projectSettingsFieldAPIRateLimitRPM, rpm, maxProjRPM),
+					})
+					return
+				}
+			}
+		}
+		if present[projectSettingsFieldAPIRateLimitBurst] && merged.APIRateLimitBurst != nil {
+			burst := *merged.APIRateLimitBurst
+			if burst < 0 || burst > config.HubAPIRateLimitsMaxBurst {
+				writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError,
+					fmt.Sprintf("invalid %s %d: must be between 0 and %d; send null to clear it", projectSettingsFieldAPIRateLimitBurst, burst, config.HubAPIRateLimitsMaxBurst),
+					map[string]interface{}{"field": projectSettingsFieldAPIRateLimitBurst})
+				return
+			}
+		}
+
 		applyProjectSettingsToAnnotations(project, merged)
 
 		updated, err := s.store.UpdateProjectSettings(ctx, project.ID, project.Annotations, revReq.ExpectedRevision)
@@ -480,6 +531,10 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 		project = updated
+
+		if s.apiRateLimiter != nil {
+			s.apiRateLimiter.InvalidateProject(project.ID)
+		}
 
 		s.events.PublishProjectUpdated(ctx, project)
 		unlimitedSet := s.recordProjectUnlimitedLimits(ctx, project, stored, merged)
@@ -793,6 +848,8 @@ const (
 	projectSettingsFieldSystemOneEvaluation          = "systemOneEvaluation"
 	projectSettingsFieldSystemOneEvalInstances       = "systemOneEvaluationInstances"
 	projectSettingsFieldSystemOneEvalDefaultInst     = "systemOneEvaluationDefaultInstance"
+	projectSettingsFieldAPIRateLimitRPM              = "apiRateLimitRequestsPerMinute"
+	projectSettingsFieldAPIRateLimitBurst            = "apiRateLimitBurst"
 )
 
 // projectSettingsNullClearsFields are the fields for which JSON null clears
@@ -808,6 +865,10 @@ var projectSettingsNullClearsFields = map[string]bool{
 	// express "inherit" (ptone/scion#3925).
 	projectSettingsFieldMaxTurns:      true,
 	projectSettingsFieldMaxModelCalls: true,
+	// API rate limits are tri-state too: 0 is Unlimited, so only null can
+	// express "inherit" (ptone/scion#302, ptone/scion#13349).
+	projectSettingsFieldAPIRateLimitRPM:   true,
+	projectSettingsFieldAPIRateLimitBurst: true,
 }
 
 // projectSettingsNotStoredFields are the request keys the project settings
@@ -981,6 +1042,10 @@ func (s *Server) projectSettingsForResponse(project *store.Project) *hubclient.P
 	if s == nil || !s.experimentEnabled(experiments.ProjectTemplateOverrides) {
 		settings.TemplateOverrides = nil
 	}
+	if s == nil || !s.experimentEnabled(experiments.APIRateLimits) {
+		settings.APIRateLimitRequestsPerMinute = nil
+		settings.APIRateLimitBurst = nil
+	}
 	return settings
 }
 
@@ -1050,6 +1115,10 @@ func projectSettingsFromAnnotations(project *store.Project) *hubclient.ProjectSe
 	settings.SystemOneEvaluation = project.Annotations[projectSettingSystemOneEvaluation]
 	settings.SystemOneEvaluationInstances = systemOneEvaluationInstancesFromAnnotations(project.Annotations)
 	settings.SystemOneEvaluationDefaultInstance = project.Annotations[projectSettingSystemOneEvaluationDefaultInstance]
+
+	// API rate limiting overrides
+	settings.APIRateLimitRequestsPerMinute = countLimitAnnotation(project.Annotations, projectSettingAPIRateLimitRequestsPerMinute)
+	settings.APIRateLimitBurst = countLimitAnnotation(project.Annotations, projectSettingAPIRateLimitBurst)
 
 	return settings
 }
@@ -1140,6 +1209,10 @@ func applyProjectSettingsToAnnotations(project *store.Project, settings *hubclie
 	setOrDelete(project.Annotations, projectSettingSystemOneEvaluation, settings.SystemOneEvaluation)
 	setSystemOneEvaluationInstancesAnnotation(project.Annotations, settings.SystemOneEvaluationInstances)
 	setOrDelete(project.Annotations, projectSettingSystemOneEvaluationDefaultInstance, settings.SystemOneEvaluationDefaultInstance)
+
+	// API rate limiting overrides
+	setOrDeleteCountLimit(project.Annotations, projectSettingAPIRateLimitRequestsPerMinute, settings.APIRateLimitRequestsPerMinute)
+	setOrDeleteCountLimit(project.Annotations, projectSettingAPIRateLimitBurst, settings.APIRateLimitBurst)
 
 	// Default resources (flat keys)
 	if settings.DefaultResources != nil {

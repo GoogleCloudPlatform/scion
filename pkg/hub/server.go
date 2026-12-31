@@ -4362,7 +4362,10 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		templateLog:       logging.Subsystem("hub.templates"),
 		workspaceLog:      logging.Subsystem("hub.workspace"),
 		agentMetricsLog:   logging.Subsystem("hub.agent-metrics"),
-		apiRateLimiter:    apiratelimit.NewLimiter(apiRateLimitConfigFrom(cfg.APIRateLimits)),
+		apiRateLimiter: apiratelimit.NewLimiter(
+			apiRateLimitConfigFrom(cfg.APIRateLimits),
+			apiratelimit.WithProjectConfigLoader(newProjectAPIRateConfigLoader(s)),
+		),
 	}
 	if cfg.ConduitEarlyResolveGuardForTest {
 		srv.conduitGuardEarlyResolve.Store(true)
@@ -4866,6 +4869,9 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.deletionService.onProjectDeleted = func(projectID string) {
 		srv.invalidateTriggerRuleCacheForProject(projectID)
 		srv.refreshDecisionRetentionAfterProjectChange(projectID)
+		if srv.apiRateLimiter != nil {
+			srv.apiRateLimiter.ForgetProject(projectID)
+		}
 	}
 
 	// RS4: Initialize user access token service with authorization, audit, and

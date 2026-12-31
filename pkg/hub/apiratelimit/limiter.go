@@ -19,6 +19,7 @@ package apiratelimit
 
 import (
 	"container/list"
+	"context"
 	"math"
 	"sync"
 	"time"
@@ -42,6 +43,15 @@ const (
 	// DefaultIdleTTL is how long an untouched per-project bucket is retained
 	// before becoming eligible for LRU eviction.
 	DefaultIdleTTL = 10 * time.Minute
+
+	// DefaultProjectConfigCacheTTL is how long a project's rate-limit override
+	// annotations (or negative "inherit Hub default" entry) are cached in memory
+	// before refreshing from the store (ptone/scion#302 §3.4).
+	DefaultProjectConfigCacheTTL = 30 * time.Second
+
+	// DefaultProjectConfigCacheMaxEntries bounds the per-project config cache
+	// to O(1) memory under high project cardinality.
+	DefaultProjectConfigCacheMaxEntries = 10000
 
 	defaultEvictProbes = 8
 
@@ -83,25 +93,90 @@ func (c Config) EffectiveHubLimit() (rpm, burst int) {
 	return rpm, burst
 }
 
+// ProjectRateConfig holds a project's stored API rate-limit override
+// annotations (loaded on cache miss).
+type ProjectRateConfig struct {
+	// HasRPM reports whether the project explicitly configured
+	// api-rate-limit-requests-per-minute. When false, the project inherits
+	// the Hub's default_project_requests_per_minute.
+	HasRPM bool
+	// RPM is the project's configured requests-per-minute when HasRPM is true.
+	// 0 with HasRPM==true means explicit unlimited (still clamped by Hub
+	// MaxProjectRequestsPerMinute when > 0).
+	RPM int
+	// HasBurst reports whether the project explicitly configured
+	// api-rate-limit-burst.
+	HasBurst bool
+	// Burst is the project's configured burst when HasBurst is true.
+	// 0 means default to effective project RPM.
+	Burst int
+}
+
+// ProjectConfigLoader fetches a project's stored rate-limit override config on
+// cache miss. Returning a zero ProjectRateConfig with nil error caches a
+// negative "inherit Hub default" entry for the cache TTL. Returning a non-nil
+// error falls back to Hub defaults without caching the error.
+type ProjectConfigLoader func(ctx context.Context, projectID string) (ProjectRateConfig, error)
+
 // EffectiveDefaultProjectLimit returns the effective (requestsPerMinute, burst)
 // for a project using the Hub default, applying the ceiling consistency rule:
 // when MaxProjectRequestsPerMinute > 0, the effective project RPM is clamped
 // to MaxProjectRequestsPerMinute even if DefaultProjectRequestsPerMinute == 0.
 func (c Config) EffectiveDefaultProjectLimit() (rpm, burst int) {
-	if c.MaxProjectRequestsPerMinute > 0 {
-		if c.DefaultProjectRequestsPerMinute <= 0 || c.DefaultProjectRequestsPerMinute > c.MaxProjectRequestsPerMinute {
-			rpm = c.MaxProjectRequestsPerMinute
+	return c.EffectiveProjectLimit(ProjectRateConfig{})
+}
+
+// EffectiveProjectLimit computes the effective (requestsPerMinute, burst) for
+// a project given its stored ProjectRateConfig override and the Hub Config.
+//
+// Precedence & ceiling rules (§3.6B, §3.6C):
+//   - Absent override (HasRPM == false) inherits DefaultProjectRequestsPerMinute.
+//   - Explicit RPM == 0 means unlimited unless MaxProjectRequestsPerMinute > 0.
+//   - When MaxProjectRequestsPerMinute > 0, effective RPM is clamped to
+//     min(projectRPM, MaxProjectRequestsPerMinute) (treating unlimited as +inf),
+//     so lowering the Hub ceiling takes effect immediately without migrating
+//     existing project annotations.
+//   - When RPM > 0: explicit Burst > 0 is used; explicit Burst == 0 defaults to
+//     effective RPM; absent Burst inherits DefaultProjectBurst if > 0, else RPM.
+func (c Config) EffectiveProjectLimit(override ProjectRateConfig) (rpm, burst int) {
+	explicitUnlimited := false
+	rawRPM := 0
+	if override.HasRPM {
+		if override.RPM <= 0 {
+			explicitUnlimited = true
 		} else {
-			rpm = c.DefaultProjectRequestsPerMinute
+			rawRPM = override.RPM
 		}
 	} else {
 		if c.DefaultProjectRequestsPerMinute <= 0 {
+			explicitUnlimited = true
+		} else {
+			rawRPM = c.DefaultProjectRequestsPerMinute
+		}
+	}
+
+	if c.MaxProjectRequestsPerMinute > 0 {
+		if explicitUnlimited || rawRPM > c.MaxProjectRequestsPerMinute {
+			rpm = c.MaxProjectRequestsPerMinute
+		} else {
+			rpm = rawRPM
+		}
+	} else {
+		if explicitUnlimited {
 			return 0, 0
 		}
-		rpm = c.DefaultProjectRequestsPerMinute
+		rpm = rawRPM
 	}
-	burst = c.DefaultProjectBurst
-	if burst <= 0 {
+
+	if override.HasBurst {
+		if override.Burst > 0 {
+			burst = override.Burst
+		} else {
+			burst = rpm
+		}
+	} else if c.DefaultProjectBurst > 0 {
+		burst = c.DefaultProjectBurst
+	} else {
 		burst = rpm
 	}
 	if burst < 1 {
@@ -145,9 +220,20 @@ func (b *tokenBucket) refill(now time.Time, rate, capacity float64) {
 }
 
 type projectBucket struct {
+	key              string
+	tokens           float64
+	lastCheck        time.Time
+	lastRate         float64
+	lastCap          float64
+	hasRPMOverride   bool
+	hasBurstOverride bool
+	elem             *list.Element
+}
+
+type projectConfigCacheEntry struct {
 	key       string
-	tokens    float64
-	lastCheck time.Time
+	cfg       ProjectRateConfig
+	fetchedAt time.Time
 	elem      *list.Element
 }
 
@@ -193,6 +279,34 @@ func WithOverflowMultipliers(rateMult float64, burstMult int) Option {
 	}
 }
 
+// WithProjectConfigLoader installs the store-backed loader used on project
+// rate-config cache misses.
+func WithProjectConfigLoader(fn ProjectConfigLoader) Option {
+	return func(l *Limiter) {
+		l.projectConfigLoader = fn
+	}
+}
+
+// WithProjectConfigCacheTTL overrides the TTL for cached per-project rate
+// configurations (default 30s).
+func WithProjectConfigCacheTTL(d time.Duration) Option {
+	return func(l *Limiter) {
+		if d > 0 {
+			l.cfgCacheTTL = d
+		}
+	}
+}
+
+// WithProjectConfigCacheMaxEntries overrides the maximum number of entries in
+// the per-project rate configuration cache (default 10000).
+func WithProjectConfigCacheMaxEntries(n int) Option {
+	return func(l *Limiter) {
+		if n > 0 {
+			l.cfgCacheMaxEntries = n
+		}
+	}
+}
+
 // Limiter enforces Hub-wide and per-project continuous token-bucket rate limits
 // in memory with atomic two-scope evaluation. Safe for concurrent use.
 type Limiter struct {
@@ -207,18 +321,28 @@ type Limiter struct {
 	overflowRateMult  float64
 	overflowBurstMult int
 	now               func() time.Time
+
+	projectConfigLoader ProjectConfigLoader
+	cfgCacheMu          sync.Mutex
+	cfgCache            map[string]*projectConfigCacheEntry
+	cfgCacheOrder       list.List // front = MRU, back = LRU
+	cfgCacheTTL         time.Duration
+	cfgCacheMaxEntries  int
 }
 
 // NewLimiter creates a Limiter with the initial Config and optional overrides.
 func NewLimiter(cfg Config, opts ...Option) *Limiter {
 	l := &Limiter{
-		cfg:               cfg,
-		projects:          make(map[string]*projectBucket),
-		maxEntries:        DefaultMaxProjectEntries,
-		idleTTL:           DefaultIdleTTL,
-		overflowRateMult:  defaultOverflowRateMultiplier,
-		overflowBurstMult: defaultOverflowBurstMultiplier,
-		now:               time.Now,
+		cfg:                cfg,
+		projects:           make(map[string]*projectBucket),
+		maxEntries:         DefaultMaxProjectEntries,
+		idleTTL:            DefaultIdleTTL,
+		overflowRateMult:   defaultOverflowRateMultiplier,
+		overflowBurstMult:  defaultOverflowBurstMultiplier,
+		now:                time.Now,
+		cfgCache:           make(map[string]*projectConfigCacheEntry),
+		cfgCacheTTL:        DefaultProjectConfigCacheTTL,
+		cfgCacheMaxEntries: DefaultProjectConfigCacheMaxEntries,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -263,31 +387,67 @@ func (l *Limiter) UpdateConfig(next Config) {
 
 	oldProjRPM, oldProjBurst := l.cfg.EffectiveDefaultProjectLimit()
 	newProjRPM, newProjBurst := next.EffectiveDefaultProjectLimit()
-	if newProjRPM <= 0 {
-		// Clearing project limits drops tracked project state so re-enabling
-		// starts cleanly with fresh capacity.
+	if newProjRPM <= 0 && l.projectConfigLoader == nil {
+		// Clearing project limits when no per-project overrides are loaded
+		// drops tracked project state so re-enabling starts cleanly.
 		clear(l.projects)
 		l.order.Init()
 		l.overflow = tokenBucket{}
-	} else if oldProjRPM > 0 {
-		oldRate := float64(oldProjRPM) / 60.0
-		oldCap := float64(oldProjBurst)
-		newCap := float64(newProjBurst)
-		for _, b := range l.projects {
+	} else {
+		newDefaultRate := float64(newProjRPM) / 60.0
+		newDefaultCap := float64(newProjBurst)
+		for key, b := range l.projects {
+			rate := b.lastRate
+			capVal := b.lastCap
+			if rate <= 0 && oldProjRPM > 0 {
+				rate = float64(oldProjRPM) / 60.0
+			}
+			if capVal <= 0 && oldProjBurst > 0 {
+				capVal = float64(oldProjBurst)
+			}
 			elapsed := now.Sub(b.lastCheck).Seconds()
-			if elapsed > 0 {
-				b.tokens += elapsed * oldRate
-				if b.tokens > oldCap {
-					b.tokens = oldCap
+			if elapsed > 0 && rate > 0 {
+				b.tokens += elapsed * rate
+				if capVal > 0 && b.tokens > capVal {
+					b.tokens = capVal
 				}
 				b.lastCheck = now
 			}
-			if b.tokens > newCap {
-				b.tokens = newCap
+			if !b.hasRPMOverride {
+				if newProjRPM <= 0 {
+					if b.elem != nil {
+						l.order.Remove(b.elem)
+					}
+					delete(l.projects, key)
+					continue
+				}
+				b.lastRate = newDefaultRate
+				if !b.hasBurstOverride {
+					if b.tokens > newDefaultCap {
+						b.tokens = newDefaultCap
+					}
+					b.lastCap = newDefaultCap
+				}
+			} else if next.MaxProjectRequestsPerMinute > 0 {
+				maxRate := float64(next.MaxProjectRequestsPerMinute) / 60.0
+				if b.lastRate > maxRate {
+					b.lastRate = maxRate
+				}
+				if !b.hasBurstOverride && next.DefaultProjectBurst <= 0 {
+					maxCap := float64(next.MaxProjectRequestsPerMinute)
+					if b.tokens > maxCap {
+						b.tokens = maxCap
+					}
+					if b.lastCap > maxCap {
+						b.lastCap = maxCap
+					}
+				}
 			}
 		}
-		if l.overflow.init {
-			oldOverRate := oldRate * l.overflowRateMult
+		if newProjRPM <= 0 {
+			l.overflow = tokenBucket{}
+		} else if oldProjRPM > 0 && l.overflow.init {
+			oldOverRate := (float64(oldProjRPM) / 60.0) * l.overflowRateMult
 			oldOverCap := math.Max(1, float64(oldProjBurst*l.overflowBurstMult))
 			newOverCap := math.Max(1, float64(newProjBurst*l.overflowBurstMult))
 			l.overflow.refill(now, oldOverRate, oldOverCap)
@@ -300,22 +460,139 @@ func (l *Limiter) UpdateConfig(next Config) {
 	l.cfg = next
 }
 
+// InvalidateProject evicts projectID from the in-memory project rate-config
+// cache so the next request immediately reloads stored annotations from the
+// store. Existing token-bucket state is preserved (clamped in place on next
+// evaluation) so saving settings cannot be abused to reset a drained bucket.
+func (l *Limiter) InvalidateProject(projectID string) {
+	if l == nil || projectID == "" {
+		return
+	}
+	l.cfgCacheMu.Lock()
+	if entry, ok := l.cfgCache[projectID]; ok {
+		if entry.elem != nil {
+			l.cfgCacheOrder.Remove(entry.elem)
+		}
+		delete(l.cfgCache, projectID)
+	}
+	l.cfgCacheMu.Unlock()
+}
+
+// ForgetProject removes projectID from both the project rate-config cache and
+// the active per-project token-bucket table (used on project deletion).
+func (l *Limiter) ForgetProject(projectID string) {
+	if l == nil || projectID == "" {
+		return
+	}
+	l.InvalidateProject(projectID)
+	l.mu.Lock()
+	if b, ok := l.projects[projectID]; ok {
+		if b.elem != nil {
+			l.order.Remove(b.elem)
+		}
+		delete(l.projects, projectID)
+	}
+	l.mu.Unlock()
+}
+
+func (l *Limiter) getProjectOverride(ctx context.Context, projectID string) ProjectRateConfig {
+	if l.projectConfigLoader == nil || projectID == "" {
+		return ProjectRateConfig{}
+	}
+	now := l.now()
+	l.cfgCacheMu.Lock()
+	if entry, ok := l.cfgCache[projectID]; ok {
+		if now.Sub(entry.fetchedAt) < l.cfgCacheTTL {
+			if entry.elem != nil {
+				l.cfgCacheOrder.MoveToFront(entry.elem)
+			}
+			cfg := entry.cfg
+			l.cfgCacheMu.Unlock()
+			return cfg
+		}
+		if entry.elem != nil {
+			l.cfgCacheOrder.Remove(entry.elem)
+		}
+		delete(l.cfgCache, projectID)
+	}
+	l.cfgCacheMu.Unlock()
+
+	cfg, err := l.projectConfigLoader(ctx, projectID)
+	if err != nil {
+		return ProjectRateConfig{}
+	}
+
+	fetchedAt := l.now()
+	l.cfgCacheMu.Lock()
+	if existing, ok := l.cfgCache[projectID]; ok {
+		existing.cfg = cfg
+		existing.fetchedAt = fetchedAt
+		if existing.elem != nil {
+			l.cfgCacheOrder.MoveToFront(existing.elem)
+		}
+	} else {
+		for l.cfgCacheMaxEntries > 0 && len(l.cfgCache) >= l.cfgCacheMaxEntries {
+			oldest := l.cfgCacheOrder.Back()
+			if oldest == nil {
+				break
+			}
+			l.cfgCacheOrder.Remove(oldest)
+			if oe, ok := oldest.Value.(*projectConfigCacheEntry); ok {
+				delete(l.cfgCache, oe.key)
+			}
+		}
+		if l.cfgCacheMaxEntries > 0 {
+			entry := &projectConfigCacheEntry{
+				key:       projectID,
+				cfg:       cfg,
+				fetchedAt: fetchedAt,
+			}
+			entry.elem = l.cfgCacheOrder.PushFront(entry)
+			l.cfgCache[projectID] = entry
+		}
+	}
+	l.cfgCacheMu.Unlock()
+	return cfg
+}
+
 // Allow atomically evaluates applicable project and Hub-wide buckets at a
-// single timestamp. On refusal, no token is deducted from any bucket.
+// single timestamp using context.Background(). On refusal, no token is deducted
+// from any bucket.
+func (l *Limiter) Allow(projectID string) Result {
+	return l.AllowWithContext(context.Background(), projectID)
+}
+
+// AllowWithContext atomically evaluates applicable project and Hub-wide buckets
+// at a single timestamp, resolving per-project rate-limit overrides via the
+// bounded TTL config cache. On refusal, no token is deducted from any bucket.
 // Precedence: project scope is evaluated before Hub scope so a noisy neighbor
 // cannot drain the Hub bucket with rejected traffic.
-func (l *Limiter) Allow(projectID string) Result {
+func (l *Limiter) AllowWithContext(ctx context.Context, projectID string) Result {
 	if l == nil {
 		return Result{Allowed: true}
+	}
+
+	var override ProjectRateConfig
+	if projectID != "" && l.projectConfigLoader != nil {
+		override = l.getProjectOverride(ctx, projectID)
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	hubRPM, hubBurst := l.cfg.EffectiveHubLimit()
-	projRPM, projBurst := l.cfg.EffectiveDefaultProjectLimit()
+	projRPM, projBurst := l.cfg.EffectiveProjectLimit(override)
 	checkProj := projectID != "" && projRPM > 0
 	checkHub := hubRPM > 0
+
+	if !checkProj && projectID != "" {
+		if b, ok := l.projects[projectID]; ok {
+			if b.elem != nil {
+				l.order.Remove(b.elem)
+			}
+			delete(l.projects, projectID)
+		}
+	}
 
 	if !checkProj && !checkHub {
 		return Result{Allowed: true}
@@ -333,20 +610,36 @@ func (l *Limiter) Allow(projectID string) Result {
 	)
 	var target projTarget
 	var existing *projectBucket
+	var projRate, projCap float64
 
 	if checkProj {
-		projRate := float64(projRPM) / 60.0
-		projCap := float64(projBurst)
+		projRate = float64(projRPM) / 60.0
+		projCap = float64(projBurst)
 
 		if b, ok := l.projects[projectID]; ok {
+			refillRate := b.lastRate
+			refillCap := b.lastCap
+			if refillRate <= 0 {
+				refillRate = projRate
+			}
+			if refillCap <= 0 {
+				refillCap = projCap
+			}
 			elapsed := now.Sub(b.lastCheck).Seconds()
 			if elapsed > 0 {
-				b.tokens += elapsed * projRate
-				if b.tokens > projCap {
-					b.tokens = projCap
+				b.tokens += elapsed * refillRate
+				if b.tokens > refillCap {
+					b.tokens = refillCap
 				}
 				b.lastCheck = now
 			}
+			if b.tokens > projCap {
+				b.tokens = projCap
+			}
+			b.lastRate = projRate
+			b.lastCap = projCap
+			b.hasRPMOverride = override.HasRPM
+			b.hasBurstOverride = override.HasBurst
 			if b.tokens < 1.0 {
 				return Result{
 					Allowed:           false,
@@ -408,9 +701,13 @@ func (l *Limiter) Allow(projectID string) Result {
 		}
 	case projNew:
 		nb := &projectBucket{
-			key:       projectID,
-			tokens:    float64(projBurst) - 1.0,
-			lastCheck: now,
+			key:              projectID,
+			tokens:           float64(projBurst) - 1.0,
+			lastCheck:        now,
+			lastRate:         projRate,
+			lastCap:          projCap,
+			hasRPMOverride:   override.HasRPM,
+			hasBurstOverride: override.HasBurst,
 		}
 		nb.elem = l.order.PushFront(nb)
 		l.projects[projectID] = nb
@@ -423,6 +720,17 @@ func (l *Limiter) Allow(projectID string) Result {
 	}
 
 	return Result{Allowed: true}
+}
+
+// CachedProjectConfigs returns the current number of entries in the per-project
+// rate-config cache. Primarily for observability and testing.
+func (l *Limiter) CachedProjectConfigs() int {
+	if l == nil {
+		return 0
+	}
+	l.cfgCacheMu.Lock()
+	defer l.cfgCacheMu.Unlock()
+	return len(l.cfgCache)
 }
 
 // TrackedProjects returns the current number of entries in the per-project

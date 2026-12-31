@@ -662,3 +662,231 @@ func TestAPIRateLimit_EndToEndAndNonInterference_Postgres(t *testing.T) {
 	assert.Equal(t, 60, *cfgResp.APIRateLimits.HubRequestsPerMinute)
 	assert.Equal(t, 2, *cfgResp.APIRateLimits.HubBurst)
 }
+
+func runProjectOverridesCeilingsAndInvalidationScenario(t *testing.T, srv *Server, st store.Store) {
+	t.Helper()
+	ctx := context.Background()
+
+	admin := createRateLimitTestUser(t, st, "rl-p2-admin-"+uuid.NewString()[:6]+"@example.com", store.UserRoleAdmin)
+	owner := createRateLimitTestUser(t, st, "rl-p2-owner-"+uuid.NewString()[:6]+"@example.com", store.UserRoleMember)
+	proj := createRateLimitTestProject(t, st, "rl-p2-proj", owner)
+
+	// 1. Default-off byte-for-byte safety: even if annotations are stored on the
+	// project, GET /settings and GET /settings/resolved omit rate-limit fields
+	// while hub.api_rate_limits is off.
+	setAPIRateLimitExperiments(t, srv, false, false, false)
+	_, err := st.UpdateProjectSettings(ctx, proj.ID, map[string]string{
+		projectSettingAPIRateLimitRequestsPerMinute: "120",
+		projectSettingAPIRateLimitBurst:             "240",
+	}, nil)
+	require.NoError(t, err)
+
+	recOff := doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+proj.ID+"/settings", nil)
+	require.Equal(t, http.StatusOK, recOff.Code)
+	assert.NotContains(t, recOff.Body.String(), "apiRateLimitRequestsPerMinute")
+	assert.NotContains(t, recOff.Body.String(), "apiRateLimitBurst")
+
+	recOffResolved := doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+proj.ID+"/settings/resolved", nil)
+	require.Equal(t, http.StatusOK, recOffResolved.Code)
+	assert.NotContains(t, recOffResolved.Body.String(), projectSettingAPIRateLimitRequestsPerMinute)
+	assert.NotContains(t, recOffResolved.Body.String(), projectSettingAPIRateLimitBurst)
+
+	// Clear stored annotations and enable hub.api_rate_limits.
+	_, err = st.UpdateProjectSettings(ctx, proj.ID, map[string]string{}, nil)
+	require.NoError(t, err)
+	srv.apiRateLimiter.InvalidateProject(proj.ID)
+	setAPIRateLimitExperiments(t, srv, true, false, false)
+
+	// 2. Configure Hub default_project_requests_per_minute=60, burst=10,
+	// max_project_requests_per_minute=100 via PUT /api/v1/admin/server-config.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"api_rate_limits": map[string]any{
+			"default_project_requests_per_minute": 60,
+			"default_project_burst":               10,
+			"max_project_requests_per_minute":     100,
+		},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, "PUT server-config: %s", rec.Body.String())
+
+	// 3. Verify GET /settings/resolved exposes Hub defaults and ceiling.
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+proj.ID+"/settings/resolved", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resolvedResp struct {
+		Settings map[string]ResolvedProjectSetting `json:"settings"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resolvedResp))
+	rpmEntry, ok := resolvedResp.Settings[projectSettingAPIRateLimitRequestsPerMinute]
+	require.True(t, ok, "missing rpm entry in resolved settings")
+	assert.Equal(t, ResolvedHubDefaultPresent, rpmEntry.HubDefault)
+	assert.Equal(t, float64(60), rpmEntry.HubValue)
+	assert.Equal(t, float64(100), rpmEntry.Ceiling)
+	burstEntry, ok := resolvedResp.Settings[projectSettingAPIRateLimitBurst]
+	require.True(t, ok, "missing burst entry in resolved settings")
+	assert.Equal(t, ResolvedHubDefaultPresent, burstEntry.HubDefault)
+	assert.Equal(t, float64(10), burstEntry.HubValue)
+	assert.Nil(t, burstEntry.Ceiling)
+
+	// 4. Hub ceiling enforcement on PUT /api/v1/projects/{id}/settings:
+	//    - > ceiling (150 > 100) -> 400 limit_exceeds_hub_ceiling
+	//    - explicit 0 (unlimited) while ceiling > 0 -> 400 limit_exceeds_hub_ceiling
+	//    - out-of-bounds (-1 or > max) -> 422 validation_error
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, "/api/v1/projects/"+proj.ID+"/settings", map[string]any{
+		"apiRateLimitRequestsPerMinute": 150,
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+	var ceilErr apierr.ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &ceilErr))
+	assert.Equal(t, ErrCodeLimitExceedsHubCeiling, ceilErr.Error.Code)
+	assert.Equal(t, "apiRateLimitRequestsPerMinute", ceilErr.Error.Details["field"])
+	assert.Equal(t, float64(100), ceilErr.Error.Details["ceiling"])
+	assert.Equal(t, float64(150), ceilErr.Error.Details["requested"])
+
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, "/api/v1/projects/"+proj.ID+"/settings", map[string]any{
+		"apiRateLimitRequestsPerMinute": 0,
+	})
+	require.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &ceilErr))
+	assert.Equal(t, ErrCodeLimitExceedsHubCeiling, ceilErr.Error.Code)
+
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, "/api/v1/projects/"+proj.ID+"/settings", map[string]any{
+		"apiRateLimitRequestsPerMinute": 1_000_001,
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, "/api/v1/projects/"+proj.ID+"/settings", map[string]any{
+		"apiRateLimitBurst": 5_000_001,
+	})
+	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+
+	// 5. Seed cache with inherited Hub default (burst=3): 1st request passes.
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+proj.ID+"/agents", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// 6. Set project override rpm=60, burst=1 via PUT /settings:
+	//    Immediate cache invalidation clamps the live bucket from 2 remaining to 1.
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, "/api/v1/projects/"+proj.ID+"/settings", map[string]any{
+		"apiRateLimitRequestsPerMinute": 60,
+		"apiRateLimitBurst":             1,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, "PUT override failed: %s", rec.Body.String())
+
+	// Next request gets 429 project_api_requests_per_minute with burst=1 because
+	// the PUT itself consumed the clamped 1 token (or the 1st post-PUT consumes it).
+	// Send 2 requests: at least the 2nd must be 429 with burst=1!
+	got429 := false
+	for range 2 {
+		r := doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+proj.ID+"/agents", nil)
+		if r.Code == http.StatusTooManyRequests {
+			assertRateLimited429(t, r, apiratelimit.ScopeProject, apiratelimit.LimitProject, proj.ID, 60)
+			got429 = true
+			break
+		}
+	}
+	require.True(t, got429, "project override burst=1 must take effect immediately via cache invalidation")
+
+	// 7. Lift Hub ceiling (max_project_requests_per_minute=0) so explicit 0
+	//    (unlimited) is accepted on PUT /settings, and verify immediate unthrottling.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"api_rate_limits": map[string]any{
+			"default_project_requests_per_minute": 60,
+			"default_project_burst":               1,
+			"max_project_requests_per_minute":     0,
+		},
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Wait 1.1s or just use a fresh project / admin path? No — let's use another
+	// project or clear via admin? Wait: PUT /api/v1/projects/{id}/settings is
+	// currently throttled for proj (1/1 burst)! Use a second project proj2 to test
+	// explicit 0 (unlimited) + runtime ceiling clamp cleanly without sleeping.
+	proj2 := createRateLimitTestProject(t, st, "rl-p2-proj2", owner)
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, "/api/v1/projects/"+proj2.ID+"/settings", map[string]any{
+		"apiRateLimitRequestsPerMinute": 0,
+		"apiRateLimitBurst":             0,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, "PUT explicit 0 failed: %s", rec.Body.String())
+
+	// proj2 is now unlimited: 5 consecutive requests pass despite Hub default burst=1.
+	for i := range 5 {
+		r := doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+proj2.ID+"/agents", nil)
+		require.Equal(t, http.StatusOK, r.Code, "explicit 0 unlimited req %d", i)
+	}
+
+	// 8. Runtime ceiling clamping: Hub admin lowers max_project_requests_per_minute=1
+	//    (default_project_burst=0) without touching proj2's stored "0" annotation.
+	//    proj2 is clamped to 1 rpm / burst 1 immediately at runtime!
+	rec = doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"api_rate_limits": map[string]any{
+			"default_project_requests_per_minute": 1,
+			"default_project_burst":               0,
+			"max_project_requests_per_minute":     1,
+		},
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+proj2.ID+"/agents", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+proj2.ID+"/agents", nil)
+	assertRateLimited429(t, rec, apiratelimit.ScopeProject, apiratelimit.LimitProject, proj2.ID, 1)
+
+	// 9. Clearing override with JSON null restores inherit behavior, and deleting
+	//    a project immediately forgets it from the rate-limiter cache and buckets.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/admin/server-config", map[string]any{
+		"api_rate_limits": map[string]any{
+			"default_project_requests_per_minute": 60,
+			"default_project_burst":               10,
+			"max_project_requests_per_minute":     0,
+		},
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	proj3 := createRateLimitTestProject(t, st, "rl-p2-proj3", owner)
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, "/api/v1/projects/"+proj3.ID+"/settings", map[string]any{
+		"apiRateLimitRequestsPerMinute": 50,
+		"apiRateLimitBurst":             5,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	rec = doRequestAsUser(t, srv, owner, http.MethodPut, "/api/v1/projects/"+proj3.ID+"/settings", map[string]any{
+		"apiRateLimitRequestsPerMinute": nil,
+		"apiRateLimitBurst":             nil,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "apiRateLimitRequestsPerMinute")
+	assert.NotContains(t, rec.Body.String(), "apiRateLimitBurst")
+
+	// Populate cache + bucket for proj3, then delete via deletionService.
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+proj3.ID+"/agents", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	beforeTracked := srv.apiRateLimiter.TrackedProjects()
+	beforeCached := srv.apiRateLimiter.CachedProjectConfigs()
+	_, delDec := srv.deletionService.Delete(ctx, ProjectDeleteRequest{
+		ProjectID: proj3.ID,
+		Actor:     NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "api"),
+		Force:     true,
+	})
+	require.Nil(t, delDec, "delete project failed: %+v", delDec)
+	assert.Equal(t, beforeTracked-1, srv.apiRateLimiter.TrackedProjects(), "project delete must evict project token bucket")
+	assert.Equal(t, beforeCached-1, srv.apiRateLimiter.CachedProjectConfigs(), "project delete must evict project config cache")
+}
+
+func TestAPIRateLimit_ProjectSettingsOverridesCeilingsAndInvalidation(t *testing.T) {
+	srv, st := testServer(t)
+	attachOperationalSettingsForRateLimitTest(t, srv, st)
+	runProjectOverridesCeilingsAndInvalidationScenario(t, srv, st)
+}
+
+// TestAPIRateLimit_ProjectOverridesAndCeilings_Postgres exercises Phase 2
+// per-project API rate-limit overrides, Hub ceiling enforcement (400
+// limit_exceeds_hub_ceiling), runtime ceiling clamping, immediate cache
+// invalidation on settings PUT and project delete, and default-off safety
+// against a real PostgreSQL database (registered in HUB_INTEGRATION_POSTGRES_TESTS).
+func TestAPIRateLimit_ProjectOverridesAndCeilings_Postgres(t *testing.T) {
+	if !enttest.Active() {
+		t.Skip("requires -tags integration and SCION_TEST_POSTGRES_URL")
+	}
+
+	cs := entadapter.NewCompositeStore(enttest.NewClient(t))
+	srv, st := testServerWithStore(t, cs)
+	attachOperationalSettingsForRateLimitTest(t, srv, st)
+	runProjectOverridesCeilingsAndInvalidationScenario(t, srv, st)
+}

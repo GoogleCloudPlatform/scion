@@ -17,11 +17,13 @@ package apiratelimit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -562,5 +564,315 @@ func TestResolveProjectID(t *testing.T) {
 	}
 	if got := ResolveProjectID("/api/v1/agents", baseUser, norm); got != "" {
 		t.Fatalf("plain user on non-project path should return empty projectID, got %q", got)
+	}
+}
+
+func TestLimiter_AtomicTwoScope_ExistingProjectHubRefusalAndConcurrentRace(t *testing.T) {
+	t.Run("projExisting hub refusal does not burn remaining project burst", func(t *testing.T) {
+		clk := newFakeClock(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
+		// Hub: 60 rpm (1/s), burst 2. Project: 6 rpm (0.1/s), burst 3.
+		lim := NewLimiter(Config{
+			HubRequestsPerMinute:            60,
+			HubBurst:                        2,
+			DefaultProjectRequestsPerMinute: 6,
+			DefaultProjectBurst:             3,
+		}, WithClock(clk.Now))
+
+		// Let proj-b succeed once while Hub has tokens, creating its projExisting
+		// bucket with 2 remaining burst tokens (Hub now has 1 token left).
+		if res := lim.Allow("proj-b"); !res.Allowed {
+			t.Fatalf("proj-b initial req should succeed: %+v", res)
+		}
+
+		// Exhaust the last Hub token via proj-a.
+		if res := lim.Allow("proj-a"); !res.Allowed {
+			t.Fatalf("proj-a req should consume final Hub token: %+v", res)
+		}
+
+		// Send 10 requests for proj-b while Hub is exhausted: every refusal must
+		// be at ScopeHub and must NOT deduct from proj-b's 2 remaining tokens.
+		for i := range 10 {
+			res := lim.Allow("proj-b")
+			if res.Allowed || res.Scope != ScopeHub || res.Limit != LimitHub {
+				t.Fatalf("proj-b hub-exhausted req %d: want hub refusal, got %+v", i, res)
+			}
+		}
+
+		// Refill Hub 1 token at a time (1s adds only 0.1 token to proj-b at 6 rpm):
+		// proj-b must still have its 2 remaining burst tokens intact!
+		clk.Advance(1 * time.Second)
+		if res := lim.Allow("proj-b"); !res.Allowed {
+			t.Fatalf("proj-b remaining burst 1/2 should pass after Hub refill: %+v", res)
+		}
+		clk.Advance(1 * time.Second)
+		if res := lim.Allow("proj-b"); !res.Allowed {
+			t.Fatalf("proj-b remaining burst 2/2 should pass after Hub refill: %+v", res)
+		}
+
+		// After another 1s Hub refill, proj-b has ~0.3 tokens and must now fail at ScopeProject.
+		clk.Advance(1 * time.Second)
+		res := lim.Allow("proj-b")
+		if res.Allowed || res.Scope != ScopeProject || res.Limit != LimitProject || res.ScopeID != "proj-b" {
+			t.Fatalf("proj-b post-burst req should fail at project scope, got %+v", res)
+		}
+	})
+
+	t.Run("concurrent race across projects, hub exhaustion, config reload, and invalidation", func(t *testing.T) {
+		var loaderCalls atomic.Int64
+		lim := NewLimiter(
+			Config{
+				HubRequestsPerMinute:            600,
+				HubBurst:                        20,
+				DefaultProjectRequestsPerMinute: 600,
+				DefaultProjectBurst:             10,
+			},
+			WithProjectConfigLoader(func(_ context.Context, projectID string) (ProjectRateConfig, error) {
+				loaderCalls.Add(1)
+				if projectID == "proj-override" {
+					return ProjectRateConfig{HasRPM: true, RPM: 300, HasBurst: true, Burst: 5}, nil
+				}
+				return ProjectRateConfig{}, nil
+			}),
+		)
+
+		var wg sync.WaitGroup
+		projects := []string{"proj-a", "proj-b", "proj-override", ""}
+		for g := range 8 {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for i := range 100 {
+					pid := projects[(id+i)%len(projects)]
+					_ = lim.AllowWithContext(context.Background(), pid)
+					if i%25 == 0 {
+						lim.InvalidateProject(pid)
+					}
+					if id == 0 && i%30 == 0 {
+						lim.UpdateConfig(Config{
+							HubRequestsPerMinute:            600,
+							HubBurst:                        15 + (i % 10),
+							DefaultProjectRequestsPerMinute: 600,
+							DefaultProjectBurst:             8,
+							MaxProjectRequestsPerMinute:     400,
+						})
+					}
+				}
+			}(g)
+		}
+		wg.Wait()
+		if loaderCalls.Load() == 0 {
+			t.Fatal("expected project config loader to be invoked")
+		}
+	})
+}
+
+func TestLimiter_HubHotReloadLowerBurstClampsInPlace(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
+	// Hub-only limiter (no project limit) to isolate Hub bucket clamping.
+	lim := NewLimiter(Config{
+		HubRequestsPerMinute: 60,
+		HubBurst:             10,
+	}, WithClock(clk.Now))
+
+	// Initialize Hub bucket (9 tokens remaining), then refill back to full 10.
+	if res := lim.Allow(""); !res.Allowed {
+		t.Fatalf("initial Hub req failed: %+v", res)
+	}
+	clk.Advance(1 * time.Minute)
+
+	// Lower hub_burst from 10 to 2 via UpdateConfig: current Hub tokens must
+	// clamp to 2 in place.
+	lim.UpdateConfig(Config{
+		HubRequestsPerMinute: 60,
+		HubBurst:             2,
+	})
+	for i := range 2 {
+		if res := lim.Allow(""); !res.Allowed {
+			t.Fatalf("clamped Hub req %d should pass: %+v", i, res)
+		}
+	}
+	res := lim.Allow("")
+	if res.Allowed || res.Scope != ScopeHub || res.Limit != LimitHub || res.Burst != 2 {
+		t.Fatalf("3rd Hub req after lowering hub_burst to 2 must be refused at hub scope with burst=2, got %+v", res)
+	}
+}
+
+func TestLimiter_EffectiveProjectLimitAndRuntimeCeilingClamp(t *testing.T) {
+	cases := []struct {
+		name      string
+		cfg       Config
+		override  ProjectRateConfig
+		wantRPM   int
+		wantBurst int
+	}{
+		{
+			name:      "inherit hub default",
+			cfg:       Config{DefaultProjectRequestsPerMinute: 120, DefaultProjectBurst: 200},
+			override:  ProjectRateConfig{},
+			wantRPM:   120,
+			wantBurst: 200,
+		},
+		{
+			name:      "project override without ceiling",
+			cfg:       Config{DefaultProjectRequestsPerMinute: 120, DefaultProjectBurst: 200},
+			override:  ProjectRateConfig{HasRPM: true, RPM: 500, HasBurst: true, Burst: 750},
+			wantRPM:   500,
+			wantBurst: 750,
+		},
+		{
+			name:      "project explicit 0 unlimited without ceiling",
+			cfg:       Config{DefaultProjectRequestsPerMinute: 120},
+			override:  ProjectRateConfig{HasRPM: true, RPM: 0},
+			wantRPM:   0,
+			wantBurst: 0,
+		},
+		{
+			name:      "project explicit 0 unlimited clamped by hub ceiling",
+			cfg:       Config{DefaultProjectRequestsPerMinute: 60, MaxProjectRequestsPerMinute: 100},
+			override:  ProjectRateConfig{HasRPM: true, RPM: 0},
+			wantRPM:   100,
+			wantBurst: 100,
+		},
+		{
+			name:      "project override exceeding lowered hub ceiling clamped",
+			cfg:       Config{DefaultProjectRequestsPerMinute: 60, MaxProjectRequestsPerMinute: 100},
+			override:  ProjectRateConfig{HasRPM: true, RPM: 500},
+			wantRPM:   100,
+			wantBurst: 100,
+		},
+		{
+			name:      "project override below hub ceiling kept",
+			cfg:       Config{DefaultProjectRequestsPerMinute: 60, MaxProjectRequestsPerMinute: 200},
+			override:  ProjectRateConfig{HasRPM: true, RPM: 150, HasBurst: true, Burst: 180},
+			wantRPM:   150,
+			wantBurst: 180,
+		},
+		{
+			name:      "project override burst 0 defaults to effective rpm",
+			cfg:       Config{DefaultProjectRequestsPerMinute: 60, DefaultProjectBurst: 300},
+			override:  ProjectRateConfig{HasRPM: true, RPM: 40, HasBurst: true, Burst: 0},
+			wantRPM:   40,
+			wantBurst: 40,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rpm, burst := tc.cfg.EffectiveProjectLimit(tc.override)
+			if rpm != tc.wantRPM || burst != tc.wantBurst {
+				t.Fatalf("EffectiveProjectLimit() = (%d, %d), want (%d, %d)", rpm, burst, tc.wantRPM, tc.wantBurst)
+			}
+		})
+	}
+}
+
+func TestLimiter_ProjectConfigCacheTTLInvalidationAndBounds(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
+
+	var mu sync.Mutex
+	storeData := map[string]ProjectRateConfig{
+		"proj-custom": {HasRPM: true, RPM: 60, HasBurst: true, Burst: 2},
+	}
+	var loadCounts = map[string]int{}
+	var failProject string
+
+	lim := NewLimiter(
+		Config{DefaultProjectRequestsPerMinute: 60, DefaultProjectBurst: 5},
+		WithClock(clk.Now),
+		WithProjectConfigCacheTTL(30*time.Second),
+		WithProjectConfigCacheMaxEntries(2),
+		WithProjectConfigLoader(func(_ context.Context, projectID string) (ProjectRateConfig, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			loadCounts[projectID]++
+			if projectID == failProject {
+				return ProjectRateConfig{}, errors.New("transient store error")
+			}
+			return storeData[projectID], nil
+		}),
+	)
+
+	// 1. Cache miss loads proj-custom (burst=2); subsequent hits make 0 DB calls.
+	for i := range 2 {
+		if res := lim.Allow("proj-custom"); !res.Allowed {
+			t.Fatalf("proj-custom req %d: %+v", i, res)
+		}
+	}
+	if res := lim.Allow("proj-custom"); res.Allowed || res.Scope != ScopeProject || res.Burst != 2 {
+		t.Fatalf("proj-custom 3rd req should be refused with burst=2, got %+v", res)
+	}
+	if got := loadCounts["proj-custom"]; got != 1 {
+		t.Fatalf("expected exactly 1 loader call on cache hit, got %d", got)
+	}
+
+	// 2. Negative entry ("inherit Hub default") is cached: 0 extra DB calls.
+	for i := range 3 {
+		if res := lim.Allow("proj-inherit"); !res.Allowed {
+			t.Fatalf("proj-inherit req %d: %+v", i, res)
+		}
+	}
+	if got := loadCounts["proj-inherit"]; got != 1 {
+		t.Fatalf("expected negative entry to be cached (1 load), got %d", got)
+	}
+
+	// 3. Immediate invalidation forces reload on next request.
+	mu.Lock()
+	storeData["proj-custom"] = ProjectRateConfig{HasRPM: true, RPM: 0} // explicit unlimited
+	mu.Unlock()
+	lim.InvalidateProject("proj-custom")
+	if res := lim.Allow("proj-custom"); !res.Allowed {
+		t.Fatalf("proj-custom should immediately become unlimited after InvalidateProject: %+v", res)
+	}
+	if got := loadCounts["proj-custom"]; got != 2 {
+		t.Fatalf("expected 2 loader calls after InvalidateProject, got %d", got)
+	}
+
+	// 4. Runtime ceiling lowering clamps explicit-unlimited project immediately
+	// without migrating annotations or even invalidating the config cache!
+	lim.UpdateConfig(Config{
+		DefaultProjectRequestsPerMinute: 60,
+		MaxProjectRequestsPerMinute:     1,
+	})
+	if res := lim.Allow("proj-custom"); !res.Allowed {
+		t.Fatalf("proj-custom 1st req under ceiling=1 should pass: %+v", res)
+	}
+	if res := lim.Allow("proj-custom"); res.Allowed || res.Scope != ScopeProject || res.RequestsPerMinute != 1 {
+		t.Fatalf("proj-custom 2nd req under ceiling=1 must be clamped to 1 rpm, got %+v", res)
+	}
+	// Still cached — no extra DB load needed for runtime ceiling clamp.
+	if got := loadCounts["proj-custom"]; got != 2 {
+		t.Fatalf("runtime ceiling clamp should not require DB reload, got %d", got)
+	}
+
+	// 5. TTL expiry refreshes cache after 30s.
+	clk.Advance(31 * time.Second)
+	_ = lim.Allow("proj-inherit")
+	if got := loadCounts["proj-inherit"]; got != 2 {
+		t.Fatalf("expected reload after TTL expiry, got %d", got)
+	}
+
+	// 6. Bounded LRU eviction keeps cache <= maxEntries (2).
+	_ = lim.Allow("proj-third")
+	if got := lim.CachedProjectConfigs(); got != 2 {
+		t.Fatalf("CachedProjectConfigs = %d, want bounded at 2", got)
+	}
+
+	// 7. Transient loader error falls back to Hub default without caching error.
+	mu.Lock()
+	failProject = "proj-err"
+	mu.Unlock()
+	_ = lim.Allow("proj-err")
+	_ = lim.Allow("proj-err")
+	if got := loadCounts["proj-err"]; got != 2 {
+		t.Fatalf("transient error must not be cached; want 2 load attempts, got %d", got)
+	}
+
+	// 8. ForgetProject clears both config cache and active token bucket.
+	lim.ForgetProject("proj-custom")
+	if res := lim.Allow("proj-custom"); !res.Allowed {
+		t.Fatalf("proj-custom after ForgetProject should start fresh: %+v", res)
+	}
+	if got := loadCounts["proj-custom"]; got != 3 {
+		t.Fatalf("expected reload after ForgetProject, got %d", got)
 	}
 }

@@ -299,6 +299,20 @@ export function agentSecretsEnabled(): boolean {
 }
 
 /**
+ * Hub API rate limiting (hub.api_rate_limits, ptone/scion#302, ptone/scion#13349):
+ * shows the Hub API Rate Limits controls in Admin > Server Config and per-project
+ * API rate-limit overrides in Project Settings > Configuration > Limits.
+ * Presentation only: the hub enforces the experiment in HTTP middleware,
+ * project settings responses, and ceiling checks. Default OFF.
+ */
+export const API_RATE_LIMITS_FLAG = 'hub.api_rate_limits';
+
+/** Whether Hub API rate-limiting UI controls are enabled in this session. */
+export function apiRateLimitsEnabled(): boolean {
+  return isFeatureEnabled(API_RATE_LIMITS_FLAG);
+}
+
+/**
  * Interactive artifact apps (hub.artifacts_apps, ptone/scion#12159): enables
  * the negotiated scion.app.v1 bridge, trusted action confirmation dialog,
  * private request/result panel, and app-version review isolation on opted-in

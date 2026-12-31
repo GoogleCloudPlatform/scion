@@ -176,6 +176,18 @@ var ProjectSettingPortability = map[string]SettingPortability{
 		APIKey:        "usageUnmeasuredPolicy",
 		Portable:      true,
 	},
+	"scion.dev/api-rate-limit-requests-per-minute": {
+		AnnotationKey: "scion.dev/api-rate-limit-requests-per-minute",
+		APIKey:        "apiRateLimitRequestsPerMinute",
+		ValueType:     SettingTypeInt,
+		Portable:      true,
+	},
+	"scion.dev/api-rate-limit-burst": {
+		AnnotationKey: "scion.dev/api-rate-limit-burst",
+		APIKey:        "apiRateLimitBurst",
+		ValueType:     SettingTypeInt,
+		Portable:      true,
+	},
 
 	// Non-portable settings (4 keys — Hub-specific GCP identity identifiers).
 	"scion.io/default-gcp-identity-mode": {

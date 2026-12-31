@@ -63,6 +63,8 @@ func mergeTestStoredSettings() map[string]string {
 		SystemOneEvaluation:                SystemOneEvaluationModeUsers,
 		SystemOneEvaluationInstances:       []string{"inst-a"},
 		SystemOneEvaluationDefaultInstance: "inst-a",
+		APIRateLimitRequestsPerMinute:      api.IntPtr(120),
+		APIRateLimitBurst:                  api.IntPtr(240),
 	})
 	return project.Annotations
 }
@@ -165,6 +167,17 @@ var putMergeFields = []putMergeField{
 	{name: projectSettingsFieldSystemOneEvaluation, setJSON: `"users_and_agents"`, setWant: map[string]string{projectSettingSystemOneEvaluation: "users_and_agents"}, clearJSON: `""`, keys: []string{projectSettingSystemOneEvaluation}},
 	{name: projectSettingsFieldSystemOneEvalInstances, setJSON: `["inst-b"]`, setWant: map[string]string{projectSettingSystemOneEvaluationInstances: `["inst-b"]`}, clearJSON: `[]`, keys: []string{projectSettingSystemOneEvaluationInstances}},
 	{name: projectSettingsFieldSystemOneEvalDefaultInst, setJSON: `"inst-b"`, setWant: map[string]string{projectSettingSystemOneEvaluationDefaultInstance: "inst-b"}, clearJSON: `""`, keys: []string{projectSettingSystemOneEvaluationDefaultInstance}},
+	// API rate limits are tri-state: null clears to inherit and 0 is Unlimited, stored as "0".
+	{
+		name: projectSettingsFieldAPIRateLimitRPM, setJSON: `300`, setWant: map[string]string{projectSettingAPIRateLimitRequestsPerMinute: "300"},
+		clearJSON: `null`, keys: []string{projectSettingAPIRateLimitRequestsPerMinute}, nullClears: true,
+		zeroJSON: `0`, zeroWant: map[string]string{projectSettingAPIRateLimitRequestsPerMinute: "0"},
+	},
+	{
+		name: projectSettingsFieldAPIRateLimitBurst, setJSON: `600`, setWant: map[string]string{projectSettingAPIRateLimitBurst: "600"},
+		clearJSON: `null`, keys: []string{projectSettingAPIRateLimitBurst}, nullClears: true,
+		zeroJSON: `0`, zeroWant: map[string]string{projectSettingAPIRateLimitBurst: "0"},
+	},
 }
 
 // runPutMerge applies body to a fully populated project the way the PUT

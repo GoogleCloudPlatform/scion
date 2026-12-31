@@ -126,7 +126,7 @@ func Middleware(limiter *Limiter, opts MiddlewareOptions) func(http.Handler) htt
 			}
 
 			projectID := ResolveProjectID(path, ident, opts.ResolveProjectID)
-			res := limiter.Allow(projectID)
+			res := limiter.AllowWithContext(ctx, projectID)
 			if res.Allowed {
 				next.ServeHTTP(w, r)
 				return
