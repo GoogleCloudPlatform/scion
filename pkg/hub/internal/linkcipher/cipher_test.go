@@ -261,6 +261,10 @@ func (m *memSecretBackend) SetIfNotExists(_ context.Context, in *secret.SetSecre
 	return true, &meta, nil
 }
 
+func (m *memSecretBackend) SetIfVersion(_ context.Context, _ *secret.SetSecretInput, _ int) (*secret.SecretMeta, error) {
+	return nil, store.ErrNotFound
+}
+
 func TestLoadOrCreateKEK_ConcurrentConvergence(t *testing.T) {
 	sb := newMemSecretBackend()
 	ctx := context.Background()

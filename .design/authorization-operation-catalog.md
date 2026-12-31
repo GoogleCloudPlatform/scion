@@ -53,6 +53,7 @@
 - [project.trajectory.sessions.list](#projecttrajectorysessionslist) — List converted ATIF sessions from the latest complete session index for a run (behind tokenomics.trajectory_capture; requires project.trajectory.read on the agent's project; session or UAT with project_trajectory:read; agent tokens barred)
 - [project.trajectory.sessions.download](#projecttrajectorysessionsdownload) — Issue a short-lived signed GET URL (or same-origin Hub-proxied HMAC content URL with ?mode=view) for one converted ATIF session object after synchronously writing a mandatory read-audit row (behind tokenomics.trajectory_capture; requires project.trajectory.read on the agent's project; session or UAT with project_trajectory:read; agent tokens barred)
 - [agent.trajectory.sessions.content.read](#agenttrajectorysessionscontentread) — Download converted Track 2 ATIF session bytes via a Hub-issued short-lived HMAC capability URL issued by the audit-logged download endpoint (behind tokenomics.trajectory_capture)
+- [agent.authrefresh](#agentauthrefresh) — Write back a refreshed harness OAuth credential file to an explicitly opted-in Hub file secret (allow_auth_refresh=true) using version compare-and-swap (ptone/scion#13098)
 - [agent.secrets.access](#agentsecretsaccess) — List, read, write and delete the secrets available to the calling agent: its own agent-scoped secrets, its project's and its creating user's. A user-scope write is held as a pending secret for the owner's approval (secret.user.pending.*)
 - [agent.stopall](#agentstopall) — Stop all running agents on the hub
 - [agent.stopall.project](#agentstopallproject) — Stop all running agents in a project
@@ -2415,6 +2416,48 @@
 ### Exemptions
 
 - **public_endpoint:** Capability URL: the short-lived HMAC signature issued by the audit-logged trajectory ATIF download endpoint authorizes reading one ATIF session object, with no principal (scope: signed trajectory ATIF content download) — waives: `principals`, `credentials`, `base_permission`, `denial_codes`
+
+---
+
+## agent.authrefresh
+
+**Domain:** agent
+
+**Description:** Write back a refreshed harness OAuth credential file to an explicitly opted-in Hub file secret (allow_auth_refresh=true) using version compare-and-swap (ptone/scion#13098)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/agents/{id}/auth-refresh/{key}` |
+
+**Principals:** `agent`
+
+**Credentials:** `agent_jwt`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** agent-self
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `secret.auth_refresh`
+- **Context Fields:** agent_id, project_id, scope, key
+- **Before Fields:** old_version
+- **After Fields:** new_version
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub/authrefresh:TestHandler_AllGates`
+
+### Exemptions
+
+- **internal_only:** The agent authenticates with its own agent JWT matching {id}; gated behind hub.auth_secret_refresh_writeback, harness refreshable key binding, and explicit per-secret allow_auth_refresh opt-in (scope: agent self auth credential refresh write-back) — waives: `base_permission`
 
 ---
 

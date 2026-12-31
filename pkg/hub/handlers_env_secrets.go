@@ -843,11 +843,12 @@ type SetSecretResponse struct {
 // PatchSecretRequest is the request body for metadata-only secret updates (PATCH).
 // Only non-null/non-empty fields are applied. The secret value is never modified.
 type PatchSecretRequest struct {
-	Description   *string `json:"description"`             // null = no change, "" = clear
-	InjectionMode string  `json:"injectionMode,omitempty"` // "" = no change
-	Type          string  `json:"type,omitempty"`          // "" = no change
-	Target        string  `json:"target,omitempty"`        // "" = no change
-	AllowProgeny  *bool   `json:"allowProgeny,omitempty"`  // null = no change
+	Description      *string `json:"description"`                // null = no change, "" = clear
+	InjectionMode    string  `json:"injectionMode,omitempty"`    // "" = no change
+	Type             string  `json:"type,omitempty"`             // "" = no change
+	Target           string  `json:"target,omitempty"`           // "" = no change
+	AllowProgeny     *bool   `json:"allowProgeny,omitempty"`     // null = no change
+	AllowAuthRefresh *bool   `json:"allowAuthRefresh,omitempty"` // null = no change
 }
 
 // metaToStoreSecret converts a secret.SecretMeta to a store.Secret for API response compatibility.
@@ -859,21 +860,22 @@ func metaToStoreSecret(m secret.SecretMeta) store.Secret {
 		injectionMode = ""
 	}
 	return store.Secret{
-		ID:            m.ID,
-		Key:           m.Name,
-		SecretRef:     m.SecretRef,
-		SecretType:    m.SecretType,
-		Target:        target,
-		Scope:         m.Scope,
-		ScopeID:       m.ScopeID,
-		Description:   m.Description,
-		InjectionMode: injectionMode,
-		AllowProgeny:  m.AllowProgeny,
-		Version:       m.Version,
-		Created:       m.Created,
-		Updated:       m.Updated,
-		CreatedBy:     m.CreatedBy,
-		UpdatedBy:     m.UpdatedBy,
+		ID:               m.ID,
+		Key:              m.Name,
+		SecretRef:        m.SecretRef,
+		SecretType:       m.SecretType,
+		Target:           target,
+		Scope:            m.Scope,
+		ScopeID:          m.ScopeID,
+		Description:      m.Description,
+		InjectionMode:    injectionMode,
+		AllowProgeny:     m.AllowProgeny,
+		AllowAuthRefresh: m.AllowAuthRefresh,
+		Version:          m.Version,
+		Created:          m.Created,
+		Updated:          m.Updated,
+		CreatedBy:        m.CreatedBy,
+		UpdatedBy:        m.UpdatedBy,
 	}
 }
 
@@ -1673,6 +1675,35 @@ func (s *Server) patchSecretValidateAndUpdate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	// allowAuthRefresh is only valid on project- or user-scoped file secrets.
+	if req.AllowAuthRefresh != nil && *req.AllowAuthRefresh {
+		if scope != store.ScopeProject && scope != store.ScopeUser {
+			ValidationError(w, "allowAuthRefresh is only supported on project- or user-scoped secrets", map[string]interface{}{
+				"field": "allowAuthRefresh",
+				"scope": scope,
+			})
+			return
+		}
+		if effectiveType == "" {
+			if existingMeta == nil {
+				existing, err := s.secretBackend.GetMeta(ctx, key, scope, scopeID)
+				if err != nil {
+					writeErrorFromErr(w, err, "")
+					return
+				}
+				existingMeta = existing
+			}
+			effectiveType = existingMeta.SecretType
+		}
+		if effectiveType != store.SecretTypeFile {
+			ValidationError(w, "allowAuthRefresh is only supported on file-type secrets", map[string]interface{}{
+				"field": "allowAuthRefresh",
+				"type":  effectiveType,
+			})
+			return
+		}
+	}
+
 	patchInjectionMode := req.InjectionMode
 	patchTarget := req.Target
 	if req.Type == store.SecretTypeOnDemand {
@@ -1681,14 +1712,15 @@ func (s *Server) patchSecretValidateAndUpdate(w http.ResponseWriter, r *http.Req
 	}
 
 	input := &secret.UpdateMetaInput{
-		Name:          key,
-		Scope:         scope,
-		ScopeID:       scopeID,
-		Description:   req.Description,
-		InjectionMode: patchInjectionMode,
-		SecretType:    req.Type,
-		Target:        patchTarget,
-		AllowProgeny:  req.AllowProgeny,
+		Name:             key,
+		Scope:            scope,
+		ScopeID:          scopeID,
+		Description:      req.Description,
+		InjectionMode:    patchInjectionMode,
+		SecretType:       req.Type,
+		Target:           patchTarget,
+		AllowProgeny:     req.AllowProgeny,
+		AllowAuthRefresh: req.AllowAuthRefresh,
 	}
 
 	if userIdent := GetUserIdentityFromContext(ctx); userIdent != nil {

@@ -84,6 +84,11 @@ func (f *fakeBackend) SetIfNotExists(ctx context.Context, in *secret.SetSecretIn
 	return f.Set(ctx, in)
 }
 
+func (f *fakeBackend) SetIfVersion(ctx context.Context, in *secret.SetSecretInput, _ int) (*secret.SecretMeta, error) {
+	_, meta, err := f.Set(ctx, in)
+	return meta, err
+}
+
 func (f *fakeBackend) Delete(context.Context, string, string, string) error { return nil }
 
 func (f *fakeBackend) List(context.Context, secret.Filter) ([]secret.SecretMeta, error) {

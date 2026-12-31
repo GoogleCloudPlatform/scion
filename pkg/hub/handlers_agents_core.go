@@ -5510,6 +5510,10 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleAgentSecrets(w, r, id, key)
 
+	case AgentRouteAuthRefresh:
+		// Layer 2 key-scoped CAS auth-refresh write-back: POST /api/v1/agents/{id}/auth-refresh/{key}.
+		s.authRefreshArea().Handle(w, r, id, route.Suffix.Param)
+
 	case AgentRouteMetricsSummary:
 		s.handleAgentMetricsSummary(w, r, id)
 

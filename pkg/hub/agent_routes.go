@@ -48,6 +48,7 @@ const (
 	AgentRouteMessages                   AgentSubRouteID = "agents.messages"
 	AgentRouteMessagesStream             AgentSubRouteID = "agents.messages.stream"
 	AgentRouteSecrets                    AgentSubRouteID = "agents.secrets"
+	AgentRouteAuthRefresh                AgentSubRouteID = "agents.authRefresh"
 	AgentRouteMetricsSummary             AgentSubRouteID = "agents.metrics.summary"
 	AgentRouteUsage                      AgentSubRouteID = "agents.usage"
 	AgentRouteUsageBudgets               AgentSubRouteID = "agents.usage.budgets"
@@ -236,6 +237,7 @@ const (
 	opAgentUsageRead                    authzop.OperationID = "agent.usage.read"
 	opAgentUsageBudgetsRead             authzop.OperationID = "agent.usage.budgets.read"
 	opAgentUsageIngest                  authzop.OperationID = "agent.usage.ingest"
+	opAgentAuthRefresh                  authzop.OperationID = "agent.authrefresh"
 	opAgentUsageCapabilities            authzop.OperationID = "agent.usage.capabilities"
 	opAgentTrajectoryPrepare            authzop.OperationID = "agent.trajectory.segments.prepare"
 	opAgentTrajectoryCommit             authzop.OperationID = "agent.trajectory.segments.commit"
@@ -317,6 +319,7 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: AgentRouteMessages, form: agentFormByID, segs: []string{"messages"}, ops: getOp(opAgentMessagesRead)},
 	{id: AgentRouteMessagesStream, form: agentFormByID, segs: []string{"messages", "stream"}, ops: getOp(opAgentMessagesRead), kind: authzop.EntryPointSSE},
 	{id: AgentRouteSecrets, form: agentFormByID, segs: []string{"secrets"}, opaque: true},
+	{id: AgentRouteAuthRefresh, form: agentFormByID, segs: []string{"auth-refresh", agentRouteParam}, ops: postOp(opAgentAuthRefresh), paramNames: []string{"{key}"}},
 	{id: AgentRouteMetricsSummary, form: agentFormByID, segs: []string{"metrics", "summary"}, ops: getOp(opAgentMetricsRead)},
 	{id: AgentRouteUsage, form: agentFormByID, segs: []string{"usage"}, ops: getOp(opAgentUsageRead)},
 	{id: AgentRouteUsageBudgets, form: agentFormByID, segs: []string{"usage", "budgets"}, ops: getOp(opAgentUsageBudgetsRead)},

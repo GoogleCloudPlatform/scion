@@ -315,6 +315,10 @@ func (b *externalBackend) SetIfNotExists(_ context.Context, in *secret.SetSecret
 	return true, &secret.SecretMeta{Name: in.Name, Scope: in.Scope, ScopeID: in.ScopeID, SecretType: in.SecretType}, nil
 }
 
+func (b *externalBackend) SetIfVersion(context.Context, *secret.SetSecretInput, int) (*secret.SecretMeta, error) {
+	return nil, store.ErrNotFound
+}
+
 func (b *externalBackend) Delete(context.Context, string, string, string) error { return nil }
 
 // Acceptance: a pre-existing unreadable backup is reported even when the

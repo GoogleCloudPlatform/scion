@@ -64,6 +64,8 @@ func (Secret) Fields() []ent.Field {
 			Default("as_needed"),
 		field.Bool("allow_progeny").
 			Default(false),
+		field.Bool("allow_auth_refresh").
+			Default(false),
 		field.Int("version").
 			Default(1),
 		field.String("created_by").

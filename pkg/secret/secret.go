@@ -30,6 +30,24 @@ import (
 // database or secret storage). Handlers translate this to HTTP 501.
 var ErrNoSecretBackend = errors.New("no secret backend is configured; set SCION_SERVER_SECRETS_BACKEND to \"local\" or \"gcpsm\"")
 
+// ErrVersionConflict is matched by errors.Is when SetIfVersion fails because
+// the stored secret's Version does not equal expectedVersion.
+var ErrVersionConflict = errors.New("secret version conflict")
+
+// VersionConflictError is returned by SetIfVersion when the stored secret's
+// Version no longer matches expectedVersion.
+type VersionConflictError struct {
+	CurrentVersion int
+}
+
+func (e *VersionConflictError) Error() string {
+	return fmt.Sprintf("secret version conflict (current version %d)", e.CurrentVersion)
+}
+
+func (e *VersionConflictError) Unwrap() error {
+	return ErrVersionConflict
+}
+
 // PermissionError indicates that a secret backend operation failed due to
 // insufficient permissions (e.g., the Hub service account lacks a required
 // Secret Manager permission). Handlers should translate this to HTTP 403.
@@ -108,22 +126,23 @@ type Filter struct {
 
 // SecretMeta holds secret metadata without the secret value.
 type SecretMeta struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`    // Secret key name (e.g., "API_KEY")
-	SecretType     string    `json:"type"`    // environment, variable, file
-	Target         string    `json:"target"`  // Projection target
-	Scope          string    `json:"scope"`   // user, project, runtime_broker
-	ScopeID        string    `json:"scopeId"` // ID of the scoped entity
-	Description    string    `json:"description,omitempty"`
-	InjectionMode  string    `json:"injectionMode,omitempty"` // "always" or "as_needed"
-	SecretRef      string    `json:"secretRef,omitempty"`     // External reference (e.g., GCP SM resource path)
-	AllowProgeny   bool      `json:"allowProgeny,omitempty"`  // Allow creator's progeny agents to access (user scope only)
-	Version        int       `json:"version"`
-	BackendVersion string    `json:"-"` // Backend-specific version resource created by Set (e.g. GCP SM version path)
-	Created        time.Time `json:"created"`
-	Updated        time.Time `json:"updated"`
-	CreatedBy      string    `json:"createdBy,omitempty"`
-	UpdatedBy      string    `json:"updatedBy,omitempty"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`    // Secret key name (e.g., "API_KEY")
+	SecretType       string    `json:"type"`    // environment, variable, file
+	Target           string    `json:"target"`  // Projection target
+	Scope            string    `json:"scope"`   // user, project, runtime_broker
+	ScopeID          string    `json:"scopeId"` // ID of the scoped entity
+	Description      string    `json:"description,omitempty"`
+	InjectionMode    string    `json:"injectionMode,omitempty"`    // "always" or "as_needed"
+	SecretRef        string    `json:"secretRef,omitempty"`        // External reference (e.g., GCP SM resource path)
+	AllowProgeny     bool      `json:"allowProgeny,omitempty"`     // Allow creator's progeny agents to access (user scope only)
+	AllowAuthRefresh bool      `json:"allowAuthRefresh,omitempty"` // Layer 2 key-scoped CAS auth-refresh write-back opt-in (default: false)
+	Version          int       `json:"version"`
+	BackendVersion   string    `json:"-"` // Backend-specific version resource created by Set (e.g. GCP SM version path)
+	Created          time.Time `json:"created"`
+	Updated          time.Time `json:"updated"`
+	CreatedBy        string    `json:"createdBy,omitempty"`
+	UpdatedBy        string    `json:"updatedBy,omitempty"`
 }
 
 // SecretWithValue embeds SecretMeta and adds the plaintext secret value.
@@ -135,15 +154,16 @@ type SecretWithValue struct {
 // UpdateMetaInput contains fields for a metadata-only secret update.
 // Only non-zero fields are updated. The secret value is never touched.
 type UpdateMetaInput struct {
-	Name          string
-	Scope         string
-	ScopeID       string
-	Description   *string // pointer to distinguish "" (clear) from nil (no change)
-	InjectionMode string  // "" means no change
-	SecretType    string  // "" means no change
-	Target        string  // "" means no change
-	AllowProgeny  *bool   // pointer to distinguish false from nil
-	UpdatedBy     string
+	Name             string
+	Scope            string
+	ScopeID          string
+	Description      *string // pointer to distinguish "" (clear) from nil (no change)
+	InjectionMode    string  // "" means no change
+	SecretType       string  // "" means no change
+	Target           string  // "" means no change
+	AllowProgeny     *bool   // pointer to distinguish false from nil
+	AllowAuthRefresh *bool   // pointer to distinguish false from nil
+	UpdatedBy        string
 }
 
 // SetSecretInput provides the data needed to create or update a secret.
@@ -280,6 +300,13 @@ type SecretBackend interface {
 	// or overwriting the store row) and returns (false, meta, nil) (meta may be
 	// nil when an external secret container exists without a local metadata row).
 	SetIfNotExists(ctx context.Context, input *SetSecretInput) (created bool, meta *SecretMeta, err error)
+
+	// SetIfVersion atomically updates an existing secret's value only when its
+	// current Version equals expectedVersion, incrementing Version and updating
+	// Updated and UpdatedBy. Returns store.ErrNotFound if no secret exists for
+	// (Name, Scope, ScopeID), or *VersionConflictError (errors.Is
+	// ErrVersionConflict) if the stored Version differs from expectedVersion.
+	SetIfVersion(ctx context.Context, input *SetSecretInput, expectedVersion int) (*SecretMeta, error)
 
 	// Delete removes a secret.
 	Delete(ctx context.Context, name, scope, scopeID string) error

@@ -64,6 +64,11 @@ func (m *migrationSecretBackend) SetIfNotExists(ctx context.Context, in *secret.
 	return m.Set(ctx, in)
 }
 
+func (m *migrationSecretBackend) SetIfVersion(ctx context.Context, in *secret.SetSecretInput, _ int) (*secret.SecretMeta, error) {
+	_, meta, err := m.Set(ctx, in)
+	return meta, err
+}
+
 func (m *migrationSecretBackend) Delete(context.Context, string, string, string) error { return nil }
 
 func (m *migrationSecretBackend) List(context.Context, secret.Filter) ([]secret.SecretMeta, error) {

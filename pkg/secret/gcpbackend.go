@@ -449,6 +449,114 @@ func (b *GCPBackend) Set(ctx context.Context, input *SetSecretInput) (bool, *Sec
 	return created, meta, err
 }
 
+// SetIfVersion atomically updates an existing secret's value in GCP Secret
+// Manager and increments the Hub DB row's Version only if its current Version
+// equals expectedVersion. If the DB conditional update detects a concurrent
+// version conflict, the newly added Secret Manager version is disabled so no
+// orphaned version becomes live.
+func (b *GCPBackend) SetIfVersion(ctx context.Context, input *SetSecretInput, expectedVersion int) (*SecretMeta, error) {
+	release, err := b.acquireSecretLock(ctx, input.Name, input.Scope, input.ScopeID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	existing, err := b.store.GetSecret(ctx, input.Name, input.Scope, input.ScopeID)
+	if err != nil {
+		return nil, err
+	}
+	if existing.Version != expectedVersion {
+		return nil, &VersionConflictError{CurrentVersion: existing.Version}
+	}
+
+	smPath, hasRef := extractGCPSMPath(existing.SecretRef)
+	smName := b.gcpSecretName(input.Name, input.Scope, input.ScopeID)
+	if !hasRef {
+		smPath = fmt.Sprintf("projects/%s/secrets/%s", b.projectID, smName)
+	}
+
+	var verName string
+	verResp, addErr := b.smClient.AddSecretVersion(ctx, &smpb.AddSecretVersionRequest{
+		Parent: smPath,
+		Payload: &smpb.SecretPayload{
+			Data: []byte(input.Value),
+		},
+	})
+	if addErr != nil {
+		if status.Code(addErr) == codes.NotFound && !hasRef {
+			target := input.Target
+			if target == "" {
+				target = existing.Target
+			}
+			if target == "" {
+				target = input.Name
+			}
+			verName, err = b.ensureSecretAndAddVersion(ctx, smName, []byte(input.Value), buildLabels(input, target, b.resolveHubName()))
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			if permErr := b.wrapGCPError(addErr, "add secret version"); permErr != nil {
+				return nil, permErr
+			}
+			return nil, fmt.Errorf("failed to add secret version in GCP SM: %w", addErr)
+		}
+	} else if verResp != nil {
+		verName = verResp.Name
+	}
+
+	disableOrphan := func() {
+		if verName == "" {
+			return
+		}
+		vm, ok := b.smClient.(smVersionManager)
+		if !ok {
+			return
+		}
+		if _, disErr := vm.DisableSecretVersion(ctx, &smpb.DisableSecretVersionRequest{Name: verName}); disErr != nil {
+			slog.Warn("GCP secret backend: failed to disable orphaned secret version after CAS conflict",
+				"name", input.Name, "scope", input.Scope, "error", disErr)
+		}
+	}
+
+	newRef := "gcpsm:" + smPath
+	applied, err := b.store.UpdateSecretRefIfMatches(ctx, input.Name, input.Scope, input.ScopeID, store.SecretRefCondition{
+		ID:         existing.ID,
+		Ref:        existing.SecretRef,
+		Version:    expectedVersion,
+		SecretType: existing.SecretType,
+	}, newRef)
+	if err != nil {
+		disableOrphan()
+		return nil, err
+	}
+	if !applied {
+		disableOrphan()
+		cur, getErr := b.store.GetSecret(ctx, input.Name, input.Scope, input.ScopeID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		return nil, &VersionConflictError{CurrentVersion: cur.Version}
+	}
+
+	if input.UpdatedBy != "" {
+		if _, metaErr := b.store.UpdateSecretMeta(ctx, input.Name, input.Scope, input.ScopeID, &store.SecretMetaUpdate{
+			UpdatedBy: input.UpdatedBy,
+		}); metaErr != nil {
+			slog.Warn("GCP secret backend: failed to record updatedBy after SetIfVersion",
+				"name", input.Name, "scope", input.Scope, "error", metaErr)
+		}
+	}
+
+	stored, err := b.store.GetSecret(ctx, input.Name, input.Scope, input.ScopeID)
+	if err != nil {
+		return nil, err
+	}
+	meta := fromStoreSecretMeta(stored)
+	meta.BackendVersion = verName
+	return meta, nil
+}
+
 // SetIfNotExists atomically creates a secret container and initial version in
 // GCP Secret Manager and inserts the Hub metadata row only when neither exists.
 // If the secret already exists in the Hub store or GCP Secret Manager (including
@@ -816,12 +924,13 @@ func (b *GCPBackend) UpdateMeta(ctx context.Context, input *UpdateMetaInput) (*S
 	// Metadata-only update: only modify the Hub DB record.
 	// Do NOT create a new GCP SM version — the secret value is unchanged.
 	meta := &store.SecretMetaUpdate{
-		Description:   input.Description,
-		InjectionMode: input.InjectionMode,
-		SecretType:    input.SecretType,
-		Target:        input.Target,
-		AllowProgeny:  input.AllowProgeny,
-		UpdatedBy:     input.UpdatedBy,
+		Description:      input.Description,
+		InjectionMode:    input.InjectionMode,
+		SecretType:       input.SecretType,
+		Target:           input.Target,
+		AllowProgeny:     input.AllowProgeny,
+		AllowAuthRefresh: input.AllowAuthRefresh,
+		UpdatedBy:        input.UpdatedBy,
 	}
 	updated, err := b.store.UpdateSecretMeta(ctx, input.Name, input.Scope, input.ScopeID, meta)
 	if err != nil {

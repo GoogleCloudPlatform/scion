@@ -722,6 +722,13 @@ const SessionStartStallDetection = "lifecycle.session_start_stall_detection"
 // Default off.
 const PreserveRefreshedAuthOnResume = "hub.preserve_refreshed_auth_on_resume"
 
+// AuthSecretRefreshWriteback gates Layer 2 key-scoped CAS auth-refresh
+// write-back (ptone/scion#13098): POST /api/v1/agents/{id}/auth-refresh/{key}
+// and the sciontool watcher that writes refreshed OAuth credential files back
+// to explicitly opted-in Hub secrets (allow_auth_refresh=true) using version
+// compare-and-swap. Default off.
+const AuthSecretRefreshWriteback = "hub.auth_secret_refresh_writeback"
+
 // AgentVersionSkewVisibility gates projecting the caller-scoped
 // agent_version_skew section and agent_image_version_mismatch attention items
 // in GET /api/v1/admin/health/summary (and scion doctor; ptone/scion#6858).
@@ -1863,6 +1870,17 @@ var compiled = []Experiment{
 		Name:        PreserveRefreshedAuthOnResume,
 		Title:       "Preserve refreshed harness auth files on resume",
 		Description: "Preserves newer, valid in-container OAuth credential files across agent resume for harnesses with refreshable auth file secrets instead of unconditionally overwriting them with the Hub's stored copy. Rotating the secret on the Hub (newer UpdatedAt) still overwrites stale in-container files. While off, resume staging unconditionally overwrites target files as before.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#13098",
+		Owner:       "auth",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        AuthSecretRefreshWriteback,
+		Title:       "Key-scoped CAS auth-refresh secret write-back",
+		Description: "Allows running non-shell agents to write back refreshed OAuth credential files to explicitly opted-in Hub secrets (allow_auth_refresh=true) via POST /api/v1/agents/{id}/auth-refresh/{key} using version compare-and-swap, keeping Hub secrets fresh for newly created agents without broad secret-write permissions. While off, the endpoint fails closed and the container watcher is disabled.",
 		Default:     false,
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,

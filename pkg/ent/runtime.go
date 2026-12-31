@@ -5477,16 +5477,20 @@ func init() {
 	secretDescAllowProgeny := secretFields[10].Descriptor()
 	// secret.DefaultAllowProgeny holds the default value on creation for the allow_progeny field.
 	secret.DefaultAllowProgeny = secretDescAllowProgeny.Default.(bool)
+	// secretDescAllowAuthRefresh is the schema descriptor for allow_auth_refresh field.
+	secretDescAllowAuthRefresh := secretFields[11].Descriptor()
+	// secret.DefaultAllowAuthRefresh holds the default value on creation for the allow_auth_refresh field.
+	secret.DefaultAllowAuthRefresh = secretDescAllowAuthRefresh.Default.(bool)
 	// secretDescVersion is the schema descriptor for version field.
-	secretDescVersion := secretFields[11].Descriptor()
+	secretDescVersion := secretFields[12].Descriptor()
 	// secret.DefaultVersion holds the default value on creation for the version field.
 	secret.DefaultVersion = secretDescVersion.Default.(int)
 	// secretDescCreated is the schema descriptor for created field.
-	secretDescCreated := secretFields[14].Descriptor()
+	secretDescCreated := secretFields[15].Descriptor()
 	// secret.DefaultCreated holds the default value on creation for the created field.
 	secret.DefaultCreated = secretDescCreated.Default.(func() time.Time)
 	// secretDescUpdated is the schema descriptor for updated field.
-	secretDescUpdated := secretFields[15].Descriptor()
+	secretDescUpdated := secretFields[16].Descriptor()
 	// secret.DefaultUpdated holds the default value on creation for the updated field.
 	secret.DefaultUpdated = secretDescUpdated.Default.(func() time.Time)
 	// secret.UpdateDefaultUpdated holds the default value on update for the updated field.

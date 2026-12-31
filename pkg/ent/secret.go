@@ -38,6 +38,8 @@ type Secret struct {
 	InjectionMode secret.InjectionMode `json:"injection_mode,omitempty"`
 	// AllowProgeny holds the value of the "allow_progeny" field.
 	AllowProgeny bool `json:"allow_progeny,omitempty"`
+	// AllowAuthRefresh holds the value of the "allow_auth_refresh" field.
+	AllowAuthRefresh bool `json:"allow_auth_refresh,omitempty"`
 	// Version holds the value of the "version" field.
 	Version int `json:"version,omitempty"`
 	// CreatedBy holds the value of the "created_by" field.
@@ -56,7 +58,7 @@ func (*Secret) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case secret.FieldAllowProgeny:
+		case secret.FieldAllowProgeny, secret.FieldAllowAuthRefresh:
 			values[i] = new(sql.NullBool)
 		case secret.FieldVersion:
 			values[i] = new(sql.NullInt64)
@@ -146,6 +148,12 @@ func (_m *Secret) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field allow_progeny", values[i])
 			} else if value.Valid {
 				_m.AllowProgeny = value.Bool
+			}
+		case secret.FieldAllowAuthRefresh:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field allow_auth_refresh", values[i])
+			} else if value.Valid {
+				_m.AllowAuthRefresh = value.Bool
 			}
 		case secret.FieldVersion:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -241,6 +249,9 @@ func (_m *Secret) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("allow_progeny=")
 	builder.WriteString(fmt.Sprintf("%v", _m.AllowProgeny))
+	builder.WriteString(", ")
+	builder.WriteString("allow_auth_refresh=")
+	builder.WriteString(fmt.Sprintf("%v", _m.AllowAuthRefresh))
 	builder.WriteString(", ")
 	builder.WriteString("version=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Version))

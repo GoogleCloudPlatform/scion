@@ -186,6 +186,20 @@ func (_u *SecretUpdate) SetNillableAllowProgeny(v *bool) *SecretUpdate {
 	return _u
 }
 
+// SetAllowAuthRefresh sets the "allow_auth_refresh" field.
+func (_u *SecretUpdate) SetAllowAuthRefresh(v bool) *SecretUpdate {
+	_u.mutation.SetAllowAuthRefresh(v)
+	return _u
+}
+
+// SetNillableAllowAuthRefresh sets the "allow_auth_refresh" field if the given value is not nil.
+func (_u *SecretUpdate) SetNillableAllowAuthRefresh(v *bool) *SecretUpdate {
+	if v != nil {
+		_u.SetAllowAuthRefresh(*v)
+	}
+	return _u
+}
+
 // SetVersion sets the "version" field.
 func (_u *SecretUpdate) SetVersion(v int) *SecretUpdate {
 	_u.mutation.ResetVersion()
@@ -369,6 +383,9 @@ func (_u *SecretUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AllowProgeny(); ok {
 		_spec.SetField(secret.FieldAllowProgeny, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.AllowAuthRefresh(); ok {
+		_spec.SetField(secret.FieldAllowAuthRefresh, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Version(); ok {
 		_spec.SetField(secret.FieldVersion, field.TypeInt, value)
@@ -565,6 +582,20 @@ func (_u *SecretUpdateOne) SetAllowProgeny(v bool) *SecretUpdateOne {
 func (_u *SecretUpdateOne) SetNillableAllowProgeny(v *bool) *SecretUpdateOne {
 	if v != nil {
 		_u.SetAllowProgeny(*v)
+	}
+	return _u
+}
+
+// SetAllowAuthRefresh sets the "allow_auth_refresh" field.
+func (_u *SecretUpdateOne) SetAllowAuthRefresh(v bool) *SecretUpdateOne {
+	_u.mutation.SetAllowAuthRefresh(v)
+	return _u
+}
+
+// SetNillableAllowAuthRefresh sets the "allow_auth_refresh" field if the given value is not nil.
+func (_u *SecretUpdateOne) SetNillableAllowAuthRefresh(v *bool) *SecretUpdateOne {
+	if v != nil {
+		_u.SetAllowAuthRefresh(*v)
 	}
 	return _u
 }
@@ -782,6 +813,9 @@ func (_u *SecretUpdateOne) sqlSave(ctx context.Context) (_node *Secret, err erro
 	}
 	if value, ok := _u.mutation.AllowProgeny(); ok {
 		_spec.SetField(secret.FieldAllowProgeny, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.AllowAuthRefresh(); ok {
+		_spec.SetField(secret.FieldAllowAuthRefresh, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Version(); ok {
 		_spec.SetField(secret.FieldVersion, field.TypeInt, value)

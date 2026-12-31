@@ -132,6 +132,20 @@ func (_c *SecretCreate) SetNillableAllowProgeny(v *bool) *SecretCreate {
 	return _c
 }
 
+// SetAllowAuthRefresh sets the "allow_auth_refresh" field.
+func (_c *SecretCreate) SetAllowAuthRefresh(v bool) *SecretCreate {
+	_c.mutation.SetAllowAuthRefresh(v)
+	return _c
+}
+
+// SetNillableAllowAuthRefresh sets the "allow_auth_refresh" field if the given value is not nil.
+func (_c *SecretCreate) SetNillableAllowAuthRefresh(v *bool) *SecretCreate {
+	if v != nil {
+		_c.SetAllowAuthRefresh(*v)
+	}
+	return _c
+}
+
 // SetVersion sets the "version" field.
 func (_c *SecretCreate) SetVersion(v int) *SecretCreate {
 	_c.mutation.SetVersion(v)
@@ -263,6 +277,10 @@ func (_c *SecretCreate) defaults() {
 		v := secret.DefaultAllowProgeny
 		_c.mutation.SetAllowProgeny(v)
 	}
+	if _, ok := _c.mutation.AllowAuthRefresh(); !ok {
+		v := secret.DefaultAllowAuthRefresh
+		_c.mutation.SetAllowAuthRefresh(v)
+	}
 	if _, ok := _c.mutation.Version(); !ok {
 		v := secret.DefaultVersion
 		_c.mutation.SetVersion(v)
@@ -323,6 +341,9 @@ func (_c *SecretCreate) check() error {
 	}
 	if _, ok := _c.mutation.AllowProgeny(); !ok {
 		return &ValidationError{Name: "allow_progeny", err: errors.New(`ent: missing required field "Secret.allow_progeny"`)}
+	}
+	if _, ok := _c.mutation.AllowAuthRefresh(); !ok {
+		return &ValidationError{Name: "allow_auth_refresh", err: errors.New(`ent: missing required field "Secret.allow_auth_refresh"`)}
 	}
 	if _, ok := _c.mutation.Version(); !ok {
 		return &ValidationError{Name: "version", err: errors.New(`ent: missing required field "Secret.version"`)}
@@ -408,6 +429,10 @@ func (_c *SecretCreate) createSpec() (*Secret, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.AllowProgeny(); ok {
 		_spec.SetField(secret.FieldAllowProgeny, field.TypeBool, value)
 		_node.AllowProgeny = value
+	}
+	if value, ok := _c.mutation.AllowAuthRefresh(); ok {
+		_spec.SetField(secret.FieldAllowAuthRefresh, field.TypeBool, value)
+		_node.AllowAuthRefresh = value
 	}
 	if value, ok := _c.mutation.Version(); ok {
 		_spec.SetField(secret.FieldVersion, field.TypeInt, value)
@@ -616,6 +641,18 @@ func (u *SecretUpsert) SetAllowProgeny(v bool) *SecretUpsert {
 // UpdateAllowProgeny sets the "allow_progeny" field to the value that was provided on create.
 func (u *SecretUpsert) UpdateAllowProgeny() *SecretUpsert {
 	u.SetExcluded(secret.FieldAllowProgeny)
+	return u
+}
+
+// SetAllowAuthRefresh sets the "allow_auth_refresh" field.
+func (u *SecretUpsert) SetAllowAuthRefresh(v bool) *SecretUpsert {
+	u.Set(secret.FieldAllowAuthRefresh, v)
+	return u
+}
+
+// UpdateAllowAuthRefresh sets the "allow_auth_refresh" field to the value that was provided on create.
+func (u *SecretUpsert) UpdateAllowAuthRefresh() *SecretUpsert {
+	u.SetExcluded(secret.FieldAllowAuthRefresh)
 	return u
 }
 
@@ -894,6 +931,20 @@ func (u *SecretUpsertOne) SetAllowProgeny(v bool) *SecretUpsertOne {
 func (u *SecretUpsertOne) UpdateAllowProgeny() *SecretUpsertOne {
 	return u.Update(func(s *SecretUpsert) {
 		s.UpdateAllowProgeny()
+	})
+}
+
+// SetAllowAuthRefresh sets the "allow_auth_refresh" field.
+func (u *SecretUpsertOne) SetAllowAuthRefresh(v bool) *SecretUpsertOne {
+	return u.Update(func(s *SecretUpsert) {
+		s.SetAllowAuthRefresh(v)
+	})
+}
+
+// UpdateAllowAuthRefresh sets the "allow_auth_refresh" field to the value that was provided on create.
+func (u *SecretUpsertOne) UpdateAllowAuthRefresh() *SecretUpsertOne {
+	return u.Update(func(s *SecretUpsert) {
+		s.UpdateAllowAuthRefresh()
 	})
 }
 
@@ -1350,6 +1401,20 @@ func (u *SecretUpsertBulk) SetAllowProgeny(v bool) *SecretUpsertBulk {
 func (u *SecretUpsertBulk) UpdateAllowProgeny() *SecretUpsertBulk {
 	return u.Update(func(s *SecretUpsert) {
 		s.UpdateAllowProgeny()
+	})
+}
+
+// SetAllowAuthRefresh sets the "allow_auth_refresh" field.
+func (u *SecretUpsertBulk) SetAllowAuthRefresh(v bool) *SecretUpsertBulk {
+	return u.Update(func(s *SecretUpsert) {
+		s.SetAllowAuthRefresh(v)
+	})
+}
+
+// UpdateAllowAuthRefresh sets the "allow_auth_refresh" field to the value that was provided on create.
+func (u *SecretUpsertBulk) UpdateAllowAuthRefresh() *SecretUpsertBulk {
+	return u.Update(func(s *SecretUpsert) {
+		s.UpdateAllowAuthRefresh()
 	})
 }
 

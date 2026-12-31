@@ -91,6 +91,10 @@ func (m *oidcMockSecretBackend) SetIfNotExists(ctx context.Context, input *secre
 	return m.Set(ctx, input)
 }
 
+func (m *oidcMockSecretBackend) SetIfVersion(_ context.Context, _ *secret.SetSecretInput, _ int) (*secret.SecretMeta, error) {
+	return nil, store.ErrNotFound
+}
+
 func (m *oidcMockSecretBackend) Delete(_ context.Context, name, scope, scopeID string) error {
 	delete(m.secrets, m.secretKey(name, scope, scopeID))
 	return nil

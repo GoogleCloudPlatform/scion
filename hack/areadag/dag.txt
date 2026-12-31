@@ -78,6 +78,7 @@ area        artifactapps
 area        artifacthtml
 area        artifactmentions
 area        artifactpacks
+area        authrefresh
 area        avatars
 area        authz/accessconstraint
 area        clireleases maintenance

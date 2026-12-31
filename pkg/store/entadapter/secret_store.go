@@ -68,21 +68,22 @@ func NewSecretStore(client *ent.Client) *SecretStore {
 // SQLite listing queries that never select the encrypted payload.
 func entSecretRowToStore(e *ent.Secret, includeValue bool) store.Secret {
 	s := store.Secret{
-		ID:            e.ID.String(),
-		Key:           e.Key,
-		SecretRef:     e.SecretRef,
-		SecretType:    string(e.SecretType),
-		Target:        e.Target,
-		Scope:         e.Scope,
-		ScopeID:       e.ScopeID,
-		Description:   e.Description,
-		InjectionMode: string(e.InjectionMode),
-		AllowProgeny:  e.AllowProgeny,
-		Version:       e.Version,
-		Created:       e.Created,
-		Updated:       e.Updated,
-		CreatedBy:     e.CreatedBy,
-		UpdatedBy:     e.UpdatedBy,
+		ID:               e.ID.String(),
+		Key:              e.Key,
+		SecretRef:        e.SecretRef,
+		SecretType:       string(e.SecretType),
+		Target:           e.Target,
+		Scope:            e.Scope,
+		ScopeID:          e.ScopeID,
+		Description:      e.Description,
+		InjectionMode:    string(e.InjectionMode),
+		AllowProgeny:     e.AllowProgeny,
+		AllowAuthRefresh: e.AllowAuthRefresh,
+		Version:          e.Version,
+		Created:          e.Created,
+		Updated:          e.Updated,
+		CreatedBy:        e.CreatedBy,
+		UpdatedBy:        e.UpdatedBy,
 	}
 	// Mirror SQLite's COALESCE(target, key): an unset target projects to the key.
 	if s.Target == "" {
@@ -141,6 +142,7 @@ func createSecretRow(ctx context.Context, c *ent.Client, secret *store.Secret) e
 		SetScopeID(secret.ScopeID).
 		SetInjectionMode(entsecret.InjectionMode(secret.InjectionMode)).
 		SetAllowProgeny(secret.AllowProgeny).
+		SetAllowAuthRefresh(secret.AllowAuthRefresh).
 		SetVersion(secret.Version).
 		SetCreated(secret.Created).
 		SetUpdated(secret.Updated)
@@ -225,6 +227,7 @@ func updateSecretRow(ctx context.Context, c *ent.Client, secret *store.Secret) e
 		SetDescription(secret.Description).
 		SetInjectionMode(entsecret.InjectionMode(secret.InjectionMode)).
 		SetAllowProgeny(secret.AllowProgeny).
+		SetAllowAuthRefresh(secret.AllowAuthRefresh).
 		SetVersion(secret.Version).
 		SetUpdatedBy(secret.UpdatedBy).
 		SetUpdated(secret.Updated)
@@ -393,7 +396,9 @@ func (s *SecretStore) UpdateSecretValueIfVersion(ctx context.Context, key, scope
 }
 
 // UpdateSecretMeta updates only metadata columns of an existing secret without
-// touching the encrypted value. The version is incremented automatically.
+// touching the encrypted value. Version is intentionally left unchanged so
+// metadata-only PATCHes (such as toggling description or allowAuthRefresh) do
+// not spuriously invalidate compare-and-swap value updates.
 func (s *SecretStore) UpdateSecretMeta(ctx context.Context, key, scope, scopeID string, meta *store.SecretMetaUpdate) (*store.Secret, error) {
 	// Fetch the existing secret to validate existence and get current state.
 	existing, err := s.GetSecret(ctx, key, scope, scopeID)
@@ -402,7 +407,6 @@ func (s *SecretStore) UpdateSecretMeta(ctx context.Context, key, scope, scopeID 
 	}
 
 	now := time.Now()
-	existing.Version++
 	existing.Updated = now
 
 	update := s.client.Secret.Update().
@@ -411,7 +415,6 @@ func (s *SecretStore) UpdateSecretMeta(ctx context.Context, key, scope, scopeID 
 			entsecret.ScopeEQ(scope),
 			entsecret.ScopeIDEQ(scopeID),
 		).
-		SetVersion(existing.Version).
 		SetUpdated(now)
 
 	if meta.UpdatedBy != "" {
@@ -437,6 +440,10 @@ func (s *SecretStore) UpdateSecretMeta(ctx context.Context, key, scope, scopeID 
 	if meta.AllowProgeny != nil {
 		update.SetAllowProgeny(*meta.AllowProgeny)
 		existing.AllowProgeny = *meta.AllowProgeny
+	}
+	if meta.AllowAuthRefresh != nil {
+		update.SetAllowAuthRefresh(*meta.AllowAuthRefresh)
+		existing.AllowAuthRefresh = *meta.AllowAuthRefresh
 	}
 
 	n, err := update.Save(ctx)
@@ -477,13 +484,17 @@ func (s *SecretStore) UpsertSecret(ctx context.Context, secret *store.Secret) (b
 		}
 
 		if existing != nil {
-			// Update existing: preserve identity/creation metadata.
+			// Update existing: preserve identity/creation metadata and
+			// opt-in allow_auth_refresh unless explicitly enabled.
 			// updateSecretRow increments the version from the existing
 			// baseline.
 			secret.ID = existing.ID
 			secret.Created = existing.Created
 			secret.CreatedBy = existing.CreatedBy
 			secret.Version = existing.Version
+			if !secret.AllowAuthRefresh {
+				secret.AllowAuthRefresh = existing.AllowAuthRefresh
+			}
 			return updateSecretRow(ctx, c, secret)
 		}
 

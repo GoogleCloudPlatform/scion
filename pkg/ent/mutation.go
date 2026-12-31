@@ -157122,29 +157122,30 @@ func (m *ScheduledExecRunMutation) ResetEdge(name string) error {
 // SecretMutation represents an operation that mutates the Secret nodes in the graph.
 type SecretMutation struct {
 	config
-	op              Op
-	typ             string
-	id              *uuid.UUID
-	key             *string
-	encrypted_value *string
-	secret_ref      *string
-	secret_type     *secret.SecretType
-	target          *string
-	scope           *string
-	scope_id        *string
-	description     *string
-	injection_mode  *secret.InjectionMode
-	allow_progeny   *bool
-	version         *int
-	addversion      *int
-	created_by      *string
-	updated_by      *string
-	created         *time.Time
-	updated         *time.Time
-	clearedFields   map[string]struct{}
-	done            bool
-	oldValue        func(context.Context) (*Secret, error)
-	predicates      []predicate.Secret
+	op                 Op
+	typ                string
+	id                 *uuid.UUID
+	key                *string
+	encrypted_value    *string
+	secret_ref         *string
+	secret_type        *secret.SecretType
+	target             *string
+	scope              *string
+	scope_id           *string
+	description        *string
+	injection_mode     *secret.InjectionMode
+	allow_progeny      *bool
+	allow_auth_refresh *bool
+	version            *int
+	addversion         *int
+	created_by         *string
+	updated_by         *string
+	created            *time.Time
+	updated            *time.Time
+	clearedFields      map[string]struct{}
+	done               bool
+	oldValue           func(context.Context) (*Secret, error)
+	predicates         []predicate.Secret
 }
 
 var _ ent.Mutation = (*SecretMutation)(nil)
@@ -157650,6 +157651,42 @@ func (m *SecretMutation) ResetAllowProgeny() {
 	m.allow_progeny = nil
 }
 
+// SetAllowAuthRefresh sets the "allow_auth_refresh" field.
+func (m *SecretMutation) SetAllowAuthRefresh(b bool) {
+	m.allow_auth_refresh = &b
+}
+
+// AllowAuthRefresh returns the value of the "allow_auth_refresh" field in the mutation.
+func (m *SecretMutation) AllowAuthRefresh() (r bool, exists bool) {
+	v := m.allow_auth_refresh
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAllowAuthRefresh returns the old "allow_auth_refresh" field's value of the Secret entity.
+// If the Secret object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SecretMutation) OldAllowAuthRefresh(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAllowAuthRefresh is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAllowAuthRefresh requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAllowAuthRefresh: %w", err)
+	}
+	return oldValue.AllowAuthRefresh, nil
+}
+
+// ResetAllowAuthRefresh resets all changes to the "allow_auth_refresh" field.
+func (m *SecretMutation) ResetAllowAuthRefresh() {
+	m.allow_auth_refresh = nil
+}
+
 // SetVersion sets the "version" field.
 func (m *SecretMutation) SetVersion(i int) {
 	m.version = &i
@@ -157910,7 +157947,7 @@ func (m *SecretMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *SecretMutation) Fields() []string {
-	fields := make([]string, 0, 15)
+	fields := make([]string, 0, 16)
 	if m.key != nil {
 		fields = append(fields, secret.FieldKey)
 	}
@@ -157940,6 +157977,9 @@ func (m *SecretMutation) Fields() []string {
 	}
 	if m.allow_progeny != nil {
 		fields = append(fields, secret.FieldAllowProgeny)
+	}
+	if m.allow_auth_refresh != nil {
+		fields = append(fields, secret.FieldAllowAuthRefresh)
 	}
 	if m.version != nil {
 		fields = append(fields, secret.FieldVersion)
@@ -157984,6 +158024,8 @@ func (m *SecretMutation) Field(name string) (ent.Value, bool) {
 		return m.InjectionMode()
 	case secret.FieldAllowProgeny:
 		return m.AllowProgeny()
+	case secret.FieldAllowAuthRefresh:
+		return m.AllowAuthRefresh()
 	case secret.FieldVersion:
 		return m.Version()
 	case secret.FieldCreatedBy:
@@ -158023,6 +158065,8 @@ func (m *SecretMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldInjectionMode(ctx)
 	case secret.FieldAllowProgeny:
 		return m.OldAllowProgeny(ctx)
+	case secret.FieldAllowAuthRefresh:
+		return m.OldAllowAuthRefresh(ctx)
 	case secret.FieldVersion:
 		return m.OldVersion(ctx)
 	case secret.FieldCreatedBy:
@@ -158111,6 +158155,13 @@ func (m *SecretMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetAllowProgeny(v)
+		return nil
+	case secret.FieldAllowAuthRefresh:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAllowAuthRefresh(v)
 		return nil
 	case secret.FieldVersion:
 		v, ok := value.(int)
@@ -158273,6 +158324,9 @@ func (m *SecretMutation) ResetField(name string) error {
 		return nil
 	case secret.FieldAllowProgeny:
 		m.ResetAllowProgeny()
+		return nil
+	case secret.FieldAllowAuthRefresh:
+		m.ResetAllowAuthRefresh()
 		return nil
 	case secret.FieldVersion:
 		m.ResetVersion()
