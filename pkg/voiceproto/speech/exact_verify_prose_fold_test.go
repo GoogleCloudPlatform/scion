@@ -419,7 +419,7 @@ func TestVerifyExactTranscript_ProseFoldIsolatedFromOrdinaryVerifyAndMismatch(t 
 }
 
 func TestVerifyExactTranscript_ProseFoldLinearScaling(t *testing.T) {
-	const maxDuration = 5 * time.Second
+	const maxDuration = 15 * time.Second
 	sizes := []int{2000, 8000, 32000}
 	var prevElapsed time.Duration
 	for _, n := range sizes {

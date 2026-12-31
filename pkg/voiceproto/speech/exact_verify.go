@@ -493,7 +493,7 @@ func isCPPPlusPlus(seg []exactFoldedToken, i int) bool {
 	if i == 0 || seg[i-1].text != "c" || i+1 >= len(seg) {
 		return false
 	}
-	if !((seg[i].text == "plus" && seg[i+1].text == "plus") || (seg[i].text == "+" && seg[i+1].text == "+")) {
+	if (seg[i].text != "plus" || seg[i+1].text != "plus") && (seg[i].text != "+" || seg[i+1].text != "+") {
 		return false
 	}
 	if i+2 < len(seg) && (seg[i+2].text == "plus" || seg[i+2].text == "+") {

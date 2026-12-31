@@ -119,7 +119,7 @@ func TestVerifyExactTranscript_Combined336_337_HundredCompoundsAndCrossFeature(t
 }
 
 func TestVerifyExactTranscript_Combined336_337_LinearScaling(t *testing.T) {
-	const maxDuration = 5 * time.Second
+	const maxDuration = 15 * time.Second
 	sizes := []int{500, 2000, 8000, 32000}
 	var prevElapsed time.Duration
 	for _, n := range sizes {

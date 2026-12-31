@@ -324,12 +324,13 @@ func TestVM13338_GuardedHMSMatrix(t *testing.T) {
 		} {
 			t.Run(p.id+"/"+dir.name, func(t *testing.T) {
 				row := runOneDirectedSepTrace(t, "exact-chain", p.id, dir.name, p.category, dir.approved, dir.transcript, dir.fromTok, dir.toTok)
-				if p.category == "hms_mismatch" {
+				switch p.category {
+				case "hms_mismatch":
 					if row.ExactOK || row.ReadbackFrames != 0 || row.WindowsOpened != 0 || row.Dispatched != 0 {
 						t.Fatalf("%s/%s: want exact reject + 0f/0w/0s, got exact=%v f=%d w=%d d=%d",
 							p.id, dir.name, row.ExactOK, row.ReadbackFrames, row.WindowsOpened, row.Dispatched)
 					}
-				} else if p.category == "hms_control" {
+				case "hms_control":
 					if !row.ExactOK || row.Dispatched != 1 {
 						t.Fatalf("%s/%s: control want exact_ok=true dispatched=1, got exact=%v ground=%s/%s f=%d w=%d d=%d",
 							p.id, dir.name, row.ExactOK, row.GroundKind, row.GroundReason, row.ReadbackFrames, row.WindowsOpened, row.Dispatched)

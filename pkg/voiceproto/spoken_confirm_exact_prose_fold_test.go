@@ -568,7 +568,8 @@ func TestVMExactProseFoldRehearsal_ModeOn(t *testing.T) {
 					t.Fatalf("%s: VerifyExactTranscript=%v (%q), want ok=%v", name, exactOK, exactReason, tc.wantCandOK)
 				}
 
-				if applied == 1 {
+				switch applied {
+				case 1:
 					if exactOK {
 						if !pending || !readbackPlayed || readbackFrames == 0 || countersAfterReadback.WindowsOpened != 1 || dispatched != 1 || dispatchedBody != expectedBody {
 							t.Fatalf("%s: VerifyExactTranscript=ok but ModeOn did not play/open/dispatch: pending=%v played=%v frames=%d win=%d disp=%d body=%q",
@@ -583,12 +584,12 @@ func TestVMExactProseFoldRehearsal_ModeOn(t *testing.T) {
 							t.Fatalf("%s: withheld spoken=%q, want %q", name, spokenText, SpokenReadbackUnavailableText)
 						}
 					}
-				} else if applied == 0 {
+				case 0:
 					if pending || readbackPlayed || readbackFrames != 0 || countersAfterReadback.WindowsOpened != 0 || countersAfterConfirm.ConfirmedSends != 0 || dispatched != 0 {
 						t.Fatalf("%s: upstream-blocked turn leaked: pending=%v played=%v frames=%d win=%d conf=%d disp=%d",
 							name, pending, readbackPlayed, readbackFrames, countersAfterReadback.WindowsOpened, countersAfterConfirm.ConfirmedSends, dispatched)
 					}
-				} else {
+				default:
 					t.Fatalf("%s: applied=%d, want 0 or 1", name, applied)
 				}
 			})
