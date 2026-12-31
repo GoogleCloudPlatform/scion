@@ -144,7 +144,7 @@ describe('<scion-page-voice>', () => {
       new Response(JSON.stringify({ dispatches: [], completedReplies: [] }), { status: 200 })
     );
 
-  async function mountPage() {
+  async function mountPage(opts: { autoReady?: boolean } = {}) {
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
@@ -198,7 +198,9 @@ describe('<scion-page-voice>', () => {
         wsFactory: () => {
           const s = new StubSocket();
           sockets.push(s);
-          queueMicrotask(() => s.ready());
+          if (opts.autoReady !== false) {
+            queueMicrotask(() => s.ready());
+          }
           return s as unknown as WebSocket;
         },
       },
@@ -2135,7 +2137,7 @@ describe('<scion-page-voice>', () => {
   });
 
   it('hides Discuss this and In focus when recall_focus_v1 is not echoed and shows them when echoed', async () => {
-    const { el, sockets } = await mountPage();
+    const { el, sockets } = await mountPage({ autoReady: false });
     const connectPromise = el.controller!.connect();
     await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(0));
     sockets[0].onopen?.(new Event('open'));
@@ -2215,9 +2217,11 @@ describe('<scion-page-voice>', () => {
     const fullText =
       'Reply from coordinator. No agents are pending cleanup. Historical agents from earlier runs: garden planner, patio scheduler, and border helper. Note: patio scheduler still needs a manual log check before Friday. Technical details are in the written reply.';
 
-    const { el, controller, sockets } = await mountPage();
-    await controller.connect();
+    const { el, controller, sockets } = await mountPage({ autoReady: false });
+    const connectPromise = controller.connect();
+    await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(0));
     const sock = sockets[sockets.length - 1];
+    sock.onopen?.(new Event('open'));
     sock.receive(
       JSON.stringify({
         v: 1,
@@ -2234,6 +2238,7 @@ describe('<scion-page-voice>', () => {
         reply_renderer_v1: true,
       })
     );
+    await connectPromise;
 
     sock.receive(
       JSON.stringify({

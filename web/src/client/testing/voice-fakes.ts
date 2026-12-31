@@ -150,6 +150,7 @@ export class RecordingSocket {
   completeHandshake(
     options: {
       autoTurns?: boolean | undefined;
+      epoch?: number | undefined;
       idleTimeoutMs?: number | undefined;
       spokenConfirm?: boolean | undefined;
       spokenSendVerification?: boolean | undefined;
@@ -166,7 +167,7 @@ export class RecordingSocket {
           ? {}
           : { spoken_send_verification: options.spokenSendVerification }),
         session_id: 'vs_auto_1',
-        epoch: 1,
+        epoch: options.epoch ?? 1,
         audio: defaultAudioFormat(),
         credit_window_frames: 12,
         idle_timeout_ms: options.idleTimeoutMs ?? 60000,

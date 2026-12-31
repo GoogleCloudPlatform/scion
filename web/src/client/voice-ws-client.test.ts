@@ -1734,4 +1734,468 @@ describe('VoiceWSClient', () => {
     expect(sockets[2].sent.length).toBe(sentBeforeReconn);
     client.close('client_exit');
   });
+
+  describe('session.ready epoch and identity fencing', () => {
+    it.each<[label: string, sessionId: string, epoch: number]>([
+      ['same session, lower epoch', 'vs_new_account', 1],
+      ['same session, equal epoch (duplicate)', 'vs_new_account', 2],
+      ['different session, lower epoch', 'vs_old_account', 1],
+      ['different session, equal epoch', 'vs_old_account', 2],
+      ['different session, higher epoch (unauthorized identity change)', 'vs_other_account', 3],
+    ])(
+      'fences %s before any side effect and keeps follow-on data fenced',
+      async (label, staleSessionId, staleEpoch) => {
+        const sockets: FakeWebSocket[] = [];
+        const onReady = vi.fn();
+        const onControlMessage = vi.fn();
+        const onStateChange = vi.fn();
+        const onPlaybackFrame = vi.fn<(frame: AudioFrame) => void>();
+        const onProtocolError = vi.fn();
+
+        const client = new VoiceWSClient(
+          { onReady, onControlMessage, onStateChange, onPlaybackFrame, onProtocolError },
+          {
+            url: 'ws://localhost:8080/api/v1/voice/ws',
+            wsFactory: (u, p) => {
+              const s = new FakeWebSocket(u, p);
+              sockets.push(s);
+              return s as unknown as WebSocket;
+            },
+            getCapabilities: () => [
+              'proactive',
+              'app_readiness_v1',
+              'app_readiness_ack_v1',
+              'recall',
+              'recall_focus_v1',
+              'spoken_confirm_v1',
+              'auto_turns',
+              'diag_v1',
+            ],
+          }
+        );
+
+        const p = client.connect();
+        sockets[0].protocol = 'scion.voice.v1.ext';
+        sockets[0].triggerOpen();
+        sockets[0].triggerMessage(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: 'vs_new_account',
+            epoch: 2,
+            audio: defaultAudioFormat(),
+            credit_window_frames: 16,
+            idle_timeout_ms: 60000,
+            pending_count: 0,
+            reconciled: true,
+            auto_turns: true,
+            recall: true,
+            diag_v1: true,
+            support_ref: 'vref-new-2',
+            capabilities: [
+              'proactive',
+              'app_readiness_v1',
+              'app_readiness_ack_v1',
+              'recall',
+              'recall_focus_v1',
+              'spoken_confirm_v1',
+              'auto_turns',
+            ],
+          })
+        );
+        await p;
+
+        // Establish active playback generation 3 and an in-flight readiness ACK on epoch 2.
+        sockets[0].triggerMessage(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 2,
+            playback_id: 'pb_active',
+            stream_id: 1,
+            generation: 3,
+            audio: defaultAudioFormat(),
+            total_frames: 4,
+            start_seq: 0,
+          })
+        );
+        const pendingAck = client.sendAppReadinessWithAck(true, true, 'mic_off');
+        const sentAckReq = JSON.parse(sockets[0].sent[sockets[0].sent.length - 1] as string) as {
+          type: string;
+          epoch: number;
+          seq: number;
+        };
+        expect(sentAckReq).toMatchObject({ type: 'app.readiness', epoch: 2, seq: 1 });
+
+        onReady.mockClear();
+        onControlMessage.mockClear();
+        onStateChange.mockClear();
+        onPlaybackFrame.mockClear();
+
+        sockets[0].triggerMessage(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: staleSessionId,
+            epoch: staleEpoch,
+            audio: { ...defaultAudioFormat(), sample_rate_hz: 16000 },
+            credit_window_frames: 4,
+            idle_timeout_ms: 30000,
+            pending_count: 9,
+            reconciled: true,
+            auto_turns: false,
+            recall: false,
+            diag_v1: false,
+            support_ref: 'vref-fenced',
+            capabilities: [],
+          })
+        );
+
+        // Zero side effects: identity, epoch, audio, credit window, capabilities, callbacks unchanged.
+        expect(client.currentSessionId, label).toBe('vs_new_account');
+        expect(client.currentEpoch, label).toBe(2);
+        expect(client.connectionState, label).toBe('connected');
+        expect(client.audioFormat.sample_rate_hz, label).toBe(24000);
+        expect(client.creditWindow, label).toBe(16);
+        expect(client.autoTurnsGranted, label).toBe(true);
+        expect(client.recallGranted, label).toBe(true);
+        expect(client.recallFocusGranted, label).toBe(true);
+        expect(client.spokenConfirmGranted, label).toBe(true);
+        expect(client.appReadinessAckGranted, label).toBe(true);
+        expect(client.diagV1Granted, label).toBe(true);
+        expect(client.currentSupportRef, label).toBe('vref-new-2');
+        expect(onReady, label).not.toHaveBeenCalled();
+        expect(onControlMessage, label).not.toHaveBeenCalled();
+        expect(onStateChange, label).not.toHaveBeenCalled();
+        expect(onProtocolError, label).not.toHaveBeenCalled();
+
+        // Pending readiness ACK must NOT have been settled by the fenced session.ready.
+        const ackRace = await Promise.race([
+          pendingAck.then((v) => `settled:${String(v)}`),
+          Promise.resolve('pending'),
+        ]);
+        expect(ackRace, label).toBe('pending');
+
+        // Active playback generation (3) must NOT have been reset.
+        sockets[0].triggerMessage(
+          encodeAudioFrame({
+            version: 1,
+            kind: FrameKind.Playback,
+            flags: 0,
+            streamId: 1,
+            epoch: 2,
+            generation: 2,
+            sequence: 0,
+            payload: new Uint8Array([1, 2]),
+          })
+        );
+        sockets[0].triggerMessage(
+          encodeAudioFrame({
+            version: 1,
+            kind: FrameKind.Playback,
+            flags: 0,
+            streamId: 1,
+            epoch: 1,
+            generation: 3,
+            sequence: 0,
+            payload: new Uint8Array([3, 4]),
+          })
+        );
+        expect(onPlaybackFrame, label).not.toHaveBeenCalled();
+
+        sockets[0].triggerMessage(
+          encodeAudioFrame({
+            version: 1,
+            kind: FrameKind.Playback,
+            flags: 0,
+            streamId: 1,
+            epoch: 2,
+            generation: 3,
+            sequence: 1,
+            payload: new Uint8Array([5, 6]),
+          })
+        );
+        expect(onPlaybackFrame, label).toHaveBeenCalledTimes(1);
+        expect(onPlaybackFrame.mock.calls[0][0]).toMatchObject({ epoch: 2, generation: 3 });
+
+        // Stale follow-on control data (epoch 1 and epoch 3) stays fenced.
+        sockets[0].triggerMessage(
+          JSON.stringify({
+            v: 1,
+            type: 'answer.source',
+            epoch: 1,
+            utterance_id: 'utt_stale_1',
+            request_id: 'r_stale_1',
+            state: 'verified',
+            answer_kind: 'recall',
+            as_of: '2026-12-22T22:43:00Z',
+          })
+        );
+        sockets[0].triggerMessage(
+          JSON.stringify({
+            v: 1,
+            type: 'answer.source',
+            epoch: 3,
+            utterance_id: 'utt_stale_3',
+            request_id: 'r_stale_3',
+            state: 'verified',
+            answer_kind: 'recall',
+            as_of: '2026-12-22T22:43:00Z',
+          })
+        );
+        expect(onControlMessage, label).not.toHaveBeenCalled();
+
+        // Valid current-epoch (epoch 2) data and readiness ACK still work normally.
+        sockets[0].triggerMessage(
+          JSON.stringify({
+            v: 1,
+            type: 'answer.source',
+            epoch: 2,
+            utterance_id: 'utt_valid_2',
+            request_id: 'r_valid_2',
+            state: 'verified',
+            answer_kind: 'recall',
+            as_of: '2026-12-22T22:44:00Z',
+          })
+        );
+        expect(onControlMessage, label).toHaveBeenCalledTimes(1);
+        expect(onControlMessage.mock.calls[0][0]).toMatchObject({
+          type: 'answer.source',
+          epoch: 2,
+          utterance_id: 'utt_valid_2',
+        });
+
+        sockets[0].triggerMessage(
+          JSON.stringify({ v: 1, type: 'app.readiness.ack', epoch: 2, seq: 1, ready: true })
+        );
+        expect(await pendingAck).toBe(true);
+        client.close('client_exit');
+      }
+    );
+
+    it('preserves legitimate same-socket epoch advancement (1 -> 2) for the same session', async () => {
+      const sockets: FakeWebSocket[] = [];
+      const onReady = vi.fn();
+      const onControlMessage = vi.fn();
+
+      const client = new VoiceWSClient(
+        { onReady, onControlMessage },
+        {
+          url: 'ws://localhost:8080/api/v1/voice/ws',
+          wsFactory: (u, p) => {
+            const s = new FakeWebSocket(u, p);
+            sockets.push(s);
+            return s as unknown as WebSocket;
+          },
+          getCapabilities: () => [
+            'proactive',
+            'app_readiness_v1',
+            'app_readiness_ack_v1',
+            'recall',
+          ],
+        }
+      );
+
+      const p = client.connect();
+      sockets[0].protocol = 'scion.voice.v1.ext';
+      sockets[0].triggerOpen();
+      sockets[0].triggerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_same',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          capabilities: ['proactive', 'app_readiness_v1', 'app_readiness_ack_v1'],
+        })
+      );
+      await p;
+
+      const epoch1Ack = client.sendAppReadinessWithAck(true, true, 'mic_off');
+      onReady.mockClear();
+      onControlMessage.mockClear();
+
+      // Same-socket legitimate epoch advancement: vs_same 1 -> 2.
+      sockets[0].triggerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_same',
+          epoch: 2,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 20,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          recall: true,
+          capabilities: ['proactive', 'app_readiness_v1', 'app_readiness_ack_v1', 'recall'],
+        })
+      );
+
+      expect(await epoch1Ack).toBe(false);
+      expect(client.currentSessionId).toBe('vs_same');
+      expect(client.currentEpoch).toBe(2);
+      expect(client.creditWindow).toBe(20);
+      expect(client.recallGranted).toBe(true);
+      expect(onReady).toHaveBeenCalledTimes(1);
+      expect(onReady.mock.calls[0][0]).toMatchObject({ session_id: 'vs_same', epoch: 2 });
+      expect(onControlMessage).toHaveBeenCalledTimes(1);
+
+      // Old epoch-1 data is now fenced; new epoch-2 data is delivered.
+      onControlMessage.mockClear();
+      sockets[0].triggerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'answer.source',
+          epoch: 1,
+          utterance_id: 'utt_old_1',
+          request_id: 'r_old_1',
+          state: 'verified',
+          answer_kind: 'recall',
+          as_of: '2026-12-22T22:45:00Z',
+        })
+      );
+      expect(onControlMessage).not.toHaveBeenCalled();
+
+      sockets[0].triggerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'answer.source',
+          epoch: 2,
+          utterance_id: 'utt_new_2',
+          request_id: 'r_new_2',
+          state: 'verified',
+          answer_kind: 'recall',
+          as_of: '2026-12-22T22:45:05Z',
+        })
+      );
+      expect(onControlMessage).toHaveBeenCalledTimes(1);
+      expect(onControlMessage.mock.calls[0][0]).toMatchObject({
+        type: 'answer.source',
+        epoch: 2,
+        utterance_id: 'utt_new_2',
+      });
+      client.close('client_exit');
+    });
+
+    it('preserves fresh authorized handshake at epoch 1 after account_teardown resetSession without a global high-water mark', async () => {
+      const sockets: FakeWebSocket[] = [];
+      const onReady = vi.fn();
+      const onControlMessage = vi.fn();
+
+      const client = new VoiceWSClient(
+        { onReady, onControlMessage },
+        {
+          url: 'ws://localhost:8080/api/v1/voice/ws',
+          wsFactory: (u, p) => {
+            const s = new FakeWebSocket(u, p);
+            sockets.push(s);
+            return s as unknown as WebSocket;
+          },
+          getCapabilities: () => ['recall', 'recall_focus_v1'],
+        }
+      );
+
+      // Establish initial session at a high epoch (5).
+      const p1 = client.connect();
+      sockets[0].triggerOpen();
+      sockets[0].triggerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_old_account',
+          epoch: 5,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          recall: true,
+          capabilities: ['recall', 'recall_focus_v1'],
+        })
+      );
+      await p1;
+      expect(client.currentSessionId).toBe('vs_old_account');
+      expect(client.currentEpoch).toBe(5);
+
+      // Account teardown clears session identity and epoch.
+      client.resetSession();
+      expect(client.currentSessionId).toBeNull();
+      expect(client.currentEpoch).toBe(0);
+      expect(client.connectionState).toBe('disconnected');
+
+      onReady.mockClear();
+      onControlMessage.mockClear();
+
+      // Fresh authorized handshake after teardown at epoch 1 must be accepted.
+      const p2 = client.connect();
+      sockets[1].triggerOpen();
+      const hello2 = JSON.parse(sockets[1].sent[0] as string) as Record<string, unknown>;
+      expect(hello2.type).toBe('session.hello');
+      expect(hello2.session_id).toBeUndefined();
+
+      sockets[1].triggerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_new_account',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          recall: true,
+          capabilities: ['recall', 'recall_focus_v1'],
+        })
+      );
+      await p2;
+
+      expect(client.currentSessionId).toBe('vs_new_account');
+      expect(client.currentEpoch).toBe(1);
+      expect(client.connectionState).toBe('connected');
+      expect(onReady).toHaveBeenCalledTimes(1);
+      expect(onReady.mock.calls[0][0]).toMatchObject({ session_id: 'vs_new_account', epoch: 1 });
+
+      // Stale epoch-5 data is fenced; valid epoch-1 data is delivered.
+      onControlMessage.mockClear();
+      sockets[1].triggerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'answer.source',
+          epoch: 5,
+          utterance_id: 'utt_old_5',
+          request_id: 'r_old_5',
+          state: 'verified',
+          answer_kind: 'recall',
+          as_of: '2026-12-22T22:46:00Z',
+        })
+      );
+      expect(onControlMessage).not.toHaveBeenCalled();
+
+      sockets[1].triggerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'answer.source',
+          epoch: 1,
+          utterance_id: 'utt_fresh_1',
+          request_id: 'r_fresh_1',
+          state: 'verified',
+          answer_kind: 'recall',
+          as_of: '2026-12-22T22:46:05Z',
+        })
+      );
+      expect(onControlMessage).toHaveBeenCalledTimes(1);
+      expect(onControlMessage.mock.calls[0][0]).toMatchObject({
+        type: 'answer.source',
+        epoch: 1,
+        utterance_id: 'utt_fresh_1',
+      });
+      client.close('client_exit');
+    });
+  });
 });

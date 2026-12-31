@@ -1378,6 +1378,15 @@ export class VoiceWSClient {
 
   private handleControlMessage(msg: ServerVoiceMessage): void {
     if (msg.type === 'session.ready') {
+      // Once connected on this socket, drop stale/duplicate session.ready frames
+      // and unauthorized session identity changes before any side effect, while
+      // preserving legitimate same-session epoch advancement (e.g. 1 -> 2).
+      if (
+        this.state === 'connected' &&
+        (msg.session_id !== this.sessionId || msg.epoch <= this.epoch)
+      ) {
+        return;
+      }
       this.settleAllPendingReadinessAcks(false);
       if (this.sessionId && msg.session_id !== this.sessionId) {
         this.activePlaybackId = null;

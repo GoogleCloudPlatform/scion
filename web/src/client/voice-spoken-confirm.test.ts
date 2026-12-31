@@ -335,7 +335,7 @@ describe('spoken_confirm_v1 on the web', () => {
       expect(state.spokenSendUnavailableNotice).toBeNull();
     });
 
-    it('stays idempotent on a duplicate ready, clears on disconnect and follows reconnect changes', async () => {
+    it('stays idempotent on a duplicate ready, fences equal-epoch flag flips, clears on disconnect and follows reconnect changes', async () => {
       harness({ spokenSendVerification: false });
       await h.start();
       const first = h.socket();
@@ -343,9 +343,24 @@ describe('spoken_confirm_v1 on the web', () => {
       expect(h.controller.getState().spokenSendUnavailableNotice).toBe(
         SPOKEN_SEND_UNAVAILABLE_COPY
       );
+      // Equal-epoch session.ready with changed flags must be fenced and must not clear the notice.
       first.completeHandshake({ spokenSendVerification: true });
+      expect(h.controller.getState().spokenSendUnavailableNotice).toBe(
+        SPOKEN_SEND_UNAVAILABLE_COPY
+      );
+      h.controller.disconnect();
       expect(h.controller.getState().spokenSendUnavailableNotice).toBeNull();
-      first.completeHandshake({ spokenSendVerification: false });
+
+      // Reconnecting on a fresh socket and advancing epochs follows legitimate capability changes.
+      await h.controller.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.controller.getState().spokenSendUnavailableNotice).toBe(
+        SPOKEN_SEND_UNAVAILABLE_COPY
+      );
+      const second = h.socket();
+      second.completeHandshake({ spokenSendVerification: true, epoch: 2 });
+      expect(h.controller.getState().spokenSendUnavailableNotice).toBeNull();
+      second.completeHandshake({ spokenSendVerification: false, epoch: 3 });
       expect(h.controller.getState().spokenSendUnavailableNotice).toBe(
         SPOKEN_SEND_UNAVAILABLE_COPY
       );

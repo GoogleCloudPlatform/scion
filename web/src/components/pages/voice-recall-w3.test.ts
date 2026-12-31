@@ -69,7 +69,11 @@ class StubRecallSocket {
     this.readyState = StubRecallSocket.CLOSED;
     this.onclose?.({ code, reason } as CloseEvent);
   }
-  ready(capabilities?: string[], sessionId = 'vs_w3_1'): void {
+  ready(
+    capabilities?: string[],
+    sessionId = 'vs_w3_1',
+    extraReady?: Record<string, unknown>
+  ): void {
     this.onopen?.(new Event('open'));
     this.receive({
       v: 1,
@@ -82,6 +86,7 @@ class StubRecallSocket {
       pending_count: 0,
       reconciled: true,
       capabilities: ['spoken_confirm_v1', ...(capabilities ?? [])],
+      ...(extraReady ?? {}),
     });
   }
   receive(payload: Record<string, unknown>): void {
@@ -110,7 +115,8 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
 
   async function mount(
     sourceFetcher?: DelegateSourceFetcher,
-    capabilities?: string[]
+    capabilities?: string[],
+    extraReady?: Record<string, unknown>
   ): Promise<{
     el: ScionPageVoice;
     ctrl: VoiceController;
@@ -139,7 +145,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       ctrl.destroyForTests();
     });
     const connectPromise = ctrl.connect();
-    sock.ready(capabilities);
+    sock.ready(capabilities, 'vs_w3_1', extraReady);
     await connectPromise;
     await el.updateComplete;
     return { el, ctrl, sock, sockets };
@@ -1397,18 +1403,9 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     const fullText =
       'Reply from coordinator. Deployment finished for api worker. Note: check staging logs before Friday. Technical details are in the written reply.';
 
-    const { el, sock } = await mount(['recall_focus_v1', 'reply_renderer_v1']);
-    sock.receive({
-      type: 'session.ready',
-      session_id: 'vs_rr_w3_1',
-      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
-      credit_window_frames: 12,
-      idle_timeout_ms: 60000,
-      pending_count: 0,
-      reconciled: true,
+    const { el, sock } = await mount(undefined, ['recall_focus_v1', 'reply_renderer_v1'], {
       play_retry_v1: true,
       reply_renderer_v1: true,
-      capabilities: ['spoken_confirm_v1', 'recall_focus_v1', 'reply_renderer_v1'],
     });
     sock.receive({
       type: 'reply.card',
