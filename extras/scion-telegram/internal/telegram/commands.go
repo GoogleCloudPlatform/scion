@@ -964,7 +964,20 @@ type hubAgent struct {
 	Phase    string `json:"phase"`
 }
 
+// errHubURLNotConfigured reports that the Hub API client has an empty base URL.
+var errHubURLNotConfigured = errors.New("hub_url is not configured")
+
+func (c *httpHubClient) requireHubURL() error {
+	if strings.TrimSpace(c.hubURL) == "" {
+		return errHubURLNotConfigured
+	}
+	return nil
+}
+
 func (c *httpHubClient) ListProjectsFresh(ctx context.Context) ([]ProjectOption, error) {
+	if err := c.requireHubURL(); err != nil {
+		return nil, err
+	}
 	url := c.hubURL + "/api/v1/broker/projects"
 
 	slog.Debug("Listing fresh projects from hub broker endpoint", "url", url, "broker_id", c.brokerID)
@@ -1032,6 +1045,9 @@ func (c *httpHubClient) ListProjectsForUser(ctx context.Context, onBehalfOf stri
 
 // listUserProjectsPage fetches one page of the linked user's projects.
 func (c *httpHubClient) listUserProjectsPage(ctx context.Context, onBehalfOf, cursor string) (*hubProjectsResponse, error) {
+	if err := c.requireHubURL(); err != nil {
+		return nil, err
+	}
 	endpoint := c.hubURL + "/api/v1/projects"
 	if cursor != "" {
 		endpoint += "?cursor=" + neturl.QueryEscape(cursor)
@@ -1095,6 +1111,9 @@ func (c *httpHubClient) ListAgents(ctx context.Context, projectID, onBehalfOf st
 
 // listAgentsPage fetches one page of a project's agents as the linked user.
 func (c *httpHubClient) listAgentsPage(ctx context.Context, projectID, onBehalfOf, cursor string) (*hubAgentsResponse, error) {
+	if err := c.requireHubURL(); err != nil {
+		return nil, err
+	}
 	endpoint := fmt.Sprintf("%s/api/v1/projects/%s/agents", c.hubURL, projectID)
 	if cursor != "" {
 		endpoint += "?cursor=" + neturl.QueryEscape(cursor)

@@ -75,6 +75,9 @@ type AgentCreator interface {
 }
 
 func (c *httpHubClient) CreateAgent(ctx context.Context, projectID string, req CreateAgentRequest, onBehalfOf string) (*CreatedAgent, error) {
+	if err := c.requireHubURL(); err != nil {
+		return nil, err
+	}
 	endpoint := fmt.Sprintf("%s/api/v1/projects/%s/agents", c.hubURL, neturl.PathEscape(projectID))
 	body, err := json.Marshal(req)
 	if err != nil {
