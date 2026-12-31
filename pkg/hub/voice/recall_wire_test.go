@@ -152,12 +152,7 @@ func TestRecallWire_NegotiatedAnswerCitesSourceWithZeroSends(t *testing.T) {
 	if n := len(w.disp.SentDMs()); n != 0 {
 		t.Fatalf("read sent %d DMs", n)
 	}
-	w.deps.mu.Lock()
-	reads := w.deps.recallReads
-	w.deps.mu.Unlock()
-	if reads != 1 {
-		t.Fatalf("ReadRecall calls = %d, want 1", reads)
-	}
+	w.deps.assertDiscoveryThenSourceRecheck(t, "msg-9", "agent-designer")
 }
 
 func TestRecallWire_RevocationAtPlaybackSuppressesAnswer(t *testing.T) {
@@ -292,12 +287,17 @@ func TestRecallWire_AskUpdate_ReversedReceiptsAndF8(t *testing.T) {
 	deps.recallOn = true
 	var callMu sync.Mutex
 	readCall := 0
-	deps.readRecall = func(context.Context, AuthSnapshot, recall.Query) (recall.Facts, error) {
-		callMu.Lock()
-		readCall++
-		n := readCall
-		callMu.Unlock()
-		if n == 1 {
+	deps.readRecall = func(_ context.Context, _ AuthSnapshot, q recall.Query) (recall.Facts, error) {
+		// An exact source re-read returns only the referenced record; discovery
+		// reads alternate designer then builder.
+		designer := q.SourceRef != nil && q.SourceRef.MessageID == "msg-designer"
+		if q.SourceRef == nil {
+			callMu.Lock()
+			readCall++
+			designer = readCall == 1
+			callMu.Unlock()
+		}
+		if designer {
 			body := "I expect it by three."
 			return recall.Facts{
 				Status: recall.StatusOK,

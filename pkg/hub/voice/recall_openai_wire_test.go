@@ -549,9 +549,7 @@ func TestRecallWire_OpenAI_HelloReadContextSourceCardZeroSends(t *testing.T) {
 	if got := deps.dispatches.Load(); got != 0 {
 		t.Fatalf("DispatchDelegate calls = %d, want 0", got)
 	}
-	if got := deps.readCount(); got != 1 {
-		t.Fatalf("ReadRecall calls = %d, want 1", got)
-	}
+	deps.assertDiscoveryThenSourceRecheck(t, "msg-9", "agent-designer")
 
 	mock.mu.Lock()
 	defer mock.mu.Unlock()

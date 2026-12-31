@@ -48,10 +48,12 @@ type fakeDeps struct {
 	logger        *slog.Logger
 
 	// recallOn and readRecall script the recall seam. readRecall may be nil,
-	// in which case a read reports unavailable. recallReads counts reads.
-	recallOn    bool
-	readRecall  func(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error)
-	recallReads int
+	// in which case a read reports unavailable. recallReads counts reads and
+	// recallQueries records each query in call order.
+	recallOn      bool
+	readRecall    func(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error)
+	recallReads   int
+	recallQueries []recall.Query
 	// replyAccess, when set, overrides CheckReplyAccess.
 	replyAccess func(senderAgentID string) bool
 }
@@ -207,9 +209,30 @@ func (d *fakeDeps) SetRecallEnabled(v bool) {
 	d.recallOn = v
 }
 
+// assertDiscoveryThenSourceRecheck checks that the recall seam saw exactly one
+// discovery read followed by one exact re-read of the cited source before the
+// answer was released.
+func (d *fakeDeps) assertDiscoveryThenSourceRecheck(t *testing.T, messageID, agentID string) {
+	t.Helper()
+	d.mu.Lock()
+	qs := append([]recall.Query(nil), d.recallQueries...)
+	d.mu.Unlock()
+	if len(qs) != 2 {
+		t.Fatalf("ReadRecall calls = %d, want 2 (discovery + source recheck): %+v", len(qs), qs)
+	}
+	if qs[0].SourceRef != nil {
+		t.Fatalf("first read is not a discovery read: %+v", qs[0])
+	}
+	want := recall.SourceRef{MessageID: messageID, AgentID: agentID, Kind: recall.FactReply}
+	if qs[1].SourceRef == nil || *qs[1].SourceRef != want || !qs[1].Exact {
+		t.Fatalf("second read = %+v, want exact SourceRef %+v", qs[1], want)
+	}
+}
+
 func (d *fakeDeps) ReadRecall(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error) {
 	d.mu.Lock()
 	d.recallReads++
+	d.recallQueries = append(d.recallQueries, q)
 	fn := d.readRecall
 	d.mu.Unlock()
 	if fn == nil {
