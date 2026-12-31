@@ -83,6 +83,10 @@ When a Hub build with `usage_rollups_hourly` ingests its first usage batch, it r
   - **SQLite:** `DROP INDEX IF EXISTS runattribution_created_at;`
   - **PostgreSQL:** `DROP INDEX CONCURRENTLY IF EXISTS runattribution_created_at;` (run outside a transaction block; dropping without `CONCURRENTLY` acquires an `ACCESS EXCLUSIVE` lock on `run_attribution` for the duration of the drop).
 
+### `tokenomics.operational_quotas` (pre-P4 `stop_and_pause` downgrade note)
+
+Operational quotas (`tokenomics.operational_quotas`) add additive tables (`quota_usage_daily`, `quota_agent_origins`, `quota_weight_revisions`, `quota_interventions`) and nullable `usage_events` columns, plus the `stop_and_pause` entitlement `tokenAction`. Pre-P4 Hub binaries do not recognize `stop_and_pause`: they treat stored `stop_and_pause` entitlements as non-blocking (fail-open on admission) and default their equal-cap tie-break rank to `pause_new`. Because `stop_and_pause` writes are strictly gated behind the default-off alpha experiment `tokenomics.operational_quotas`, no `DowngradeFloor` bump is required for standard deployments; however, operators who enabled `tokenomics.operational_quotas` **must** convert any `stop_and_pause` entitlements to `suspend_and_pause` or `pause_new` (or disable `tokenomics.operational_quotas`) before downgrading Hub binaries to a pre-P4 release. See [Operational Quotas Rollout and Observability](/scion/hosted/single-node/observability/#safe-disablement-and-rollback).
+
 ## What a newer build rewrites one way
 
 | Stored data | What startup does | Effect on an older binary |

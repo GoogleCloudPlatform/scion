@@ -45,6 +45,7 @@ const hostedUserGuide = {
 		{ label: 'Port Forwarding & Auto-Expose', slug: 'hosted/user/port-forwarding' },
 		{ label: 'MCP Client Auth (Experimental)', slug: 'hosted/user/mcp-client-auth' },
 		{ label: 'Messaging & Notifications', slug: 'hosted/user/messaging' },
+		{ label: 'Operational Quotas & Budgets (Experimental)', slug: 'hosted/user/operational-quotas' },
 		{ label: 'Approved Commands', slug: 'hosted/user/approved-commands' },
 		{ label: 'Using Artifacts', slug: 'hosted/user/artifacts' },
 		{ label: 'HTML Artifact Reviews (Experimental)', slug: 'hosted/user/html-artifact-reviews' },
