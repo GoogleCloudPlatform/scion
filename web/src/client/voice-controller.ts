@@ -5747,11 +5747,10 @@ export class VoiceController {
     }
     const gen = this.activePlaybackGeneration;
     const playbackId = this.activePlaybackId;
+    const playbackKind = this.activePlaybackKind;
     const diagKind =
-      this.activePlaybackKind === 'cue' ||
-      this.activePlaybackKind === 'reply' ||
-      this.activePlaybackKind === 'receipt'
-        ? this.activePlaybackKind
+      playbackKind === 'cue' || playbackKind === 'reply' || playbackKind === 'receipt'
+        ? playbackKind
         : 'none';
     const nextMinGen = gen + 1;
 
@@ -5760,10 +5759,19 @@ export class VoiceController {
 
     if (playbackId && gen >= 1) {
       this.reportDebugPlayback(diagKind, 'interrupted', classifyDebugInterruptReason(reason));
-      // Acknowledge before fencing: the fence raises the local generation floor
-      // and would otherwise drop the interrupted ack for the very generation
-      // being interrupted.
-      this.wsClient.ackPlayback(playbackId, gen, this.lastAckedSeq, 'interrupted', 0);
+      // Explicit Stop on an active grouped catch-up recap sends session.cancel
+      // only so the Hub settles RecapOutcomeStopped instead of clearing
+      // activePlayback via playback.ack(interrupted) first (and without a
+      // trailing stale_generation error).
+      const cancelOnlyCatchupRecapStop =
+        playbackKind === 'catchup_recap' &&
+        (reason === 'recap_explicit_stop' || reason === 'user_stop');
+      if (!cancelOnlyCatchupRecapStop) {
+        // Acknowledge before fencing: the fence raises the local generation floor
+        // and would otherwise drop the interrupted ack for the very generation
+        // being interrupted.
+        this.wsClient.ackPlayback(playbackId, gen, this.lastAckedSeq, 'interrupted', 0);
+      }
       this.wsClient.sendSessionCancel(gen, reason, playbackId);
       if (!this.supersededPlaybackIds.includes(playbackId)) {
         this.supersededPlaybackIds.push(playbackId);

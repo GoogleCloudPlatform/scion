@@ -51,6 +51,7 @@ import {
   resetVoiceEventsStateForTests,
   setVoiceCapabilities,
   setVoicePreferences,
+  setVoiceTurnDetection,
 } from './voice-events.js';
 import {
   VOICE_MODE_FLAG,
@@ -3299,7 +3300,7 @@ describe('VoiceController', () => {
   });
 
   describe('grouped catch-up recap (ptone/scion#12600)', () => {
-    function setupConnected() {
+    function setupConnected(autoTurns = false) {
       const audio = new FakeAudioEngine();
       const sockets: MockSocket[] = [];
       const controller = new VoiceController({
@@ -3311,7 +3312,7 @@ describe('VoiceController', () => {
             return s as unknown as WebSocket;
           },
         },
-        autoTurnsEnabled: () => false,
+        autoTurnsEnabled: () => autoTurns,
       });
       const connectP = controller.connect();
       const sock = sockets[0];
@@ -3476,6 +3477,7 @@ describe('VoiceController', () => {
         message_ids: ['msg_w', 'msg_p', 'msg_b'],
       });
 
+      sock.sent.length = 0;
       controller.stopCatchupRecap();
       expect(audio.flushedMinGenerations).toContain(3);
       expect(controller.getState().playbackActive).toBe(false);
@@ -3483,17 +3485,333 @@ describe('VoiceController', () => {
       expect(controller.getState().replyCards.every((c) => c.recap_outcome === undefined)).toBe(
         true
       );
-      const cancels = sock.sent
+      const sentOnStop = sock.sent
         .filter((m): m is string => typeof m === 'string')
-        .map((s) => JSON.parse(s) as { type: string; reason?: string; playback_id?: string })
-        .filter((m) => m.type === 'session.cancel');
-      expect(cancels).toHaveLength(1);
-      expect(cancels[0]).toMatchObject({
-        type: 'session.cancel',
-        playback_id: 'pb_recap_stop',
-        reason: 'recap_explicit_stop',
-      });
+        .map(
+          (s) =>
+            JSON.parse(s) as {
+              type: string;
+              reason?: string;
+              playback_id?: string;
+              generation?: number;
+              status?: string;
+            }
+        );
+      expect(sentOnStop.filter((m) => m.type === 'playback.ack')).toHaveLength(0);
+      expect(sentOnStop).toEqual([
+        {
+          v: 1,
+          type: 'session.cancel',
+          epoch: 1,
+          generation: 2,
+          reason: 'recap_explicit_stop',
+          playback_id: 'pb_recap_stop',
+        },
+      ]);
+
+      // Trailing audio frame for the stopped generation is dropped silently by the fence.
+      sock.receive(
+        encodeAudioFrame({
+          version: 1,
+          kind: FrameKind.Playback,
+          flags: FrameFlags.None,
+          streamId: 1,
+          epoch: 1,
+          generation: 2,
+          sequence: 0,
+          payload: new Uint8Array(960),
+        })
+      );
+      expect(audio.enqueuedFrames).toHaveLength(0);
+      expect(controller.getState().error).toBeNull();
       controller.destroyForTests();
+    });
+
+    it('stops active catchup_recap via stopPlayback(user_stop) with session.cancel only and preserves flush and generation fence', async () => {
+      const { audio, sock, controller, connectP } = setupConnected();
+      await connectP;
+      sendGardenCards(sock);
+
+      sendMsg(sock, {
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_recap_user_stop',
+        stream_id: 1,
+        generation: 3,
+        kind: 'catchup_recap',
+        message_ids: ['msg_w', 'msg_p', 'msg_b'],
+        audio: defaultAudioFormat(),
+        total_frames: 4,
+        start_seq: 0,
+      });
+      sendMsg(sock, {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_user_stop_1',
+        seq: 1,
+        text: 'The garden planner picked basil for the window.',
+        final: true,
+        recap_id: 'recap_user_stop',
+        recap_status: 'playing',
+        message_ids: ['msg_w', 'msg_p', 'msg_b'],
+      });
+      // Deliver one partial frame before explicit Stop to verify post-progress behavior too.
+      sock.receive(
+        encodeAudioFrame({
+          version: 1,
+          kind: FrameKind.Playback,
+          flags: FrameFlags.None,
+          streamId: 1,
+          epoch: 1,
+          generation: 3,
+          sequence: 0,
+          payload: new Uint8Array(960),
+        })
+      );
+      audio.renderedCallback?.(3, 0, 0);
+      expect(audio.enqueuedFrames).toHaveLength(1);
+
+      sock.sent.length = 0;
+      controller.stopPlayback('user_stop');
+      expect(audio.flushedMinGenerations).toContain(4);
+      expect(controller.getState().playbackActive).toBe(false);
+
+      const sentOnStop = sock.sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((s) => JSON.parse(s) as Record<string, unknown>);
+      expect(sentOnStop.filter((m) => m.type === 'playback.ack')).toHaveLength(0);
+      expect(sentOnStop).toEqual([
+        {
+          v: 1,
+          type: 'session.cancel',
+          epoch: 1,
+          generation: 3,
+          reason: 'user_stop',
+          playback_id: 'pb_recap_user_stop',
+        },
+      ]);
+
+      // Trailing frame for generation 3 is dropped by the generation fence (minGeneration = 4).
+      sock.receive(
+        encodeAudioFrame({
+          version: 1,
+          kind: FrameKind.Playback,
+          flags: FrameFlags.None,
+          streamId: 1,
+          epoch: 1,
+          generation: 3,
+          sequence: 1,
+          payload: new Uint8Array(960),
+        })
+      );
+      expect(audio.enqueuedFrames).toHaveLength(1);
+
+      // Hub settles stopped cleanly without any trailing stale_generation error.
+      sendMsg(sock, {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_user_stop_2',
+        seq: 2,
+        text: 'The garden planner picked basil for the window.',
+        final: true,
+        recap_id: 'recap_user_stop',
+        recap_status: 'stopped',
+        message_ids: ['msg_w', 'msg_p', 'msg_b'],
+      });
+      sendMsg(sock, {
+        v: 1,
+        type: 'playback.end',
+        epoch: 1,
+        playback_id: 'pb_recap_user_stop',
+        generation: 3,
+        reason: 'cancelled',
+      });
+      expect(controller.getState().catchupRecap?.status).toBe('stopped');
+      expect(controller.getState().error).toBeNull();
+      controller.destroyForTests();
+    });
+
+    it('keeps playback.ack(interrupted) before session.cancel for non-recap Stop and non-explicit catchup_recap interruptions', async () => {
+      // 1. Non-recap (reply) explicit Stop remains unchanged: ack(interrupted) then cancel(user_stop).
+      {
+        const { audio, sock, controller, connectP } = setupConnected();
+        await connectP;
+        sendMsg(sock, {
+          v: 1,
+          type: 'playback.start',
+          epoch: 1,
+          playback_id: 'pb_reply_stop',
+          stream_id: 1,
+          generation: 1,
+          kind: 'reply',
+          message_ids: ['msg_w'],
+          audio: defaultAudioFormat(),
+          total_frames: 4,
+          start_seq: 0,
+        });
+        sock.sent.length = 0;
+        controller.stopPlayback('user_stop');
+        expect(audio.flushedMinGenerations).toContain(2);
+        const sent = sock.sent
+          .filter((m): m is string => typeof m === 'string')
+          .map((s) => JSON.parse(s) as { type: string; status?: string; reason?: string });
+        expect(sent.map((m) => m.type)).toEqual(['playback.ack', 'session.cancel']);
+        expect(sent[0]).toMatchObject({
+          type: 'playback.ack',
+          playback_id: 'pb_reply_stop',
+          generation: 1,
+          status: 'interrupted',
+        });
+        expect(sent[1]).toMatchObject({
+          type: 'session.cancel',
+          playback_id: 'pb_reply_stop',
+          generation: 1,
+          reason: 'user_stop',
+        });
+        controller.destroyForTests();
+      }
+
+      // 2. Active catchup_recap barge-in remains unchanged: ack(interrupted) then cancel(user_toggle_barge_in).
+      {
+        const { audio, sock, controller, connectP } = setupConnected();
+        await connectP;
+        sendGardenCards(sock);
+        sendMsg(sock, {
+          v: 1,
+          type: 'playback.start',
+          epoch: 1,
+          playback_id: 'pb_recap_barge',
+          stream_id: 1,
+          generation: 2,
+          kind: 'catchup_recap',
+          message_ids: ['msg_w', 'msg_p', 'msg_b'],
+          audio: defaultAudioFormat(),
+          total_frames: 4,
+          start_seq: 0,
+        });
+        sock.sent.length = 0;
+        await controller.toggleTalk();
+        expect(audio.flushedMinGenerations).toContain(3);
+        const sent = sock.sent
+          .filter((m): m is string => typeof m === 'string')
+          .map((s) => JSON.parse(s) as { type: string; status?: string; reason?: string })
+          .filter((m) => m.type === 'playback.ack' || m.type === 'session.cancel');
+        expect(sent.map((m) => m.type)).toEqual(['playback.ack', 'session.cancel']);
+        expect(sent[0]).toMatchObject({
+          type: 'playback.ack',
+          playback_id: 'pb_recap_barge',
+          generation: 2,
+          status: 'interrupted',
+        });
+        expect(sent[1]).toMatchObject({
+          type: 'session.cancel',
+          playback_id: 'pb_recap_barge',
+          generation: 2,
+          reason: 'user_toggle_barge_in',
+        });
+        controller.destroyForTests();
+      }
+
+      // 3. Active catchup_recap visibility loss (page_hidden) remains unchanged.
+      {
+        setVoicePreferences({ mode: 'toggle_talk' });
+        setVoiceTurnDetection('auto');
+        const { audio, sock, controller, connectP } = setupConnected(true);
+        try {
+          await connectP;
+          sendGardenCards(sock);
+          sendMsg(sock, {
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: 'pb_recap_hidden',
+            stream_id: 1,
+            generation: 3,
+            kind: 'catchup_recap',
+            message_ids: ['msg_w', 'msg_p', 'msg_b'],
+            audio: defaultAudioFormat(),
+            total_frames: 4,
+            start_seq: 0,
+          });
+          sock.sent.length = 0;
+          Object.defineProperty(document, 'visibilityState', {
+            value: 'hidden',
+            configurable: true,
+          });
+          document.dispatchEvent(new Event('visibilitychange'));
+          Object.defineProperty(document, 'visibilityState', {
+            value: 'visible',
+            configurable: true,
+          });
+          expect(audio.flushedMinGenerations).toContain(4);
+          const sent = sock.sent
+            .filter((m): m is string => typeof m === 'string')
+            .map((s) => JSON.parse(s) as { type: string; status?: string; reason?: string })
+            .filter((m) => m.type === 'playback.ack' || m.type === 'session.cancel');
+          expect(sent.map((m) => m.type)).toEqual(['playback.ack', 'session.cancel']);
+          expect(sent[0]).toMatchObject({
+            type: 'playback.ack',
+            playback_id: 'pb_recap_hidden',
+            generation: 3,
+            status: 'interrupted',
+          });
+          expect(sent[1]).toMatchObject({
+            type: 'session.cancel',
+            playback_id: 'pb_recap_hidden',
+            generation: 3,
+            reason: 'page_hidden',
+          });
+        } finally {
+          setVoiceTurnDetection('manual');
+          controller.destroyForTests();
+        }
+      }
+
+      // 4. Active catchup_recap audio output interruption (audio_interrupted) remains unchanged.
+      {
+        const { audio, sock, controller, connectP } = setupConnected();
+        await connectP;
+        sendGardenCards(sock);
+        sendMsg(sock, {
+          v: 1,
+          type: 'playback.start',
+          epoch: 1,
+          playback_id: 'pb_recap_audio_err',
+          stream_id: 1,
+          generation: 4,
+          kind: 'catchup_recap',
+          message_ids: ['msg_w', 'msg_p', 'msg_b'],
+          audio: defaultAudioFormat(),
+          total_frames: 4,
+          start_seq: 0,
+        });
+        sock.sent.length = 0;
+        audio.interruptionListener?.();
+        expect(audio.flushedMinGenerations).toContain(5);
+        const sent = sock.sent
+          .filter((m): m is string => typeof m === 'string')
+          .map((s) => JSON.parse(s) as { type: string; status?: string; reason?: string })
+          .filter((m) => m.type === 'playback.ack' || m.type === 'session.cancel');
+        expect(sent.map((m) => m.type)).toEqual(['playback.ack', 'session.cancel']);
+        expect(sent[0]).toMatchObject({
+          type: 'playback.ack',
+          playback_id: 'pb_recap_audio_err',
+          generation: 4,
+          status: 'interrupted',
+        });
+        expect(sent[1]).toMatchObject({
+          type: 'session.cancel',
+          playback_id: 'pb_recap_audio_err',
+          generation: 4,
+          reason: 'audio_interrupted',
+        });
+        controller.destroyForTests();
+      }
     });
 
     it('clears stale combined recap immediately on mid-playback source dismiss or access loss', async () => {
