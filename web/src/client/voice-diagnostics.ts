@@ -48,7 +48,15 @@ export type DiagPlaybackStatus =
   | 'unknown';
 export type DiagComponent = 'voice.ws_client' | 'voice.controller' | 'voice.audio';
 export type DiagStageOutcome = 'ok' | 'failed' | 'skipped' | 'interrupted' | 'unknown';
-export type DiagPlaybackKind = 'cue' | 'reply' | 'receipt' | 'none';
+export type DiagPlaybackKind =
+  | 'cue'
+  | 'reply'
+  | 'receipt'
+  | 'catchup_recap'
+  | 'proactive_digest'
+  | 'proactive_update'
+  | 'proactive_catchup_recap'
+  | 'none';
 
 export type DiagTiming =
   | { readonly state: 'ok'; readonly ms: number }

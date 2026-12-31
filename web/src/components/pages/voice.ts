@@ -28,6 +28,7 @@
 
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { PageData } from '../../shared/types.js';
 import {
@@ -110,14 +111,53 @@ import {
   saveClearedHistoryReceipts,
   type VoiceFeedHistoryEntry,
 } from '../../client/voice-feed-classify.js';
-import { navigateTo, replaceSearch } from '../../client/navigation.js';
+import { navigateTo } from '../../client/navigation.js';
 import { trustedChatHandoffPath } from '../../client/voice-chat-handoff.js';
 import { stateManager } from '../../client/state.js';
 import {
+  buildUnifiedInteractions,
+  isSpokenTextMateriallyDifferent,
+  type UnifiedInteractionItem,
+  type UnifiedProactiveInteraction,
+  type UnifiedReplyInteraction,
+  type UnifiedSentInteraction,
+} from '../../client/voice-interactions.js';
+import {
+  AUDIO_UNLOCK_FAILED_COPY,
+  hasValidManualPlayBinding,
+  isBusyRefusalReason,
+  LEASE_CHANGED_STILL_OWNER_COPY,
+  manualPlayBindingsMatch,
+  resolveManualPlayBusyRecovery,
+  VoiceManualPlayTracker,
+  type ManualPlayBusyRecovery,
+  type ManualPlayOutputReadyResult,
+  type ManualPlayRefusedReason,
+  type VoiceManualPlayBinding,
+} from '../../client/voice-manual-play.js';
+import {
+  countUnreadPendingUpdates,
+  fetchAllProactiveUpdates,
+  fetchProactivePreferences,
   getVoiceProactiveStore,
+  postProactiveUpdateAction,
+  reconcileFullProactiveSnapshot,
+  reconcileProactiveUpdates,
+  VoiceProactiveApiError,
+  type ProactiveLaterMode,
   type VoiceProactiveChromeState,
+  type VoiceProactiveDeliveryMode,
   type VoiceProactiveStore,
+  type VoiceProactiveUpdate,
 } from '../../client/voice-proactive.js';
+import {
+  buildUpdateDecisionHref,
+  buildUpdateThreadHref,
+  formatMuteSourceCopy,
+  formatUpdateSpokenCaptionMeta,
+  getUpdateStatusBadge,
+  type PendingReasonEvidence,
+} from '../shared/voice-updates-panel.js';
 import {
   classifyReplyCardCaptions,
   classifyStandaloneTurnRead,
@@ -185,11 +225,86 @@ export class ScionPageVoice extends LitElement {
   @property({ attribute: false })
   proactiveStore: VoiceProactiveStore | null = null;
 
+  /** Auto-clear duration (ms) for transient notices; overridable in tests. */
+  @property({ attribute: false })
+  transientToastDurationMs = 6000;
+
+  /** Currently displayed transient toast message (auto-clears and can recur on new occurrence). */
   @state()
-  private activeTab: 'requests' | 'updates' = 'requests';
+  private activeTransientToast: string | null = null;
+
+  private lastObservedMicOffReason: string | null = null;
+  private transientToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Inline confirmation before leaving an active Live session for a chat source link. */
+  @state()
+  private pendingChatNavConfirm: {
+    readonly href: string;
+    readonly openerSelector: string;
+  } | null = null;
+
+  /** Legacy ?tab=updates deep-link: focus/scroll the unified Interactions heading once after mount. */
+  private legacyTabUpdatesPendingFocus = false;
+  /** Cycling cursor for the header pending-count jump chip. */
+  private pendingJumpIndex = 0;
 
   @state()
   private proactiveState: VoiceProactiveChromeState = getVoiceProactiveStore().getState();
+
+  @state() private proactiveUpdates: VoiceProactiveUpdate[] = [];
+  @state() private proactiveCursor = 0;
+  @state() private proactiveLoading = false;
+  @state() private proactiveRefreshing = false;
+  @state() private proactiveStaleError: string | null = null;
+  @state() private proactiveActionBusyId: string | null = null;
+  @state() private proactiveOpenLaterMenuId: string | null = null;
+  @state() private proactiveDismissedUndo: {
+    id: string;
+    revision: number;
+    sender: string;
+  } | null = null;
+  @state() private proactiveMutedNotice: string | null = null;
+  @state() private proactiveConflictNotice: string | null = null;
+  @state() private proactivePlayNotices: Readonly<
+    Record<
+      string,
+      {
+        readonly message: string;
+        readonly reason?: ManualPlayRefusedReason | undefined;
+        readonly recovery?: ManualPlayBusyRecovery | undefined;
+        readonly sessionId?: string | null | undefined;
+        readonly sessionEpoch?: number | undefined;
+      }
+    >
+  > = {};
+  @state() private proactiveDeliveryMode: VoiceProactiveDeliveryMode | null = null;
+  @state() private proactiveManualPlayRevision = 0;
+  @state() private proactiveLiveAnnouncement = '';
+  @state() private proactiveLiveAnnouncementSeq = 0;
+
+  private proactiveKnownUpdateIds = new Set<string>();
+  private proactiveHasInitialLoad = false;
+  private unsubscribeProactiveWake: (() => void) | null = null;
+  private proactiveManualPlayTracker: VoiceManualPlayTracker | null = null;
+  private proactiveUnlockingPlayUpdateId: string | null = null;
+  private proactiveUnlockingPlayToken = 0;
+  private proactiveLatestPlayAttemptId = new Map<string, string>();
+  private proactiveEarlyRefusedAttemptId = new Map<string, string>();
+  private proactiveDeliveryModeSeq = 0;
+  private proactiveDeliveryModeLoading = false;
+  private proactiveMarkingSeenIds = new Set<string>();
+  private proactiveMarkSeenConflictRevisions = new Map<string, number>();
+  private proactiveRefreshInFlight = false;
+  private proactiveRefreshQueued = false;
+  private proactiveRefreshQueuedFull = false;
+  private proactiveLastBindingSessionKey: string | null = null;
+  private proactiveVisibilityObserver: IntersectionObserver | null = null;
+  private proactiveIntersectingIds = new Set<string>();
+  private readonly onProactiveVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      this.syncProactiveVisibilityObserver();
+    }
+  };
 
   private unsubscribeProactive: (() => void) | null = null;
 
@@ -437,6 +552,7 @@ export class ScionPageVoice extends LitElement {
 
     .voice-layout {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 1.25rem;
     }
 
@@ -445,6 +561,9 @@ export class ScionPageVoice extends LitElement {
       border: 1px solid var(--scion-border);
       border-radius: var(--scion-radius);
       padding: 1.25rem;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
     }
 
     .controls-row {
@@ -629,10 +748,6 @@ export class ScionPageVoice extends LitElement {
         font-size: 0.8125rem;
       }
 
-      .conn-sep {
-        display: none;
-      }
-
       .connection-control .secondary-button {
         padding: 0.375rem 0.625rem;
         font-size: 0.8125rem;
@@ -708,11 +823,12 @@ export class ScionPageVoice extends LitElement {
       color: var(--scion-text);
     }
 
-    .playback-pill[data-playback-owner='true'] {
+    .playback-pill[data-playback-owner='true'][data-playback-muted='false'] {
       border-color: var(--scion-success-500);
     }
 
-    .playback-pill[data-playback-owner='false'] {
+    .playback-pill[data-playback-owner='false'],
+    .playback-pill[data-playback-muted='true'] {
       border-color: var(--scion-warning-500);
     }
 
@@ -772,9 +888,12 @@ export class ScionPageVoice extends LitElement {
 
     .state-pill {
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 0.375rem;
       padding: 0.25rem 0.75rem;
+      max-width: 100%;
+      box-sizing: border-box;
       border-radius: var(--scion-radius-full);
       border: 1px solid var(--scion-border);
       background: var(--scion-bg-subtle);
@@ -2261,38 +2380,290 @@ export class ScionPageVoice extends LitElement {
       margin-left: auto;
     }
 
-    .voice-tabs {
+    .interactions-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .interactions-header-left {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .interactions-header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .pending-jump-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.25rem 0.625rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-primary);
+      background: var(--scion-badge-primary-bg);
+      color: var(--scion-badge-primary-text);
+      font-size: 0.75rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .interactions-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .interaction-row {
+      min-width: 0;
+    }
+
+    .interaction-time {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .interaction-footer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-top: 0.25rem;
+    }
+
+    .interaction-status-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .unread-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.125rem 0.5rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-primary);
+      background: var(--scion-badge-primary-bg);
+      color: var(--scion-badge-primary-text);
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+
+    .spoken-disclosure {
+      margin: 0.25rem 0;
+      padding: 0.375rem 0.625rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      font-size: 0.8125rem;
+    }
+
+    .spoken-disclosure > summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--scion-text-muted);
+    }
+
+    .spoken-disclosure-body {
+      margin: 0.375rem 0 0;
+      color: var(--scion-text);
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .playback-unavailable-note {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    .legacy-preview-label {
+      margin: 0;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+    }
+
+    /* Sticky offsets count from inside the app-shell .content scroll padding
+       (1.5rem desktop, 1rem at max-width: 640px), so the strip meets the top
+       edge without letting scrolled history peek above it. */
+    .voice-card--compact {
+      position: sticky;
+      top: -1.5rem;
+      z-index: 10;
+      padding: 0.75rem 1rem;
+      background: var(--scion-surface);
+    }
+
+    .interaction-row,
+    .interaction-row :is(button, a, summary, sl-button) {
+      scroll-margin-top: 7.5rem;
+    }
+
+    .live-compact-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      min-width: 0;
+    }
+
+    .live-compact-bar > * {
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+
+    .voice-menu-disclosure {
+      position: relative;
+      display: inline-block;
+    }
+
+    .voice-menu-disclosure[open] {
+      width: 100%;
+    }
+
+    .voice-menu-disclosure > summary {
+      list-style: none;
+      cursor: pointer;
+    }
+
+    .voice-menu-disclosure > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .voice-options-panel {
+      margin-top: 0.625rem;
+      padding: 0.75rem;
+      max-width: 100%;
+      box-sizing: border-box;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+    }
+
+    .voice-options-panel .mode-control,
+    .voice-options-panel .output-select-wrap,
+    .voice-options-panel .mode-select,
+    .voice-options-panel .output-select {
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
+    }
+
+    .voice-options-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .history-options-panel,
+    .row-more-panel {
+      margin-top: 0.375rem;
+      padding: 0.5rem 0.625rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.375rem;
+      min-width: 12rem;
+    }
+
+    .chat-nav-confirm {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-top: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-warning-500);
+      background: var(--scion-bg-subtle);
+      font-size: 0.8125rem;
+    }
+
+    .chat-nav-confirm-actions {
       display: flex;
       flex-wrap: wrap;
       gap: 0.5rem;
     }
 
-    .voice-tab-btn {
-      display: inline-flex;
+    .voice-transient-toast {
+      display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 0.375rem;
-      min-height: 2.375rem;
-      padding: 0.5rem 1rem;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.5rem 0.75rem;
       border-radius: var(--scion-radius);
       border: 1px solid var(--scion-border);
       background: var(--scion-surface);
-      color: var(--scion-text-muted);
-      font-size: 0.875rem;
-      font-weight: 600;
-      cursor: pointer;
+      color: var(--scion-text);
+      font-size: 0.8125rem;
     }
 
-    .voice-tab-btn[aria-selected='true'] {
-      border-color: var(--scion-primary);
-      color: var(--scion-text);
-      background: var(--scion-bg-subtle);
+    .later-wrapper {
+      position: relative;
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .later-menu {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.25rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+    }
+
+    .card-action-scope {
+      margin: 0;
+      font-size: 0.75rem;
+      line-height: 1.4;
+      color: var(--scion-text-muted);
+      overflow-wrap: anywhere;
     }
 
     @media (max-width: 640px) {
+      .voice-card--compact {
+        top: -1rem;
+      }
+
+      .interaction-row,
+      .interaction-row :is(button, a, summary, sl-button) {
+        scroll-margin-top: 14rem;
+      }
+
       .voice-toolbar-strip .secondary-button,
       .voice-toolbar-strip .toolbar-badge,
       .voice-toolbar-strip .output-select,
-      .voice-tab-btn {
+      .pending-jump-btn {
         min-height: 44px;
         min-width: 44px;
       }
@@ -2316,40 +2687,86 @@ export class ScionPageVoice extends LitElement {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (params.get('tab') === 'updates') {
-        this.activeTab = 'updates';
+        this.legacyTabUpdatesPendingFocus = true;
       }
     }
     const pStore = this.activeProactiveStore();
     this.unsubscribeProactive = pStore.subscribe((next) => {
       this.proactiveState = next;
     });
+    this.ensureProactiveManualPlayTracker();
+    this.unsubscribeProactiveWake = pStore.subscribeWake((detail) => {
+      if (detail.kind === 'update_changed' && detail.action === 'play_refused') {
+        const res = this.ensureProactiveManualPlayTracker().handleWake(detail);
+        if (res.matched) {
+          this.proactiveEarlyRefusedAttemptId.set(res.updateId, res.attemptId);
+          this.proactiveManualPlayRevision++;
+          this.applyProactivePlayRefusal(res);
+        }
+        return;
+      }
+      if (detail.kind === 'prefs_changed' || detail.kind === 'visibility') {
+        void this.refreshProactiveDeliveryMode();
+      }
+      if (detail.kind !== 'device_changed') {
+        void this.loadProactiveUpdates(true);
+      }
+    });
     if (voiceModeEnabled()) {
       const uid = this.pageData?.user?.id;
       stateManager.setScope(uid ? { type: 'profile', userId: uid } : { type: 'profile' });
       void pStore.hydrateDevicePermission();
-      void pStore.hydrateUnreadCount();
       void pStore.refreshOutputDevices();
+      void this.loadProactiveUpdates(false);
+    } else if (this.proactiveStore) {
+      void this.loadProactiveUpdates(false);
     }
     const ctrl = this.activeController();
     this.unsubscribe = ctrl.subscribe((next) => {
       const focusedCtx = this.captureFocusedCardContext();
+      const clearFocusCtx = this.captureClearFocusControlContext();
       this.voiceState = next;
+      this.syncTransientToast(next.micOffReason);
+      this.syncProactiveManualPlayWithController(next);
       this.updateAnnouncement(next);
       for (const card of next.replyCards) {
         if (card.playback_state !== 'completed') {
           ctrl.markCardDisplayed(card.message_id);
         }
       }
+      let listFocusRestored = false;
       if (focusedCtx) {
-        const stillInSameSection =
-          focusedCtx.section === 'pending'
-            ? next.pendingItems.some((e) => e.card.message_id === focusedCtx.cardId)
-            : next.previouslyPlayedItems.some((e) => e.card.message_id === focusedCtx.cardId);
-        if (!stillInSameSection) {
+        const stillPresent =
+          focusedCtx.kind === 'reply'
+            ? next.pendingItems.some((e) => e.card.message_id === focusedCtx.id) ||
+              next.previouslyPlayedItems.some((e) => e.card.message_id === focusedCtx.id)
+            : this.proactiveUpdates.some(
+                (u) => u.id === focusedCtx.id && u.delivery_status !== 'dismissed'
+              );
+        if (!stillPresent) {
+          listFocusRestored = true;
           void this.updateComplete.then(() => {
-            this.restoreFocusInSection(focusedCtx.section, focusedCtx.nextCardId);
+            const restored = this.restoreFocusInInteractions(focusedCtx.nextKey);
+            if (!restored && clearFocusCtx) {
+              this.restoreFocusFromRemovedClearControl(
+                clearFocusCtx.control,
+                clearFocusCtx.focusedMessageId
+              );
+            }
           });
         }
+      }
+      if (
+        clearFocusCtx &&
+        !listFocusRestored &&
+        (!next.recallFocusGranted || next.focusedMessageId !== clearFocusCtx.focusedMessageId)
+      ) {
+        void this.updateComplete.then(() => {
+          this.restoreFocusFromRemovedClearControl(
+            clearFocusCtx.control,
+            clearFocusCtx.focusedMessageId
+          );
+        });
       }
     });
     void ctrl.hydratePendingReplies();
@@ -2369,6 +2786,9 @@ export class ScionPageVoice extends LitElement {
     window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.onVoiceSettingsChanged);
     window.addEventListener(VOICE_PROVIDER_STATUS_CHANGED_EVENT, this.onVoiceSettingsChanged);
     window.addEventListener('storage', this.onClearedHistoryStorage);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onProactiveVisibilityChange);
+    }
     this.modeSelection = getVoicePreferences().mode;
     this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
@@ -2409,15 +2829,38 @@ export class ScionPageVoice extends LitElement {
       clearTimeout(this.highlightTimer);
       this.highlightTimer = null;
     }
+    if (this.transientToastTimer !== null) {
+      clearTimeout(this.transientToastTimer);
+      this.transientToastTimer = null;
+    }
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
     window.removeEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.onVoiceSettingsChanged);
     window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.onVoiceSettingsChanged);
     window.removeEventListener(VOICE_PROVIDER_STATUS_CHANGED_EVENT, this.onVoiceSettingsChanged);
     window.removeEventListener('storage', this.onClearedHistoryStorage);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onProactiveVisibilityChange);
+    }
+    this.proactiveVisibilityObserver?.disconnect();
+    this.proactiveVisibilityObserver = null;
+    this.proactiveIntersectingIds.clear();
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.unsubscribeProactive?.();
     this.unsubscribeProactive = null;
+    this.unsubscribeProactiveWake?.();
+    this.unsubscribeProactiveWake = null;
+    this.proactiveUnlockingPlayUpdateId = null;
+    this.proactiveUnlockingPlayToken++;
+    this.proactiveDeliveryModeSeq++;
+    this.proactiveDeliveryMode = null;
+    this.proactiveDeliveryModeLoading = false;
+    this.proactiveManualPlayTracker?.dispose();
+    this.proactiveManualPlayTracker = null;
+    this.proactiveLatestPlayAttemptId.clear();
+    this.proactiveEarlyRefusedAttemptId.clear();
+    this.proactiveMarkSeenConflictRevisions.clear();
+    this.proactiveLastBindingSessionKey = null;
     // A newer page may already have replaced the hook; only remove our own.
     if (window.__scionVoiceStats === this.statsFn) delete window.__scionVoiceStats;
     this.statsFn = null;
@@ -2543,7 +2986,7 @@ export class ScionPageVoice extends LitElement {
     if (this.activeElementInRoot()) return;
     const outer = root.querySelector<HTMLElement>('[data-feed-history-summary]');
     const heading = (): HTMLElement | null =>
-      root.querySelector<HTMLElement>('[data-pending-heading]');
+      root.querySelector<HTMLElement>('[data-interactions-heading]');
     let target: HTMLElement | null;
     if ('request' in was) {
       const present = [...root.querySelectorAll('[data-feed-history-request]')].some(
@@ -2562,6 +3005,16 @@ export class ScionPageVoice extends LitElement {
 
   override updated(): void {
     this.restoreHistoryFocus();
+    this.maybeConfirmCatchupRecapPresented();
+    this.syncProactiveVisibilityObserver();
+    if (this.legacyTabUpdatesPendingFocus) {
+      const heading = this.renderRoot.querySelector<HTMLElement>('[data-interactions-heading]');
+      if (heading) {
+        this.legacyTabUpdatesPendingFocus = false;
+        heading.scrollIntoView?.({ block: 'nearest' });
+        heading.focus();
+      }
+    }
     if (!this.keepConnectionFocus) return;
     if (performance.now() - this.keepConnectionFocus > 10_000) {
       this.keepConnectionFocus = 0;
@@ -2573,6 +3026,80 @@ export class ScionPageVoice extends LitElement {
     if (!btn) return;
     this.keepConnectionFocus = 0;
     btn.focus();
+  }
+
+  private isElementAndAncestorsVisible(el: HTMLElement): boolean {
+    if (!el.isConnected) return false;
+    let current: Node | null = el;
+    while (current) {
+      if (current instanceof HTMLElement) {
+        if (current.hidden || current.hasAttribute('hidden') || current.hasAttribute('inert')) {
+          return false;
+        }
+        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+          const style = window.getComputedStyle(current);
+          if (
+            style.display === 'none' ||
+            style.visibility === 'hidden' ||
+            style.visibility === 'collapse' ||
+            style.opacity === '0' ||
+            style.getPropertyValue('content-visibility') === 'hidden'
+          ) {
+            return false;
+          }
+        } else {
+          const inline = current.style;
+          if (
+            inline.display === 'none' ||
+            inline.visibility === 'hidden' ||
+            inline.visibility === 'collapse' ||
+            inline.opacity === '0'
+          ) {
+            return false;
+          }
+        }
+      }
+      const parent: Node | null = current.parentNode;
+      if (parent && parent instanceof ShadowRoot) {
+        current = parent.host;
+      } else {
+        current = parent;
+      }
+    }
+    return true;
+  }
+
+  private maybeConfirmCatchupRecapPresented(): void {
+    if (!this.isConnected) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    const recap = this.voiceState.catchupRecap;
+    if (!recap || recap.status !== 'playing') return;
+    if (!recap.epoch || !recap.playbackId || !recap.generation) return;
+    const expectedText = recap.text.trim();
+    if (!expectedText) return;
+    const section = this.renderRoot.querySelector<HTMLElement>('[data-catchup-recap]');
+    if (!section) return;
+    if (
+      section.dataset.recapStatus !== 'playing' ||
+      section.dataset.recapId !== recap.recapId ||
+      section.dataset.recapEpoch !== String(recap.epoch) ||
+      section.dataset.recapPlaybackId !== recap.playbackId ||
+      section.dataset.recapGeneration !== String(recap.generation)
+    ) {
+      return;
+    }
+    const bodyEl = section.querySelector<HTMLElement>('.catchup-recap-body');
+    if (!bodyEl) return;
+    if (!this.isElementAndAncestorsVisible(bodyEl)) return;
+    const renderedText = bodyEl.textContent?.trim() ?? '';
+    if (!renderedText || renderedText !== expectedText) return;
+    this.activeController().confirmCatchupRecapPresented({
+      epoch: recap.epoch,
+      recapId: recap.recapId,
+      playbackId: recap.playbackId,
+      generation: recap.generation,
+      renderedText,
+    });
   }
 
   private handleConnectClick(): void {
@@ -3021,7 +3548,83 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
-  private renderControls(): TemplateResult {
+  private syncTransientToast(nextReason: string | null): void {
+    const prev = this.lastObservedMicOffReason;
+    this.lastObservedMicOffReason = nextReason;
+    if (!nextReason) {
+      this.clearTransientToast();
+      return;
+    }
+    // Show on fresh arrival or recurrence after clearing (even with identical text).
+    if (nextReason !== prev) {
+      this.activeTransientToast = nextReason;
+      if (this.transientToastTimer !== null) {
+        clearTimeout(this.transientToastTimer);
+      }
+      if (this.transientToastDurationMs > 0) {
+        this.transientToastTimer = setTimeout(() => {
+          this.transientToastTimer = null;
+          this.activeTransientToast = null;
+        }, this.transientToastDurationMs);
+      }
+    }
+  }
+
+  private clearTransientToast(): void {
+    if (this.transientToastTimer !== null) {
+      clearTimeout(this.transientToastTimer);
+      this.transientToastTimer = null;
+    }
+    this.activeTransientToast = null;
+  }
+
+  private readonly handleMenuDisclosureKeyDown = (e: KeyboardEvent): void => {
+    if (e.key !== 'Escape') return;
+    const details = e.currentTarget as HTMLDetailsElement | null;
+    if (!details || !details.open) return;
+    e.preventDefault();
+    e.stopPropagation();
+    details.open = false;
+    details.querySelector<HTMLElement>('summary')?.focus();
+  };
+
+  private handleSourceChatLinkClick(e: MouseEvent, href: string, openerSelector: string): void {
+    if (this.voiceState.connectionState !== 'connected') {
+      return;
+    }
+    e.preventDefault();
+    this.pendingChatNavConfirm = { href, openerSelector };
+  }
+
+  private cancelChatNavConfirm(): void {
+    const opener = this.pendingChatNavConfirm?.openerSelector ?? null;
+    this.pendingChatNavConfirm = null;
+    if (opener) {
+      void this.updateComplete.then(() => {
+        this.renderRoot.querySelector<HTMLElement>(opener)?.focus();
+      });
+    }
+  }
+
+  private confirmChatNav(): void {
+    const target = this.pendingChatNavConfirm?.href;
+    this.pendingChatNavConfirm = null;
+    if (!target) return;
+    this.activeController().disconnect();
+    navigateTo(target);
+  }
+
+  private hasPreparingPlayback(): boolean {
+    if (this.proactiveUnlockingPlayUpdateId !== null) return true;
+    const states = this.voiceState.cardPlayStates;
+    if (!states) return false;
+    return Object.values(states).some((s) => s.phase === 'preparing');
+  }
+
+  private renderControls(
+    showListenHere = false,
+    diagnostics: VoiceDiagnosticsSnapshot = EMPTY_DIAGNOSTICS
+  ): TemplateResult {
     const { micState, connectionState, localListening } = this.voiceState;
     const isMicActive = micState !== 'mic_off' || localListening;
     const stateLabel =
@@ -3041,8 +3644,9 @@ export class ScionPageVoice extends LitElement {
     const noProvider = providerStatus === 'unconfigured' && connectionState !== 'connected';
     const connecting = connectionState === 'connecting';
     const connected = connectionState === 'connected';
-    // The top control is the sole recovery action; the feed only points to it.
     const recovering = this.reconnectControlShown();
+    const proactive = this.proactiveState;
+    const showStop = this.voiceState.playbackActive || this.hasPreparingPlayback();
     const unavailable = (mode: VoiceActivationMode): boolean =>
       (mode === 'hotword' && !caps.hotwordAvailable) ||
       (mode === 'toggle_talk' && !caps.toggleTalkAvailable);
@@ -3050,7 +3654,7 @@ export class ScionPageVoice extends LitElement {
       unavailable(mode) ? `${MODE_LABELS[mode]} (unavailable)` : MODE_LABELS[mode];
 
     return html`
-      <div class="controls-row" data-voice-controls>
+      <div class="live-compact-bar" data-voice-controls data-voice-toolbar-strip>
         <span
           class="state-pill"
           data-state=${micState !== 'mic_off' && this.voiceState.turnPhase !== 'idle'
@@ -3060,69 +3664,212 @@ export class ScionPageVoice extends LitElement {
           aria-live="polite"
         >
           <sl-icon name=${isMicActive ? 'mic' : 'mic-mute'} aria-hidden="true"></sl-icon>
-          ${stateLabel}
+          <span>${stateLabel}</span>
+          <span class="conn-sep" aria-hidden="true">·</span>
+          <span data-connection=${connectionState}>${this.renderConnectionLabel()}</span>
         </span>
 
-        <div class="connection-control" data-connection-control>
-          <span
-            class="conn-pill"
-            data-connection=${connectionState}
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
-            >${this.renderConnectionLabel()}</span
-          >
-          ${connecting
-            ? html`<span class="conn-sep" aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  class="secondary-button"
-                  data-voice-connection-action
-                  disabled
-                >
-                  Connecting…
-                </button>`
-            : connected
-              ? html`<span class="conn-sep" aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    class="secondary-button"
-                    data-voice-connection-action="disconnect"
-                    @click=${this.handleDisconnectClick}
-                  >
-                    Disconnect
-                  </button>`
-              : html`<span class="conn-sep" aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    class="secondary-button"
-                    data-voice-connection-action="connect"
-                    data-voice-reconnect=${recovering ? '' : nothing}
-                    ?disabled=${noProvider}
-                    aria-describedby=${noProvider ? 'voice-connect-note' : nothing}
-                    @click=${this.handleConnectClick}
-                  >
-                    ${recovering ? 'Reconnect' : 'Connect'}
-                  </button>`}
-        </div>
+        ${connecting
+          ? html`<button
+              type="button"
+              class="secondary-button"
+              data-voice-connection-action
+              disabled
+            >
+              Connecting…
+            </button>`
+          : connected
+            ? html`<button
+                type="button"
+                class="secondary-button"
+                data-voice-connection-action="disconnect"
+                @click=${this.handleDisconnectClick}
+              >
+                Disconnect
+              </button>`
+            : html`<button
+                type="button"
+                class="secondary-button"
+                data-voice-connection-action="connect"
+                data-voice-reconnect=${recovering ? '' : nothing}
+                ?disabled=${noProvider}
+                aria-describedby=${noProvider ? 'voice-connect-note' : nothing}
+                @click=${this.handleConnectClick}
+              >
+                ${recovering ? 'Reconnect' : 'Connect'}
+              </button>`}
+        ${showListenHere
+          ? html`
+              <button
+                type="button"
+                class="secondary-button"
+                data-listen-here
+                @click=${this.handleListenHere}
+              >
+                <sl-icon name="volume-up" aria-hidden="true"></sl-icon>
+                Listen here
+              </button>
+            `
+          : nothing}
 
-        <label class="mode-control">
-          <span class="mode-label">Activation mode</span>
-          <select
-            class="mode-select"
-            data-voice-mode-select
-            aria-busy=${this.modeSaving ? 'true' : 'false'}
-            .value=${this.modeSelection}
-            @change=${this.handleModeChange}
-          >
-            ${(['push_to_talk', 'toggle_talk', 'hotword'] as const).map(
-              (m) =>
-                html`<option value=${m} ?selected=${this.modeSelection === m}>
-                  ${modeLabel(m)}
-                </option>`
-            )}
-          </select>
-        </label>
+        <button
+          type="button"
+          class="secondary-button"
+          data-voice-strip-mute
+          aria-pressed=${proactive.muted ? 'true' : 'false'}
+          title="Mutes audio on this browser/device only."
+          @click=${(): void => void this.activeProactiveStore().toggleLocalMute()}
+        >
+          <sl-icon
+            name=${proactive.muted ? 'volume-mute' : 'volume-up'}
+            aria-hidden="true"
+          ></sl-icon>
+          ${proactive.muted ? 'Unmute this device' : 'Mute this device'}
+        </button>
+
+        ${proactive.muteSyncFailed
+          ? html`
+              <button
+                type="button"
+                class="secondary-button retry-sync-button"
+                data-voice-strip-retry-sync
+                @click=${(): void => void this.activeProactiveStore().retryMuteSync()}
+              >
+                Muted here · Retry sync
+              </button>
+            `
+          : nothing}
+        ${showStop
+          ? html`
+              <button
+                type="button"
+                class="secondary-button stop-button"
+                data-voice-strip-stop
+                @click=${(e: Event): void => void this.handleToolbarStop(e)}
+              >
+                <sl-icon name="stop-circle" aria-hidden="true"></sl-icon>
+                Stop playback
+              </button>
+            `
+          : nothing}
+
+        <details
+          class="voice-menu-disclosure"
+          data-voice-options
+          @keydown=${this.handleMenuDisclosureKeyDown}
+        >
+          <summary class="secondary-button" data-voice-options-toggle>Options</summary>
+          <div class="voice-options-panel" data-voice-options-panel>
+            <div class="voice-options-row">
+              <label class="mode-control">
+                <span class="mode-label">Activation mode</span>
+                <select
+                  class="mode-select"
+                  data-voice-mode-select
+                  aria-busy=${this.modeSaving ? 'true' : 'false'}
+                  .value=${this.modeSelection}
+                  @change=${this.handleModeChange}
+                >
+                  ${(['push_to_talk', 'toggle_talk', 'hotword'] as const).map(
+                    (m) =>
+                      html`<option value=${m} ?selected=${this.modeSelection === m}>
+                        ${modeLabel(m)}
+                      </option>`
+                  )}
+                </select>
+              </label>
+
+              <label class="output-select-wrap">
+                <span>Speaker</span>
+                ${proactive.setSinkIdSupported
+                  ? html`
+                      <select
+                        class="output-select"
+                        aria-label="Output device"
+                        data-voice-output-select
+                        .value=${proactive.selectedOutputSinkId}
+                        @change=${(e: Event): void =>
+                          this.activeProactiveStore().selectOutputSink(
+                            (e.target as HTMLSelectElement).value
+                          )}
+                      >
+                        <option value="">System default output</option>
+                        ${proactive.outputDevices
+                          .filter((d) => d.deviceId !== 'default')
+                          .map(
+                            (d) =>
+                              html`<option
+                                value=${d.deviceId}
+                                ?selected=${proactive.selectedOutputSinkId === d.deviceId}
+                              >
+                                ${d.label}
+                              </option>`
+                          )}
+                      </select>
+                    `
+                  : html`
+                      <select
+                        class="output-select"
+                        aria-label="Output device"
+                        data-voice-output-select
+                        disabled
+                        title="This browser does not support selecting an audio output device."
+                      >
+                        <option value="">System default output</option>
+                      </select>
+                    `}
+              </label>
+            </div>
+
+            <ul class="dot-key" aria-label="Voice status key" data-voice-key>
+              ${VOICE_DOT_LEGEND.map((entry) => {
+                const current = entry.state === present.dotState;
+                return html`<li
+                  class="dot-key-item"
+                  data-dot-state=${entry.state}
+                  data-current=${current ? 'true' : 'false'}
+                  aria-current=${current ? 'true' : nothing}
+                >
+                  <span class="key-dot" data-dot-state=${entry.state} aria-hidden="true"></span>
+                  <span class="key-label">${entry.label}</span>
+                  ${current
+                    ? html`<sl-icon name="check-lg" class="key-marker" aria-hidden="true"></sl-icon
+                        ><span class="sr-only"> (current)</span>`
+                    : nothing}
+                </li>`;
+              })}
+            </ul>
+
+            ${this.renderHelpDisclosure()}
+
+            <div class="voice-options-row">
+              <button
+                type="button"
+                class="secondary-button diag-copy-button"
+                data-copy-diagnostics
+                @click=${this.handleCopyDiagnostics}
+              >
+                <sl-icon
+                  name=${this.copyFeedback === 'copied' ? 'check' : 'clipboard'}
+                  aria-hidden="true"
+                ></sl-icon>
+                ${this.copyFeedback === 'copied' ? 'Copied' : 'Copy diagnostics'}
+              </button>
+              <button
+                type="button"
+                class="secondary-button"
+                data-open-chat
+                @click=${(): void => this.openChat()}
+              >
+                Open Chat
+              </button>
+            </div>
+            <p class="hint-text" data-chat-handoff-hint>
+              Use Chat to write or edit messages. Opening Chat stops Live and clears these captions.
+            </p>
+            ${this.renderDiagnosticsDisclosure(diagnostics)}
+          </div>
+        </details>
       </div>
 
       ${noProvider
@@ -3134,27 +3881,6 @@ export class ScionPageVoice extends LitElement {
       ${this.modeError
         ? html`<p class="mode-error" role="alert" data-mode-error>${this.modeError}</p>`
         : nothing}
-
-      <ul class="dot-key" aria-label="Voice status key" data-voice-key>
-        ${VOICE_DOT_LEGEND.map((entry) => {
-          const current = entry.state === present.dotState;
-          return html`<li
-            class="dot-key-item"
-            data-dot-state=${entry.state}
-            data-current=${current ? 'true' : 'false'}
-            aria-current=${current ? 'true' : nothing}
-          >
-            <span class="key-dot" data-dot-state=${entry.state} aria-hidden="true"></span>
-            <span class="key-label">${entry.label}</span>
-            ${current
-              ? html`<sl-icon name="check-lg" class="key-marker" aria-hidden="true"></sl-icon
-                  ><span class="sr-only"> (current)</span>`
-              : nothing}
-          </li>`;
-        })}
-      </ul>
-
-      ${this.renderHelpDisclosure()}
 
       <div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-mode-announcer>
         ${this.modeLiveText}
@@ -3979,69 +4705,97 @@ export class ScionPageVoice extends LitElement {
   }
 
   private async handleDismissCard(messageId: string): Promise<void> {
-    const pendingList = this.renderRoot.querySelector<HTMLElement>('[data-pending-list]');
-    const renderedCards = pendingList
-      ? Array.from(pendingList.querySelectorAll<HTMLElement>('[data-reply-card]')).map(
-          (el) => el.dataset.replyCard ?? ''
+    const list = this.renderRoot.querySelector<HTMLElement>('[data-interactions-list]');
+    const rowKeys = list
+      ? Array.from(list.querySelectorAll<HTMLElement>('[data-interaction-key]')).map(
+          (el) => el.dataset.interactionKey ?? ''
         )
-      : Array.from(this.renderRoot.querySelectorAll<HTMLElement>('[data-reply-card]')).map(
-          (el) => el.dataset.replyCard ?? ''
-        );
-    const idx = renderedCards.indexOf(messageId);
-    const nextTargetId =
-      idx >= 0 ? (renderedCards[idx + 1] ?? renderedCards[idx - 1] ?? null) : null;
+      : [];
+    const currentKey = `msg:${messageId}`;
+    const idx = rowKeys.indexOf(currentKey);
+    const nextTargetKey = idx >= 0 ? (rowKeys[idx + 1] ?? rowKeys[idx - 1] ?? null) : null;
 
     await this.activeController().dismissCard(messageId);
     await this.updateComplete;
 
-    // Only restore focus if the dismissed card was actually removed from Pending.
-    const stillInPending = pendingList?.querySelector<HTMLElement>(
+    // Only restore focus if the dismissed card was actually removed from Interactions.
+    const currentList = this.renderRoot.querySelector<HTMLElement>('[data-interactions-list]');
+    const stillPresent = currentList?.querySelector<HTMLElement>(
       `[data-reply-card="${CSS.escape(messageId)}"]`
     );
-    if (stillInPending) return;
+    if (stillPresent) return;
 
-    this.restoreFocusInSection('pending', nextTargetId);
+    this.restoreFocusInInteractions(nextTargetKey);
   }
 
-  private restoreFocusInSection(
-    section: 'pending' | 'played',
-    preferredCardId: string | null
-  ): void {
-    const sectionRoot = this.renderRoot.querySelector<HTMLElement>(
-      section === 'pending' ? '[data-pending-section]' : '[data-played-section]'
-    );
-    if (preferredCardId && sectionRoot) {
-      const targetCard = sectionRoot.querySelector<HTMLElement>(
-        `[data-reply-card="${CSS.escape(preferredCardId)}"]`
+  private restoreFocusInInteractions(preferredKey: string | null): boolean {
+    if (!this.isConnected) return false;
+    const root = this.renderRoot as ShadowRoot;
+    let innerActive: Element | null;
+    try {
+      innerActive = root.activeElement ?? null;
+    } catch {
+      return false;
+    }
+    const docActive = typeof document !== 'undefined' ? document.activeElement : null;
+    if (innerActive !== null) return true;
+    if (docActive !== null && docActive !== document.body && docActive !== this) return true;
+
+    const tryFocus = (candidate: HTMLElement | null | undefined): boolean => {
+      if (!candidate) return false;
+      candidate.focus();
+      try {
+        return root.activeElement === candidate;
+      } catch {
+        return false;
+      }
+    };
+
+    const listRoot = this.renderRoot.querySelector<HTMLElement>('[data-interactions-list]');
+    if (preferredKey && listRoot) {
+      const escapedKey = CSS.escape(preferredKey);
+      const targetRow = listRoot.querySelector<HTMLElement>(
+        `[data-interaction-key="${escapedKey}"]`
       );
-      const focusable =
-        targetCard?.querySelector<HTMLElement>('.card-actions button:not(:disabled)') ??
-        targetCard?.querySelector<HTMLElement>('.card-actions button');
-      if (focusable) {
-        focusable.focus();
-        return;
+      if (
+        tryFocus(targetRow?.querySelector<HTMLElement>('.card-actions button:not(:disabled)')) ||
+        tryFocus(targetRow?.querySelector<HTMLElement>('[data-interaction-heading]'))
+      ) {
+        return true;
       }
     }
-    if (sectionRoot) {
-      const firstFocusable =
-        sectionRoot.querySelector<HTMLElement>(
-          '[data-reply-card] .card-actions button:not(:disabled)'
-        ) ?? sectionRoot.querySelector<HTMLElement>('[data-reply-card] .card-actions button');
-      if (firstFocusable) {
-        firstFocusable.focus();
-        return;
+    if (listRoot) {
+      if (
+        tryFocus(
+          listRoot.querySelector<HTMLElement>(
+            '[data-interaction-key] .card-actions button:not(:disabled)'
+          )
+        ) ||
+        tryFocus(
+          listRoot.querySelector<HTMLElement>('[data-interaction-key] [data-interaction-heading]')
+        )
+      ) {
+        return true;
       }
     }
-    const heading = this.renderRoot.querySelector<HTMLElement>(
-      section === 'pending' ? '[data-pending-heading]' : '[data-played-heading]'
-    );
-    heading?.focus();
+    const fallbackSelectors: string[] = [
+      '[data-interactions-heading]',
+      '[data-voice-feed-heading]',
+      '[data-voice-strip-mute]:not(:disabled)',
+    ];
+    for (const selector of fallbackSelectors) {
+      if (tryFocus(this.renderRoot.querySelector<HTMLElement>(selector))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private captureFocusedCardContext(): {
-    section: 'pending' | 'played';
-    cardId: string;
-    nextCardId: string | null;
+    kind: 'reply' | 'proactive';
+    id: string;
+    key: string;
+    nextKey: string | null;
   } | null {
     if (!this.isConnected) return null;
     const root = this.renderRoot as ShadowRoot;
@@ -4052,19 +4806,84 @@ export class ScionPageVoice extends LitElement {
       return null;
     }
     if (!active) return null;
-    const cardEl = active.closest<HTMLElement>('[data-reply-card]');
-    if (!cardEl?.dataset.replyCard) return null;
-    const sectionEl = cardEl.closest<HTMLElement>('[data-pending-section], [data-played-section]');
-    if (!sectionEl) return null;
-    const section: 'pending' | 'played' = sectionEl.hasAttribute('data-pending-section')
-      ? 'pending'
-      : 'played';
-    const cardIds = Array.from(sectionEl.querySelectorAll<HTMLElement>('[data-reply-card]')).map(
-      (el) => el.dataset.replyCard ?? ''
+    const rowEl = active.closest<HTMLElement>('[data-interaction-key]');
+    const key = rowEl?.dataset.interactionKey;
+    if (!rowEl || !key) return null;
+    const listEl = rowEl.closest<HTMLElement>('[data-interactions-list]');
+    if (!listEl) return null;
+    const rowKeys = Array.from(listEl.querySelectorAll<HTMLElement>('[data-interaction-key]')).map(
+      (el) => el.dataset.interactionKey ?? ''
     );
-    const idx = cardIds.indexOf(cardEl.dataset.replyCard);
-    const nextCardId = idx >= 0 ? (cardIds[idx + 1] ?? cardIds[idx - 1] ?? null) : null;
-    return { section, cardId: cardEl.dataset.replyCard, nextCardId };
+    const idx = rowKeys.indexOf(key);
+    const nextKey = idx >= 0 ? (rowKeys[idx + 1] ?? rowKeys[idx - 1] ?? null) : null;
+    const replyCardEl = rowEl.querySelector<HTMLElement>('[data-reply-card]');
+    if (replyCardEl?.dataset.replyCard) {
+      return { kind: 'reply', id: replyCardEl.dataset.replyCard, key, nextKey };
+    }
+    const updateCardEl = rowEl.querySelector<HTMLElement>('[data-update-card]');
+    if (updateCardEl?.dataset.updateCard) {
+      return { kind: 'proactive', id: updateCardEl.dataset.updateCard, key, nextKey };
+    }
+    return null;
+  }
+
+  private captureClearFocusControlContext(): {
+    control: 'bar' | 'inline';
+    focusedMessageId: string;
+  } | null {
+    if (!this.isConnected || !this.voiceState.focusedMessageId) return null;
+    const root = this.renderRoot as ShadowRoot;
+    let active: HTMLElement | null;
+    try {
+      active = (root.activeElement ?? null) as HTMLElement | null;
+    } catch {
+      return null;
+    }
+    if (!active) return null;
+    if (active.hasAttribute('data-clear-focus-bar')) {
+      return { control: 'bar', focusedMessageId: this.voiceState.focusedMessageId };
+    }
+    if (active.hasAttribute('data-clear-focus')) {
+      return { control: 'inline', focusedMessageId: this.voiceState.focusedMessageId };
+    }
+    return null;
+  }
+
+  private restoreFocusFromRemovedClearControl(
+    control: 'bar' | 'inline',
+    previousMessageId: string
+  ): void {
+    if (!this.isConnected) return;
+    const root = this.renderRoot as ShadowRoot;
+    let innerActive: Element | null;
+    try {
+      innerActive = root.activeElement ?? null;
+    } catch {
+      return;
+    }
+    const docActive = typeof document !== 'undefined' ? document.activeElement : null;
+    if (innerActive !== null) return;
+    if (docActive !== null && docActive !== document.body && docActive !== this) return;
+
+    const escapedId = CSS.escape(previousMessageId);
+    const selectors: string[] = [
+      ...(control === 'bar' ? ['[data-dismiss-focus-notice]:not(:disabled)'] : []),
+      `[data-discuss="${escapedId}"]:not(:disabled)`,
+      `[data-reply-card-heading="${escapedId}"]`,
+      '[data-interactions-heading]',
+      '[data-voice-feed-heading]',
+      '[data-voice-strip-mute]:not(:disabled)',
+    ];
+    for (const selector of selectors) {
+      const candidate = this.renderRoot.querySelector<HTMLElement>(selector);
+      if (!candidate) continue;
+      candidate.focus();
+      try {
+        if (root.activeElement === candidate) return;
+      } catch {
+        return;
+      }
+    }
   }
 
   private renderCatchupRecap(recap: VoiceCatchupRecap): TemplateResult {
@@ -4085,6 +4904,9 @@ export class ScionPageVoice extends LitElement {
         data-catchup-recap
         data-recap-id=${recap.recapId}
         data-recap-status=${recap.status}
+        data-recap-epoch=${recap.epoch ?? ''}
+        data-recap-playback-id=${recap.playbackId ?? ''}
+        data-recap-generation=${recap.generation ?? ''}
       >
         <div class="catchup-recap-header">
           <h3 class="catchup-recap-title">${title}</h3>
@@ -4167,10 +4989,10 @@ export class ScionPageVoice extends LitElement {
           return { label: 'Pending · Preparing audio…', tone: 'neutral' };
         case 'playing':
           return isConnected
-            ? { label: 'Pending · Playing', tone: 'accent' }
+            ? { label: 'Playing', tone: 'accent' }
             : { label: 'Pending · Interrupted', tone: 'warning' };
         case 'disconnected':
-          return { label: 'Pending · Disconnected', tone: 'neutral' };
+          return { label: 'Pending', tone: 'neutral' };
         case 'interrupted':
           return { label: 'Pending · Interrupted', tone: 'warning' };
         case 'failed':
@@ -4183,7 +5005,7 @@ export class ScionPageVoice extends LitElement {
     switch (card.playback_state) {
       case 'playing':
         return isConnected
-          ? { label: 'Pending · Playing', tone: 'accent' }
+          ? { label: 'Playing', tone: 'accent' }
           : { label: 'Pending · Interrupted', tone: 'warning' };
       case 'interrupted':
         return { label: 'Pending · Interrupted', tone: 'warning' };
@@ -4192,10 +5014,10 @@ export class ScionPageVoice extends LitElement {
       case 'queued':
         return isConnected
           ? { label: 'Pending · Queued', tone: 'neutral' }
-          : { label: 'Pending · Disconnected', tone: 'neutral' };
+          : { label: 'Pending', tone: 'neutral' };
       case 'pending':
       default:
-        if (!isConnected) return { label: 'Pending · Disconnected', tone: 'neutral' };
+        if (!isConnected) return { label: 'Pending', tone: 'neutral' };
         if (card.recap_outcome === 'completed') {
           return { label: 'Pending · Summarized', tone: 'neutral' };
         }
@@ -4438,7 +5260,9 @@ export class ScionPageVoice extends LitElement {
   private renderReplyCardBody(
     entry: VoiceFeedReplyEntry,
     standalone: boolean,
-    section: 'pending' | 'played' = 'pending'
+    section: 'pending' | 'played' = 'pending',
+    coalescedUpdate?: VoiceProactiveUpdate,
+    isUnread = false
   ): TemplateResult {
     const { card, captions, linkedQuestion, historyOnly } = entry;
     const isPlayed = section === 'played';
@@ -4533,6 +5357,13 @@ export class ScionPageVoice extends LitElement {
         });
     const useSourceAsTranscript = captionPres.useSourceAsTranscript || isFullReadTarget;
     const isHighlightedOriginal = this.highlightedOriginalCardId === card.message_id;
+    const eventTimeLabel =
+      entry.createdAt || entry.firstCompletedAt
+        ? formatInstant(entry.createdAt ?? entry.firstCompletedAt ?? '', 'time')
+        : '';
+    const materiallyDifferentCaptions = captionPres.visibleCaptions.filter(
+      (c) => c.rendition === 'summary' || isSpokenTextMateriallyDifferent(card.summary, c.text)
+    );
     return html`
       <div
         class="reply-card"
@@ -4555,7 +5386,12 @@ export class ScionPageVoice extends LitElement {
       >
         <div class="item-meta">
           <span class="meta-left">
-            <strong tabindex="-1" data-reply-card-heading=${card.message_id}>${card.sender}</strong>
+            <strong
+              tabindex="-1"
+              data-interaction-heading=${`msg:${card.message_id}`}
+              data-reply-card-heading=${card.message_id}
+              >${card.sender}</strong
+            >
             ${card.project ? html`<span>· ${card.project}</span>` : nothing}
             ${isHighlightedOriginal
               ? html`<span class="original-marker" data-original-marker>Original</span>`
@@ -4569,12 +5405,11 @@ export class ScionPageVoice extends LitElement {
               ? html`<span class="recap-badge" data-recap-badge="summarized">Summarized</span>`
               : nothing}
           </span>
-          <span
-            class="reply-status-label"
-            data-reply-status=${card.message_id}
-            data-status-tone=${statusInfo.tone}
-            >${statusInfo.label}</span
-          >
+          ${eventTimeLabel
+            ? html`<time class="interaction-time" data-interaction-time=${card.message_id}
+                >${eventTimeLabel}</time
+              >`
+            : nothing}
         </div>
         ${linkedQuestion
           ? html`
@@ -4598,16 +5433,14 @@ export class ScionPageVoice extends LitElement {
         ></p>
         ${isPreparing
           ? html`
-              <div
+              <span
                 id=${statusId}
-                class="play-status-inline"
+                class="sr-only"
                 data-reply-play-status=${card.message_id}
                 data-play-phase="preparing"
                 data-play-attempt-seq=${playState.attemptSeq}
+                >${playState.message}</span
               >
-                <span class="play-progress-indicator" aria-hidden="true"></span>
-                <span>${playState.message}</span>
-              </div>
             `
           : playState?.message
             ? html`
@@ -4645,13 +5478,16 @@ export class ScionPageVoice extends LitElement {
               </div>
             `
           : nothing}
-        ${captionPres.visibleCaptions.length > 0
+        ${materiallyDifferentCaptions.length > 0
           ? html`
-              <ul class="caption-list" aria-label="Reply captions">
-                ${captionPres.visibleCaptions.map((c) =>
-                  this.renderCaptionItem(c, 'Spoken summary', isPlayingCard)
-                )}
-              </ul>
+              <details class="spoken-disclosure" data-spoken-disclosure=${card.message_id}>
+                <summary>Spoken text</summary>
+                <ul class="caption-list" aria-label="Reply captions">
+                  ${materiallyDifferentCaptions.map((c) =>
+                    this.renderCaptionItem(c, 'Spoken summary', isPlayingCard)
+                  )}
+                </ul>
+              </details>
             `
           : nothing}
         ${remainderNotice
@@ -4669,6 +5505,33 @@ export class ScionPageVoice extends LitElement {
               </div>
             `
           : nothing}
+        <div class="interaction-footer">
+          <span class="interaction-status-group">
+            <span
+              class="reply-status-label"
+              data-reply-status=${card.message_id}
+              data-interaction-status=${`msg:${card.message_id}`}
+              data-status-tone=${section === 'pending' && statusInfo.label === 'Played'
+                ? 'info'
+                : statusInfo.tone}
+              >${section === 'pending' && statusInfo.label === 'Played'
+                ? 'Pending'
+                : statusInfo.label}</span
+            >
+            ${isUnread && coalescedUpdate
+              ? html`<span class="unread-badge" data-interaction-unread=${coalescedUpdate.id}
+                  >Unread</span
+                >`
+              : nothing}
+            ${historyOnly
+              ? html`<span
+                  class="playback-unavailable-note"
+                  data-playback-unavailable=${card.message_id}
+                  >Audio replay unavailable for archived history</span
+                >`
+              : nothing}
+          </span>
+        </div>
         <div class="card-actions">
           ${!isPlayingNow && !historyOnly
             ? hasSummaryRendition
@@ -4760,28 +5623,162 @@ export class ScionPageVoice extends LitElement {
                 </button>
               `
             : nothing}
-          ${!isPlayed
-            ? html`
-                <button
-                  type="button"
-                  class="secondary-button reply-list-btn"
-                  data-reply-dismiss-button=${card.message_id}
-                  aria-label=${`Dismiss reply from ${senderLabel}`}
-                  aria-busy=${isDismissing ? 'true' : 'false'}
-                  ?disabled=${isDismissing}
-                  @click=${(): void => {
-                    void this.handleDismissCard(card.message_id);
-                  }}
-                >
-                  ${isDismissing ? 'Dismissing…' : 'Dismiss'}
-                </button>
-              `
-            : nothing}
-          ${this.renderDiscussButton(card.message_id)}
-          ${safeLink ? html`<a class="card-link" href=${safeLink}>Open thread</a>` : nothing}
+          ${(() => {
+            const genericThreadHref = safeLink
+              ? safeLink
+              : coalescedUpdate
+                ? buildUpdateThreadHref(coalescedUpdate, '/voice')
+                : null;
+            return html`
+              ${coalescedUpdate?.decision_id
+                ? html`<a
+                    class="card-link"
+                    href=${buildUpdateDecisionHref(coalescedUpdate, '/voice')}
+                    data-review-decision=${coalescedUpdate.id}
+                    >Review decision</a
+                  >`
+                : nothing}
+              ${!isPlayed ||
+              this.voiceState.recallFocusGranted ||
+              Boolean(coalescedUpdate) ||
+              Boolean(genericThreadHref) ||
+              Boolean(validInteractionRef(replyInteractionRef(card)))
+                ? html`
+                    <details
+                      class="voice-menu-disclosure"
+                      data-row-more=${card.message_id}
+                      @keydown=${this.handleMenuDisclosureKeyDown}
+                    >
+                      <summary
+                        class="secondary-button reply-list-btn"
+                        data-row-more-toggle=${card.message_id}
+                      >
+                        More
+                      </summary>
+                      <div class="row-more-panel" data-row-more-menu=${card.message_id}>
+                        ${genericThreadHref
+                          ? html`<a
+                              class="card-link"
+                              href=${genericThreadHref}
+                              data-open-thread=${coalescedUpdate?.id ?? card.message_id}
+                              @click=${(e: MouseEvent): void =>
+                                this.handleSourceChatLinkClick(
+                                  e,
+                                  genericThreadHref,
+                                  `[data-open-thread="${CSS.escape(
+                                    coalescedUpdate?.id ?? card.message_id
+                                  )}"]`
+                                )}
+                              >Open conversation</a
+                            >`
+                          : nothing}
+                        ${this.renderDiscussButton(card.message_id)}
+                        ${!isPlayed
+                          ? html`
+                              <button
+                                type="button"
+                                class="secondary-button reply-list-btn"
+                                data-reply-dismiss-button=${card.message_id}
+                                aria-label=${`Dismiss reply from ${senderLabel}`}
+                                aria-busy=${isDismissing ? 'true' : 'false'}
+                                ?disabled=${isDismissing}
+                                @click=${(): void => {
+                                  void this.handleDismissCard(card.message_id);
+                                }}
+                              >
+                                ${isDismissing ? 'Dismissing…' : 'Dismiss'}
+                              </button>
+                            `
+                          : nothing}
+                        ${coalescedUpdate
+                          ? this.renderCoalescedUpdateControls(coalescedUpdate)
+                          : nothing}
+                        ${this.renderInteractionDiag(replyInteractionRef(card))}
+                      </div>
+                    </details>
+                  `
+                : nothing}
+            `;
+          })()}
         </div>
-        ${this.renderInteractionDiag(replyInteractionRef(card))}
       </div>
+    `;
+  }
+
+  private renderCoalescedUpdateControls(update: VoiceProactiveUpdate): TemplateResult {
+    const stale = Boolean(this.proactiveStaleError);
+    const busy = this.proactiveActionBusyId === update.id;
+    const actionable = this.isProactiveActionable(update);
+    const disableFresh = stale || busy || !actionable;
+    const laterOpen = this.proactiveOpenLaterMenuId === update.id;
+    const muteCopy = formatMuteSourceCopy(update.sender_agent_slug, update.project_slug);
+    const senderTarget = update.sender_agent_slug?.trim() || 'this agent';
+    const scopeHintId = `coalesced-mute-scope-${update.id}`;
+
+    return html`
+      ${actionable
+        ? html`
+            <span
+              class="later-wrapper"
+              @keydown=${(e: KeyboardEvent): void => this.handleProactiveLaterKeyDown(e, update.id)}
+            >
+              <button
+                type="button"
+                class="secondary-button reply-list-btn"
+                data-later-trigger=${update.id}
+                aria-expanded=${laterOpen ? 'true' : 'false'}
+                ?disabled=${disableFresh}
+                @click=${(): void => {
+                  this.proactiveOpenLaterMenuId = laterOpen ? null : update.id;
+                }}
+              >
+                Later
+              </button>
+              ${laterOpen
+                ? html`
+                    <span class="later-menu" role="group" aria-label="Snooze options">
+                      <button
+                        type="button"
+                        class="secondary-button reply-list-btn"
+                        data-later-1h=${update.id}
+                        ?disabled=${disableFresh}
+                        @click=${(): void =>
+                          void this.runProactiveCardAction(update, 'later', '1h')}
+                      >
+                        1 hour
+                      </button>
+                      <button
+                        type="button"
+                        class="secondary-button reply-list-btn"
+                        data-later-next-session=${update.id}
+                        ?disabled=${disableFresh}
+                        @click=${(): void =>
+                          void this.runProactiveCardAction(update, 'later', 'next_session')}
+                      >
+                        Next session
+                      </button>
+                    </span>
+                  `
+                : nothing}
+            </span>
+          `
+        : nothing}
+      <button
+        type="button"
+        class="secondary-button reply-list-btn"
+        data-action-mute-source=${update.id}
+        aria-label=${muteCopy.buttonAriaLabel}
+        aria-describedby=${scopeHintId}
+        title=${muteCopy.buttonAriaLabel}
+        ?disabled=${stale || busy}
+        @click=${(): void => void this.runProactiveCardAction(update, 'mute_source')}
+      >
+        Mute ${senderTarget} (all devices)
+      </button>
+      <p class="card-action-scope" id=${scopeHintId} data-card-action-scope=${update.id}>
+        Mutes future messages from ${senderTarget} on all your devices (separate from “Mute this
+        device” above).
+      </p>
     `;
   }
 
@@ -5311,10 +6308,1023 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private renderReplyLists(): TemplateResult {
+  private ensureProactiveManualPlayTracker(): VoiceManualPlayTracker {
+    if (!this.proactiveManualPlayTracker) {
+      this.proactiveManualPlayTracker = new VoiceManualPlayTracker({
+        onTimeout: (ev) => {
+          if (!this.isConnected) return;
+          this.proactiveManualPlayRevision++;
+          this.setProactivePlayNotice(ev.updateId, ev.feedback);
+          this.announceProactiveStatus(ev.feedback);
+          if (ev.shouldRefetch) {
+            void this.loadProactiveUpdates(true);
+          }
+        },
+      });
+    }
+    return this.proactiveManualPlayTracker;
+  }
+
+  private announceProactiveStatus(message: string): void {
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    this.proactiveLiveAnnouncementSeq++;
+    this.proactiveLiveAnnouncement = trimmed;
+  }
+
+  private setProactivePlayNotice(
+    updateId: string,
+    message: string,
+    extra?: {
+      reason?: ManualPlayRefusedReason | undefined;
+      recovery?: ManualPlayBusyRecovery | undefined;
+      sessionId?: string | null | undefined;
+      sessionEpoch?: number | undefined;
+    }
+  ): void {
+    this.proactivePlayNotices = {
+      ...this.proactivePlayNotices,
+      [updateId]: {
+        message,
+        ...(extra?.reason ? { reason: extra.reason } : {}),
+        ...(extra?.recovery ? { recovery: extra.recovery } : {}),
+        ...(extra?.sessionId !== undefined ? { sessionId: extra.sessionId } : {}),
+        ...(extra?.sessionEpoch !== undefined ? { sessionEpoch: extra.sessionEpoch } : {}),
+      },
+    };
+  }
+
+  private clearProactivePlayNotice(updateId: string): void {
+    if (!(updateId in this.proactivePlayNotices)) return;
+    const next = { ...this.proactivePlayNotices };
+    delete next[updateId];
+    this.proactivePlayNotices = next;
+  }
+
+  private applyProactivePlayRefusal(res: {
+    updateId: string;
+    feedback?: string | undefined;
+    reason?: ManualPlayRefusedReason | undefined;
+    sessionId?: string | null | undefined;
+    sessionEpoch?: number | undefined;
+  }): void {
+    if (!res.feedback) return;
+    const ctrl = this.activeController();
+    const binding =
+      typeof ctrl.getManualPlayBinding === 'function' ? ctrl.getManualPlayBinding() : null;
+    const playbackId =
+      typeof this.voiceState.activePlaybackId === 'string'
+        ? this.voiceState.activePlaybackId.trim() || null
+        : null;
+    const recovery =
+      res.reason && isBusyRefusalReason(res.reason)
+        ? resolveManualPlayBusyRecovery({
+            binding,
+            playbackActive: this.voiceState.playbackActive,
+            activePlaybackId: playbackId,
+            canStopPlayback: typeof ctrl.stopPlayback === 'function',
+          })
+        : undefined;
+    const message = recovery?.feedback ?? res.feedback;
+    this.setProactivePlayNotice(res.updateId, message, {
+      reason: res.reason,
+      recovery,
+      sessionId: binding?.sessionId ?? null,
+      sessionEpoch: binding?.sessionEpoch,
+    });
+    this.announceProactiveStatus(message);
+  }
+
+  private syncProactiveManualPlayWithController(state: VoiceControllerState): void {
+    const tracker = this.proactiveManualPlayTracker;
+    if (!tracker) return;
+    const ctrl = this.activeController();
+    if (typeof ctrl.getManualPlayBinding !== 'function') return;
+    const binding = ctrl.getManualPlayBinding();
+    const sessionKey = `${binding.sessionId ?? ''}:${binding.sessionEpoch}:${binding.connected ? '1' : '0'}`;
+    if (
+      this.proactiveLastBindingSessionKey !== null &&
+      this.proactiveLastBindingSessionKey !== sessionKey
+    ) {
+      this.proactiveManualPlayRevision++;
+    }
+    this.proactiveLastBindingSessionKey = sessionKey;
+
+    const cancelled = tracker.handleBindingChange(binding);
+    if (cancelled.length > 0) {
+      this.proactiveManualPlayRevision++;
+      for (const ev of cancelled) {
+        this.setProactivePlayNotice(ev.updateId, ev.feedback);
+        this.announceProactiveStatus(ev.feedback);
+      }
+    }
+
+    const activeIds = state.activeProactivePlaybackUpdateIds ?? [];
+    if (activeIds.length > 0) {
+      let changed = false;
+      for (const id of activeIds) {
+        if (tracker.recordLocalPlaybackStarted(id, binding)) {
+          this.clearProactivePlayNotice(id);
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.proactiveManualPlayRevision++;
+      }
+    }
+  }
+
+  private async refreshProactiveDeliveryMode(): Promise<void> {
+    this.proactiveDeliveryMode = null;
+    await this.loadProactiveDeliveryMode();
+  }
+
+  private async loadProactiveDeliveryMode(): Promise<void> {
+    const seq = ++this.proactiveDeliveryModeSeq;
+    this.proactiveDeliveryModeLoading = true;
+    let mode: VoiceProactiveDeliveryMode | null;
+    try {
+      mode = (await fetchProactivePreferences()).delivery_mode;
+    } catch {
+      mode = null;
+    }
+    if (seq !== this.proactiveDeliveryModeSeq) return;
+    this.proactiveDeliveryModeLoading = false;
+    if (!this.isConnected) return;
+    this.proactiveDeliveryMode = mode;
+  }
+
+  private currentProactiveEvidence(): PendingReasonEvidence {
+    const s = this.proactiveState;
+    const loaded = Boolean(s.deviceLoaded);
+    return {
+      deliveryMode: this.proactiveDeliveryMode ?? undefined,
+      deviceMuted: loaded ? s.muted : undefined,
+      announcementsOff: loaded ? s.allowAnnouncements === false : undefined,
+    };
+  }
+
+  private isProactiveActionable(update: VoiceProactiveUpdate): boolean {
+    if (update.topic_state !== 'open') return false;
+    switch (update.delivery_status) {
+      case 'pending':
+      case 'claiming':
+      case 'catch_up':
+      case 'card_only':
+      case 'snoozed':
+      case 'spoken':
+      case 'interrupted':
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private isProactiveCaptionWithheld(update: VoiceProactiveUpdate): boolean {
+    return (
+      !update.summary?.trim() ||
+      update.delivery_status === 'dismissed' ||
+      update.delivery_status === 'superseded' ||
+      update.delivery_status === 'expired'
+    );
+  }
+
+  async loadProactiveUpdates(isDelta = false): Promise<void> {
+    if (this.proactiveRefreshInFlight) {
+      this.proactiveRefreshQueued = true;
+      if (!isDelta) this.proactiveRefreshQueuedFull = true;
+      return;
+    }
+    this.proactiveRefreshInFlight = true;
+    if (isDelta) {
+      this.proactiveRefreshing = true;
+    } else if (!this.proactiveHasInitialLoad) {
+      this.proactiveLoading = true;
+    } else {
+      this.proactiveRefreshing = true;
+    }
+
+    try {
+      const useCursor = isDelta && this.proactiveCursor > 0 ? this.proactiveCursor : 0;
+      const res = await fetchAllProactiveUpdates({
+        cursor: useCursor,
+        limit: 50,
+        includeArchived: useCursor > 0,
+      });
+      if (!this.isConnected) return;
+
+      const isCompleteFullSnapshot = useCursor === 0 && !res.truncated;
+      const merged = isCompleteFullSnapshot
+        ? reconcileFullProactiveSnapshot(this.proactiveUpdates, res.updates)
+        : reconcileProactiveUpdates(this.proactiveUpdates, res.updates);
+
+      let newCount = 0;
+      for (const item of merged) {
+        if (!this.proactiveKnownUpdateIds.has(item.id)) {
+          this.proactiveKnownUpdateIds.add(item.id);
+          if (this.proactiveHasInitialLoad && item.delivery_status !== 'dismissed') {
+            newCount++;
+          }
+        }
+      }
+      if (newCount > 0) {
+        this.announceProactiveStatus(
+          newCount === 1 ? '1 new interaction' : `${newCount} new interactions`
+        );
+      }
+
+      this.proactiveUpdates = merged;
+      this.proactiveCursor =
+        useCursor > 0 ? Math.max(this.proactiveCursor, res.next_cursor) : res.next_cursor;
+      this.proactiveStaleError = null;
+      this.proactiveHasInitialLoad = true;
+
+      if (this.proactiveManualPlayTracker) {
+        let trackerChanged = false;
+        for (const item of merged) {
+          const reconciled = this.proactiveManualPlayTracker.reconcileDeliveryStatus(
+            item.id,
+            item.delivery_status,
+            item.revision
+          );
+          if (reconciled.outcome === 'claiming' || reconciled.clearedPending) {
+            trackerChanged = true;
+          }
+          if (
+            reconciled.outcome === 'claiming' ||
+            reconciled.settledAsPlayed ||
+            !this.isProactiveActionable(item)
+          ) {
+            this.clearProactivePlayNotice(item.id);
+          }
+        }
+        if (trackerChanged) {
+          this.proactiveManualPlayRevision++;
+        }
+      }
+
+      this.activeProactiveStore().setUnreadPendingCount(countUnreadPendingUpdates(merged), true);
+      // Do NOT call mark_seen eagerly on fetch: wait until the rendered row is
+      // confirmed visible in the viewport with visible ancestors.
+      void this.updateComplete.then(() => {
+        this.syncProactiveVisibilityObserver();
+      });
+
+      if (
+        this.isConnected &&
+        this.proactiveDeliveryMode === null &&
+        !this.proactiveDeliveryModeLoading &&
+        merged.some((u) => u.delivery_status === 'pending')
+      ) {
+        void this.loadProactiveDeliveryMode();
+      }
+    } catch (err) {
+      if (!this.isConnected) return;
+      this.proactiveStaleError =
+        err instanceof Error ? err.message : 'Unable to refresh agent messages.';
+    } finally {
+      this.proactiveLoading = false;
+      this.proactiveRefreshing = false;
+      this.proactiveRefreshInFlight = false;
+      if (this.proactiveRefreshQueued && this.isConnected) {
+        const queuedIsDelta = !this.proactiveRefreshQueuedFull;
+        this.proactiveRefreshQueued = false;
+        this.proactiveRefreshQueuedFull = false;
+        void this.loadProactiveUpdates(queuedIsDelta);
+      }
+    }
+  }
+
+  private isElementInViewport(el: HTMLElement): boolean {
+    if (!this.isElementAndAncestorsVisible(el)) return false;
+    if (typeof window === 'undefined' || typeof el.getBoundingClientRect !== 'function') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
+    if (vw <= 0 || vh <= 0) return false;
+    return rect.bottom > 0 && rect.top < vh && rect.right > 0 && rect.left < vw;
+  }
+
+  private syncProactiveVisibilityObserver(): void {
+    if (!this.isConnected) return;
+    const rows = Array.from(
+      this.renderRoot.querySelectorAll<HTMLElement>(
+        '[data-interactions-list] [data-proactive-unseen-id]'
+      )
+    );
+    if (rows.length === 0) {
+      this.proactiveVisibilityObserver?.disconnect();
+      this.proactiveIntersectingIds.clear();
+      return;
+    }
+    if (typeof IntersectionObserver === 'function') {
+      this.proactiveVisibilityObserver?.disconnect();
+      this.proactiveIntersectingIds.clear();
+      this.proactiveVisibilityObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const target = entry.target as HTMLElement;
+            const id = target.dataset.proactiveUnseenId;
+            if (!id) continue;
+            if (entry.isIntersecting && entry.intersectionRatio > 0) {
+              this.proactiveIntersectingIds.add(id);
+            } else {
+              this.proactiveIntersectingIds.delete(id);
+            }
+          }
+          void this.markViewportVisibleUnseenProactiveCards();
+        },
+        { threshold: 0.1 }
+      );
+      for (const row of rows) {
+        this.proactiveVisibilityObserver.observe(row);
+      }
+    }
+    void this.markViewportVisibleUnseenProactiveCards();
+  }
+
+  private async markViewportVisibleUnseenProactiveCards(): Promise<void> {
+    if (!this.isConnected) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    const items = this.proactiveUpdates;
+    const itemsById = new Map(items.map((u) => [u.id, u]));
+    for (const [id, conflictedRev] of this.proactiveMarkSeenConflictRevisions) {
+      const current = itemsById.get(id);
+      if (!current || Boolean(current.seen_at) || current.revision !== conflictedRev) {
+        this.proactiveMarkSeenConflictRevisions.delete(id);
+      }
+    }
+    const candidates = items.filter((u) => {
+      if (
+        u.seen_at ||
+        (u.delivery_status !== 'pending' &&
+          u.delivery_status !== 'card_only' &&
+          u.delivery_status !== 'catch_up') ||
+        this.proactiveMarkingSeenIds.has(u.id) ||
+        this.proactiveMarkSeenConflictRevisions.get(u.id) === u.revision
+      ) {
+        return false;
+      }
+      const rowEl = this.renderRoot.querySelector<HTMLElement>(
+        `[data-interactions-list] [data-proactive-unseen-id="${CSS.escape(u.id)}"]`
+      );
+      if (!rowEl) return false;
+      if (this.proactiveVisibilityObserver && !this.proactiveIntersectingIds.has(u.id)) {
+        return false;
+      }
+      return this.isElementInViewport(rowEl);
+    });
+    if (candidates.length === 0) return;
+
+    let needsRefetch = false;
+    const results = await Promise.all(
+      candidates.map(async (item) => {
+        this.proactiveMarkingSeenIds.add(item.id);
+        try {
+          const res = await postProactiveUpdateAction(item.id, {
+            action: 'mark_seen',
+            expected_revision: item.revision,
+          });
+          this.proactiveMarkSeenConflictRevisions.delete(item.id);
+          return res.update;
+        } catch (err) {
+          if (err instanceof VoiceProactiveApiError && err.isConflict) {
+            this.proactiveMarkSeenConflictRevisions.set(item.id, item.revision);
+            needsRefetch = true;
+          }
+          return null;
+        } finally {
+          this.proactiveMarkingSeenIds.delete(item.id);
+        }
+      })
+    );
+    if (!this.isConnected) return;
+    const successful = results.filter((u): u is VoiceProactiveUpdate => u !== null);
+    if (successful.length > 0) {
+      this.proactiveUpdates = reconcileProactiveUpdates(this.proactiveUpdates, successful);
+      this.activeProactiveStore().setUnreadPendingCount(
+        countUnreadPendingUpdates(this.proactiveUpdates),
+        true
+      );
+    }
+    if (needsRefetch && this.isConnected) {
+      void this.loadProactiveUpdates(true);
+    }
+  }
+
+  private async runProactiveManualPlay(update: VoiceProactiveUpdate): Promise<void> {
+    if (this.proactiveStaleError || !this.isProactiveActionable(update)) return;
+    if (this.proactiveUnlockingPlayUpdateId !== null) return;
+    const tracker = this.ensureProactiveManualPlayTracker();
+    if (tracker.isInFlight(update.id)) return;
+
+    const ctrl = this.activeController();
+    let deviceMuted = Boolean(this.proactiveState.muted);
+    let binding: VoiceManualPlayBinding | null =
+      typeof ctrl.getManualPlayBinding === 'function' ? ctrl.getManualPlayBinding() : null;
+
+    this.proactiveConflictNotice = null;
+    this.clearProactivePlayNotice(update.id);
+
+    const shouldPrepareOutput =
+      !deviceMuted &&
+      Boolean(ctrl.prepareManualPlayOutput) &&
+      (hasValidManualPlayBinding(binding) || Boolean(this.voiceState.reconnectNeedsAccessCheck)) &&
+      (ctrl.needsManualPlayOutputUnlock ? ctrl.needsManualPlayOutputUnlock() : true);
+
+    if (shouldPrepareOutput && ctrl.prepareManualPlayOutput) {
+      const unlockToken = ++this.proactiveUnlockingPlayToken;
+      this.proactiveUnlockingPlayUpdateId = update.id;
+      this.proactiveManualPlayRevision++;
+      let prep: ManualPlayOutputReadyResult;
+      try {
+        prep = await ctrl.prepareManualPlayOutput({
+          isStillCurrent: () =>
+            this.isConnected &&
+            !this.proactiveStaleError &&
+            this.proactiveManualPlayTracker === tracker &&
+            this.proactiveUnlockingPlayToken === unlockToken &&
+            !this.proactiveState.muted,
+        });
+      } catch {
+        prep = { ok: false, reason: 'audio_unlock_failed', feedback: AUDIO_UNLOCK_FAILED_COPY };
+      } finally {
+        if (this.proactiveUnlockingPlayToken === unlockToken) {
+          this.proactiveUnlockingPlayUpdateId = null;
+          this.proactiveManualPlayRevision++;
+        }
+      }
+      if (!this.isConnected || this.proactiveStaleError) return;
+      if (this.proactiveManualPlayTracker !== tracker) return;
+      if (this.proactiveUnlockingPlayToken !== unlockToken) return;
+      deviceMuted = Boolean(this.proactiveState.muted);
+      if (deviceMuted || !prep.ok) {
+        if (!prep.ok && prep.feedback) {
+          this.setProactivePlayNotice(update.id, prep.feedback);
+          this.announceProactiveStatus(prep.feedback);
+        }
+        return;
+      }
+      const liveBinding = ctrl.getManualPlayBinding();
+      if (!manualPlayBindingsMatch(prep.binding, liveBinding)) {
+        const driftFeedback =
+          liveBinding.playbackOwner === true
+            ? LEASE_CHANGED_STILL_OWNER_COPY
+            : 'Voice audio control changed for this tab. Select Listen here, then try again.';
+        this.setProactivePlayNotice(update.id, driftFeedback);
+        this.announceProactiveStatus(driftFeedback);
+        return;
+      }
+      binding = prep.binding;
+    }
+
+    const begun = tracker.beginPlay({
+      updateId: update.id,
+      expectedRevision: update.revision,
+      deviceMuted,
+      binding,
+    });
+    if (!begun.ok) {
+      if (begun.reason !== 'already_in_flight' && begun.feedback) {
+        this.setProactivePlayNotice(update.id, begun.feedback);
+        this.announceProactiveStatus(begun.feedback);
+      }
+      return;
+    }
+
+    this.proactiveLatestPlayAttemptId.set(update.id, begun.attemptId);
+    this.proactiveEarlyRefusedAttemptId.delete(update.id);
+    this.proactiveManualPlayRevision++;
+
+    const isCurrentAttempt = (): boolean =>
+      this.isConnected &&
+      this.proactiveManualPlayTracker === tracker &&
+      this.proactiveLatestPlayAttemptId.get(update.id) === begun.attemptId;
+
+    try {
+      const res = await postProactiveUpdateAction(update.id, begun.request);
+      if (!isCurrentAttempt()) return;
+      const accepted = tracker.recordHttpAccepted(
+        update.id,
+        begun.attemptId,
+        res.update.revision,
+        res.update.delivery_status
+      );
+      const settledByEarlyRefusal =
+        !accepted.accepted &&
+        this.proactiveEarlyRefusedAttemptId.get(update.id) === begun.attemptId;
+      if (!accepted.accepted && !settledByEarlyRefusal) return;
+      if (settledByEarlyRefusal) {
+        this.proactiveEarlyRefusedAttemptId.delete(update.id);
+      }
+      this.proactiveUpdates = reconcileProactiveUpdates(this.proactiveUpdates, [res.update]);
+      this.activeProactiveStore().setUnreadPendingCount(
+        countUnreadPendingUpdates(this.proactiveUpdates),
+        true
+      );
+      if (!accepted.accepted) return;
+      this.proactiveManualPlayRevision++;
+      if (accepted.earlyRefusal) {
+        this.applyProactivePlayRefusal(accepted.earlyRefusal);
+      }
+      if (
+        accepted.earlySettlement?.outcome === 'claiming' ||
+        accepted.earlySettlement?.settledAsPlayed
+      ) {
+        this.clearProactivePlayNotice(update.id);
+      }
+    } catch (err) {
+      if (!this.isConnected || this.proactiveManualPlayTracker !== tracker) return;
+      const failedCurrent = tracker.recordHttpFailed(update.id, begun.attemptId);
+      if (!failedCurrent || !isCurrentAttempt()) return;
+      this.proactiveManualPlayRevision++;
+      if (
+        err instanceof VoiceProactiveApiError &&
+        (err.isConflict || err.status === 404 || err.code === 'not_found')
+      ) {
+        await this.handleProactiveConflictRefetch(update.id);
+      } else {
+        this.setProactivePlayNotice(
+          update.id,
+          err instanceof Error ? err.message : 'Could not play this message. Try again.'
+        );
+      }
+    }
+  }
+
+  private async runProactiveCardAction(
+    update: VoiceProactiveUpdate,
+    action: 'play' | 'later' | 'dismiss' | 'mute_source',
+    laterMode?: ProactiveLaterMode
+  ): Promise<void> {
+    if (action === 'play') {
+      await this.runProactiveManualPlay(update);
+      return;
+    }
+    if (this.proactiveActionBusyId || this.proactiveStaleError) return;
+    const focusedCtx = action === 'dismiss' ? this.captureFocusedCardContext() : null;
+    this.proactiveActionBusyId = update.id;
+    this.proactiveConflictNotice = null;
+    if (action === 'later') this.proactiveOpenLaterMenuId = null;
+    if (action === 'mute_source') this.proactiveMutedNotice = null;
+
+    try {
+      const res = await postProactiveUpdateAction(update.id, {
+        action,
+        ...(laterMode ? { later_mode: laterMode } : {}),
+        expected_revision: update.revision,
+      });
+      this.proactiveUpdates = reconcileProactiveUpdates(this.proactiveUpdates, [res.update]);
+      if (action === 'dismiss') {
+        this.activeController().clearProactiveUpdateCaptions?.([update.id]);
+        this.proactiveDismissedUndo = {
+          id: res.update.id,
+          revision: res.update.revision,
+          sender: res.update.sender_agent_slug || 'Agent',
+        };
+      } else if (action === 'mute_source') {
+        const muteCopy = formatMuteSourceCopy(
+          res.update.sender_agent_slug ?? update.sender_agent_slug,
+          res.update.project_slug ?? update.project_slug
+        );
+        this.proactiveMutedNotice = muteCopy.successNotice;
+        this.announceProactiveStatus(muteCopy.successNotice);
+      }
+      this.activeProactiveStore().setUnreadPendingCount(
+        countUnreadPendingUpdates(this.proactiveUpdates),
+        true
+      );
+      if (action === 'dismiss' && focusedCtx) {
+        await this.updateComplete;
+        this.restoreFocusInInteractions(focusedCtx.nextKey);
+      }
+    } catch (err) {
+      if (
+        err instanceof VoiceProactiveApiError &&
+        (err.isConflict || err.status === 404 || err.code === 'not_found')
+      ) {
+        await this.handleProactiveConflictRefetch(update.id);
+      } else {
+        this.proactiveConflictNotice =
+          err instanceof Error ? err.message : 'Could not update this item. Try again.';
+      }
+    } finally {
+      this.proactiveActionBusyId = null;
+    }
+  }
+
+  private async handleProactiveUndoDismiss(): Promise<void> {
+    const rec = this.proactiveDismissedUndo;
+    if (!rec || this.proactiveActionBusyId) return;
+    this.proactiveActionBusyId = rec.id;
+    this.proactiveConflictNotice = null;
+    try {
+      const res = await postProactiveUpdateAction(rec.id, {
+        action: 'undo_dismiss',
+        expected_revision: rec.revision,
+      });
+      this.proactiveUpdates = reconcileProactiveUpdates(this.proactiveUpdates, [res.update]);
+      this.proactiveDismissedUndo = null;
+      this.activeProactiveStore().setUnreadPendingCount(
+        countUnreadPendingUpdates(this.proactiveUpdates),
+        true
+      );
+    } catch (err) {
+      if (err instanceof VoiceProactiveApiError && err.isConflict) {
+        this.proactiveDismissedUndo = null;
+        await this.handleProactiveConflictRefetch(rec.id);
+      } else {
+        this.proactiveConflictNotice =
+          err instanceof Error ? err.message : 'Could not restore dismissed item.';
+      }
+    } finally {
+      this.proactiveActionBusyId = null;
+    }
+  }
+
+  private async handleProactiveConflictRefetch(updateId: string): Promise<void> {
+    try {
+      const res = await fetchAllProactiveUpdates({ cursor: 0, limit: 50, includeArchived: true });
+      if (!this.isConnected) return;
+      this.proactiveUpdates = res.truncated
+        ? reconcileProactiveUpdates(this.proactiveUpdates, res.updates)
+        : reconcileFullProactiveSnapshot(this.proactiveUpdates, res.updates);
+      this.proactiveCursor = res.next_cursor;
+      this.proactiveStaleError = null;
+      this.activeProactiveStore().setUnreadPendingCount(
+        countUnreadPendingUpdates(this.proactiveUpdates),
+        true
+      );
+      const refreshed = res.updates.find((u) => u.id === updateId);
+      if (refreshed) {
+        const badge = getUpdateStatusBadge(refreshed.delivery_status);
+        this.proactiveConflictNotice = `Item state changed: ${badge.label}.`;
+      } else {
+        this.proactiveConflictNotice = 'Item is no longer available and was refreshed.';
+      }
+    } catch {
+      if (!this.isConnected) return;
+      this.proactiveStaleError = 'Could not refresh updated state.';
+    }
+  }
+
+  private handleJumpToNextPending(pendingKeys: readonly string[]): void {
+    if (pendingKeys.length === 0) return;
+    const key = pendingKeys[this.pendingJumpIndex % pendingKeys.length];
+    this.pendingJumpIndex = (this.pendingJumpIndex + 1) % pendingKeys.length;
+    const row = this.renderRoot.querySelector<HTMLElement>(
+      `[data-interactions-list] [data-interaction-key="${CSS.escape(key)}"]`
+    );
+    if (!row) return;
+    row.scrollIntoView?.({ block: 'nearest' });
+    const target =
+      row.querySelector<HTMLElement>('.card-actions button:not(:disabled)') ??
+      row.querySelector<HTMLElement>('[data-interaction-heading]');
+    target?.focus();
+  }
+
+  private handleProactiveLaterKeyDown(e: KeyboardEvent, updateId: string): void {
+    if (e.key === 'Escape' && this.proactiveOpenLaterMenuId === updateId) {
+      e.preventDefault();
+      this.proactiveOpenLaterMenuId = null;
+      this.renderRoot
+        .querySelector<HTMLButtonElement>(`[data-later-trigger="${CSS.escape(updateId)}"]`)
+        ?.focus();
+    }
+  }
+
+  private renderProactiveInteractionRow(item: UnifiedProactiveInteraction): TemplateResult {
+    const update = item.update;
+    const sender = update.sender_agent_slug || 'Agent';
+    const project = update.project_slug || '';
+    const timeLabel = update.created_at ? formatInstant(update.created_at, 'time') : '';
+    const rawBadge = getUpdateStatusBadge(update.delivery_status, this.currentProactiveEvidence());
+    // Distinguish legacy preview playback from verified full original playback.
+    const badge =
+      update.delivery_status === 'spoken' ? { ...rawBadge, label: 'Preview played' } : rawBadge;
+    const summaryText = update.summary?.trim() || 'There is a new message to review.';
+    void this.proactiveManualPlayRevision;
+    const playInFlight = Boolean(this.proactiveManualPlayTracker?.isInFlight(update.id));
+    const unlockingThis = this.proactiveUnlockingPlayUpdateId === update.id;
+    const unlockingAny = this.proactiveUnlockingPlayUpdateId !== null;
+    const busy = this.proactiveActionBusyId === update.id || playInFlight || unlockingThis;
+    const playNotice = this.proactivePlayNotices[update.id] ?? null;
+    const stale = Boolean(this.proactiveStaleError);
+    const actionable = this.isProactiveActionable(update);
+    const disableFreshActions = stale || busy || !actionable;
+    const disablePlayAction = disableFreshActions || unlockingAny;
+    const playLabel =
+      update.delivery_status === 'spoken' || update.delivery_status === 'interrupted'
+        ? 'Play again'
+        : 'Play';
+    const laterOpen = this.proactiveOpenLaterMenuId === update.id;
+    const threadHref = buildUpdateThreadHref(update, '/voice');
+    // Preserve existing decision links without exposing old category labels.
+    const decisionHref = update.decision_id ? buildUpdateDecisionHref(update, '/voice') : null;
+    const muteCopy = formatMuteSourceCopy(update.sender_agent_slug, update.project_slug);
+    const scopeHintId = `interaction-action-scope-${update.id}`;
+    const rawSpokenCaption = this.isProactiveCaptionWithheld(update)
+      ? undefined
+      : this.voiceState.proactiveUpdateCaptions?.[update.id];
+    const spokenCaption =
+      rawSpokenCaption && rawSpokenCaption.text.trim().length > 0 ? rawSpokenCaption : null;
+    const spokenCaptionMeta = spokenCaption
+      ? formatUpdateSpokenCaptionMeta(
+          spokenCaption,
+          Boolean(
+            spokenCaption.playbackId &&
+            this.voiceState.activePlaybackId === spokenCaption.playbackId
+          )
+        )
+      : null;
+    const showSpokenDisclosure = Boolean(
+      spokenCaption &&
+      spokenCaptionMeta &&
+      isSpokenTextMateriallyDifferent(summaryText, spokenCaption.text)
+    );
+    const playbackUnavailableReason = !actionable
+      ? `Playback unavailable (${badge.label.toLowerCase()})`
+      : this.proactiveState.muted
+        ? 'Muted on this device'
+        : null;
+
+    return html`
+      <div
+        class="reply-card"
+        data-update-card=${update.id}
+        data-delivery-status=${update.delivery_status}
+      >
+        <div class="item-meta">
+          <span class="meta-left">
+            <strong tabindex="-1" data-interaction-heading=${item.key}>${sender}</strong>
+            ${project ? html`<span>· ${project}</span>` : nothing}
+          </span>
+          ${timeLabel
+            ? html`<time class="interaction-time" data-interaction-time=${update.id}
+                >${timeLabel}</time
+              >`
+            : nothing}
+        </div>
+
+        <p class="legacy-preview-label" data-legacy-preview-label=${update.id}>
+          Preview · Full message in thread
+        </p>
+        <p class="item-body" data-update-body=${update.id} .textContent=${summaryText}></p>
+
+        ${showSpokenDisclosure && spokenCaption && spokenCaptionMeta
+          ? html`
+              <details
+                class="spoken-disclosure"
+                data-spoken-disclosure=${update.id}
+                data-update-spoken-caption=${update.id}
+              >
+                <summary>${spokenCaptionMeta.label} · ${spokenCaptionMeta.statusLabel}</summary>
+                <p class="spoken-disclosure-body" data-update-spoken-caption-text=${update.id}>
+                  ${spokenCaption.text}
+                </p>
+              </details>
+            `
+          : nothing}
+
+        <div class="interaction-footer">
+          <span class="interaction-status-group">
+            <span
+              class="reply-status-label"
+              data-update-status-badge
+              data-interaction-status=${item.key}
+              data-status-tone=${badge.tone}
+              data-status=${update.delivery_status}
+              >${badge.label}</span
+            >
+            ${item.isUnread
+              ? html`<span class="unread-badge" data-interaction-unread=${update.id}>Unread</span>`
+              : nothing}
+            ${playbackUnavailableReason
+              ? html`<span class="playback-unavailable-note" data-playback-unavailable=${update.id}
+                  >${playbackUnavailableReason}</span
+                >`
+              : nothing}
+          </span>
+        </div>
+
+        <div class="card-actions">
+          <button
+            type="button"
+            class="secondary-button reply-list-btn"
+            data-action-play=${update.id}
+            ?disabled=${disablePlayAction}
+            @click=${(): void => void this.runProactiveCardAction(update, 'play')}
+          >
+            ${playLabel}
+          </button>
+
+          ${decisionHref
+            ? html`
+                <a class="card-link" href=${decisionHref} data-review-decision=${update.id}>
+                  Review decision
+                </a>
+              `
+            : nothing}
+
+          <details
+            class="voice-menu-disclosure"
+            data-row-more=${update.id}
+            @keydown=${this.handleMenuDisclosureKeyDown}
+          >
+            <summary class="secondary-button reply-list-btn" data-row-more-toggle=${update.id}>
+              More
+            </summary>
+            <div class="row-more-panel" data-row-more-menu=${update.id}>
+              <a
+                class="card-link"
+                href=${threadHref}
+                data-open-thread=${update.id}
+                @click=${(e: MouseEvent): void =>
+                  this.handleSourceChatLinkClick(
+                    e,
+                    threadHref,
+                    `[data-open-thread="${CSS.escape(update.id)}"]`
+                  )}
+                >Open conversation</a
+              >
+              <span
+                class="later-wrapper"
+                @keydown=${(e: KeyboardEvent): void =>
+                  this.handleProactiveLaterKeyDown(e, update.id)}
+              >
+                <button
+                  type="button"
+                  class="secondary-button reply-list-btn"
+                  data-later-trigger=${update.id}
+                  aria-expanded=${laterOpen ? 'true' : 'false'}
+                  ?disabled=${disableFreshActions}
+                  @click=${(): void => {
+                    this.proactiveOpenLaterMenuId = laterOpen ? null : update.id;
+                  }}
+                >
+                  Later
+                </button>
+                ${laterOpen
+                  ? html`
+                      <span class="later-menu" role="group" aria-label="Snooze options">
+                        <button
+                          type="button"
+                          class="secondary-button reply-list-btn"
+                          data-later-1h=${update.id}
+                          ?disabled=${disableFreshActions}
+                          @click=${(): void =>
+                            void this.runProactiveCardAction(update, 'later', '1h')}
+                        >
+                          1 hour
+                        </button>
+                        <button
+                          type="button"
+                          class="secondary-button reply-list-btn"
+                          data-later-next-session=${update.id}
+                          ?disabled=${disableFreshActions}
+                          @click=${(): void =>
+                            void this.runProactiveCardAction(update, 'later', 'next_session')}
+                        >
+                          Next session
+                        </button>
+                      </span>
+                    `
+                  : nothing}
+              </span>
+
+              <button
+                type="button"
+                class="secondary-button reply-list-btn"
+                data-action-dismiss=${update.id}
+                aria-describedby=${scopeHintId}
+                ?disabled=${disableFreshActions}
+                @click=${(): void => void this.runProactiveCardAction(update, 'dismiss')}
+              >
+                Dismiss
+              </button>
+
+              <button
+                type="button"
+                class="secondary-button reply-list-btn"
+                data-action-mute-source=${update.id}
+                aria-label=${muteCopy.buttonAriaLabel}
+                aria-describedby=${scopeHintId}
+                title=${muteCopy.buttonAriaLabel}
+                ?disabled=${stale || busy}
+                @click=${(): void => void this.runProactiveCardAction(update, 'mute_source')}
+              >
+                Mute ${sender} (all devices)
+              </button>
+
+              <p class="card-action-scope" id=${scopeHintId} data-card-action-scope=${update.id}>
+                Dismiss hides just this item. Muting ${sender} stops future messages on all your
+                devices (separate from “Mute this device” above).
+              </p>
+            </div>
+          </details>
+        </div>
+
+        ${playNotice
+          ? html`
+              <div class="scoped-warning" role="status" data-play-notice-container=${update.id}>
+                <span data-play-notice=${update.id}>${playNotice.message}</span>
+                ${playNotice.recovery?.kind === 'stop_playback'
+                  ? html`
+                      <button
+                        type="button"
+                        class="secondary-button reply-list-btn"
+                        data-busy-stop-playback=${update.id}
+                        @click=${(): void => {
+                          this.activeController().stopPlayback('user_stop');
+                          this.clearProactivePlayNotice(update.id);
+                        }}
+                      >
+                        Stop playback
+                      </button>
+                    `
+                  : nothing}
+              </div>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
+  private renderSentInteractionRow(item: UnifiedSentInteraction): TemplateResult {
+    const dispatch = item.entry.item;
+    const recipient = dispatch.recipient ?? 'agent';
+    const project = dispatch.project ?? '';
+    const timeLabel = item.eventTimeIso ? formatInstant(item.eventTimeIso, 'time') : '';
+
+    // Metadata-only sent row: never render receipt/confirmation captions or filler
+    // text as an outgoing message body, and avoid repeating "Sent".
+    return html`
+      <div class="reply-card" data-sent-card=${item.entry.key}>
+        <div class="item-meta">
+          <span class="meta-left">
+            <strong tabindex="-1" data-interaction-heading=${item.key}>Sent to ${recipient}</strong>
+            ${project ? html`<span>· ${project}</span>` : nothing}
+          </span>
+          ${timeLabel
+            ? html`<time class="interaction-time" data-interaction-time=${item.entry.key}
+                >${timeLabel}</time
+              >`
+            : nothing}
+        </div>
+      </div>
+    `;
+  }
+
+  private renderUnifiedInteractionRow(item: UnifiedInteractionItem): TemplateResult {
+    if (item.kind === 'sent') {
+      return html`
+        <li class="interaction-row" data-interaction-key=${item.key} data-interaction-source="sent">
+          ${this.renderSentInteractionRow(item)}
+        </li>
+      `;
+    }
+    if (item.kind === 'proactive') {
+      return html`
+        <li
+          class="interaction-row"
+          data-interaction-key=${item.key}
+          data-interaction-source="proactive"
+          ?data-interaction-pending=${item.isPending}
+          data-proactive-unseen-id=${item.isUnread ? item.update.id : nothing}
+        >
+          ${this.renderProactiveInteractionRow(item)}
+        </li>
+      `;
+    }
+    const replyItem: UnifiedReplyInteraction = item;
+    return html`
+      <li
+        class="interaction-row"
+        data-interaction-key=${replyItem.key}
+        data-interaction-source="reply"
+        ?data-interaction-pending=${replyItem.isPending}
+        data-proactive-unseen-id=${replyItem.isUnread && replyItem.coalescedUpdate
+          ? replyItem.coalescedUpdate.id
+          : nothing}
+      >
+        ${this.renderReplyCardBody(
+          replyItem.entry,
+          !replyItem.entry.linkedQuestion,
+          replyItem.section,
+          replyItem.coalescedUpdate,
+          replyItem.isUnread
+        )}
+      </li>
+    `;
+  }
+
+  private renderInteractionsSection(): TemplateResult {
     const {
       hydration,
-      historyHydration,
+      historyHydration = 'idle',
       connectionState,
       playbackActive,
       pendingItems = [],
@@ -5346,11 +7356,20 @@ export class ScionPageVoice extends LitElement {
       this.clearedHistoryKeys
     );
     const activityItems = projection.cardItems;
-    const pendingHeadingLabel = pendingCountKnown ? `Pending (${pendingCount})` : 'Pending';
-    const playedHeadingLabel =
-      historyHydration === 'ready' || previouslyPlayedItems.length > 0
-        ? `Previously played (${previouslyPlayedItems.length})`
-        : 'Previously played';
+
+    const unified = buildUnifiedInteractions({
+      pendingReplies: pendingItems,
+      playedReplies: previouslyPlayedItems,
+      replyMeta: {},
+      proactiveUpdates: this.proactiveUpdates,
+      sentDispatches: projection.historyEntries,
+    });
+    const totalPendingCount = Math.max(
+      unified.pendingCount,
+      pendingCountKnown
+        ? pendingCount + unified.items.filter((i) => i.kind === 'proactive' && i.isPending).length
+        : unified.pendingCount
+    );
 
     const showBulkSilenceDismiss = pendingCountKnown && pendingCount > 0 && !activeReplayOnly;
     const showSilenceOnly = activeReplayOnly || (!showBulkSilenceDismiss && playbackActive);
@@ -5361,6 +7380,9 @@ export class ScionPageVoice extends LitElement {
       this.voiceState.catchupNotice.messageIds.some((id) => this.isCardPlayableForCatchupNotice(id))
         ? this.voiceState.catchupNotice
         : null;
+
+    const anyLoading =
+      hydration === 'loading' || historyHydration === 'loading' || this.proactiveLoading;
 
     return html`
       ${projection.captionTurns.length > 0
@@ -5399,6 +7421,21 @@ export class ScionPageVoice extends LitElement {
             </section>
           `
         : nothing}
+      ${catchupNotice
+        ? html`
+            <div
+              class="offer-status offer-status--catchup"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              data-offer-kind="catchup_offer"
+              data-offer-audio-suppressed=${catchupNotice.audioSuppressed ? 'true' : 'false'}
+            >
+              ${catchupNotice.text}
+            </div>
+          `
+        : nothing}
+      ${catchupRecap ? this.renderCatchupRecap(catchupRecap) : nothing}
       ${pendingItems.length > 0 &&
       connectionState !== 'connected' &&
       !(
@@ -5408,41 +7445,63 @@ export class ScionPageVoice extends LitElement {
         ? html`
             <div class="offline-feed-notice" data-pending-hint="offline" role="status">
               <span
-                >Voice disconnected. Use Reconnect in the controls above to play or dismiss
-                replies.</span
+                >Voice disconnected. Connect to play audio; you can still dismiss pending
+                items.</span
               >
             </div>
           `
         : nothing}
 
-      <section class="pending-section" aria-labelledby="voice-pending-heading" data-pending-section>
-        <div class="reply-section-header">
-          <h2
-            id="voice-pending-heading"
-            class="section-heading"
-            tabindex="-1"
-            data-pending-heading
-            data-feed-heading
-            data-voice-feed-heading
-          >
-            ${pendingHeadingLabel}
-          </h2>
-          ${showBulkSilenceDismiss
-            ? html`
-                <button
-                  type="button"
-                  class="secondary-button reply-list-btn"
-                  data-silence-dismiss-all
-                  aria-busy=${bulkDismissState.inFlight ? 'true' : 'false'}
-                  ?disabled=${bulkDismissState.inFlight}
-                  @click=${(): void => {
-                    void this.activeController().silenceAndDismissAllPending();
-                  }}
-                >
-                  ${`Silence & dismiss all pending (${pendingCount})`}
-                </button>
-              `
-            : showSilenceOnly
+      <section
+        class="pending-section"
+        aria-labelledby="voice-interactions-heading"
+        data-interactions-section
+      >
+        <div
+          class="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-updates-live-region
+          data-announcement-seq=${this.proactiveLiveAnnouncementSeq}
+        >
+          ${this.proactiveLiveAnnouncement
+            ? keyed(
+                this.proactiveLiveAnnouncementSeq,
+                html`<span>${this.proactiveLiveAnnouncement}</span>`
+              )
+            : nothing}
+        </div>
+
+        <div class="interactions-header">
+          <div class="interactions-header-left">
+            <h2
+              id="voice-interactions-heading"
+              class="section-heading"
+              tabindex="-1"
+              data-interactions-heading
+              data-feed-heading
+              data-voice-feed-heading
+            >
+              Interactions
+            </h2>
+            ${totalPendingCount > 0
+              ? html`
+                  <button
+                    type="button"
+                    class="pending-jump-btn"
+                    data-interactions-pending-jump
+                    data-pending-count=${totalPendingCount}
+                    @click=${(): void => this.handleJumpToNextPending(unified.pendingKeys)}
+                  >
+                    ${totalPendingCount} pending
+                  </button>
+                `
+              : nothing}
+          </div>
+
+          <div class="interactions-header-actions">
+            ${showSilenceOnly
               ? html`
                   <button
                     type="button"
@@ -5456,6 +7515,66 @@ export class ScionPageVoice extends LitElement {
                   </button>
                 `
               : nothing}
+            <details
+              class="voice-menu-disclosure"
+              data-history-options
+              @keydown=${this.handleMenuDisclosureKeyDown}
+            >
+              <summary class="secondary-button reply-list-btn" data-history-options-toggle>
+                History options
+              </summary>
+              <div class="history-options-panel" data-history-options-panel>
+                ${showBulkSilenceDismiss
+                  ? html`
+                      <button
+                        type="button"
+                        class="secondary-button reply-list-btn"
+                        data-silence-dismiss-all
+                        aria-busy=${bulkDismissState.inFlight ? 'true' : 'false'}
+                        ?disabled=${bulkDismissState.inFlight}
+                        @click=${(): void => {
+                          void this.activeController().silenceAndDismissAllPending();
+                        }}
+                      >
+                        ${`Silence & dismiss all pending (${pendingCount})`}
+                      </button>
+                    `
+                  : nothing}
+                ${previouslyPlayedItems.length > 0
+                  ? html`
+                      <button
+                        type="button"
+                        class="secondary-button reply-list-btn"
+                        data-clear-played
+                        aria-busy=${clearPlayedState.inFlight ? 'true' : 'false'}
+                        ?disabled=${clearPlayedState.inFlight}
+                        title="Clears previously played replies only. Does not delete pending items, Inbox, or other messages."
+                        @click=${(): void => {
+                          void this.activeController().clearPlayed();
+                        }}
+                      >
+                        Clear played replies (${previouslyPlayedItems.length})
+                      </button>
+                    `
+                  : nothing}
+                <button
+                  type="button"
+                  class="secondary-button reply-list-btn"
+                  data-updates-refresh
+                  aria-disabled=${this.proactiveRefreshing || this.proactiveLoading
+                    ? 'true'
+                    : 'false'}
+                  @click=${(): void => {
+                    if (!this.proactiveRefreshing && !this.proactiveLoading) {
+                      void this.loadProactiveUpdates(false);
+                    }
+                  }}
+                >
+                  ${this.proactiveRefreshing ? 'Refreshing…' : 'Refresh'}
+                </button>
+              </div>
+            </details>
+          </div>
         </div>
 
         ${bulkDismissState.statusMessage
@@ -5482,81 +7601,6 @@ export class ScionPageVoice extends LitElement {
               </div>
             `
           : nothing}
-        ${catchupNotice
-          ? html`
-              <div
-                class="offer-status offer-status--catchup"
-                role="status"
-                aria-live="polite"
-                aria-atomic="true"
-                data-offer-kind="catchup_offer"
-                data-offer-audio-suppressed=${catchupNotice.audioSuppressed ? 'true' : 'false'}
-              >
-                ${catchupNotice.text}
-              </div>
-            `
-          : nothing}
-        ${catchupRecap ? this.renderCatchupRecap(catchupRecap) : nothing}
-        ${pendingItems.length > 0
-          ? html`
-              <ul class="reply-list" data-pending-list>
-                ${pendingItems.map(
-                  (entry) =>
-                    html`<li>
-                      ${this.renderReplyCardBody(entry, !entry.linkedQuestion, 'pending')}
-                    </li>`
-                )}
-              </ul>
-            `
-          : hydration === 'loading'
-            ? html`<p class="empty-note" data-pending-state="loading" role="status">
-                Loading pending replies…
-              </p>`
-            : hydration === 'error'
-              ? html`<p class="empty-note" data-pending-state="error" role="alert">
-                  Couldn't load pending replies.
-                  <button
-                    type="button"
-                    class="secondary-button reply-list-btn"
-                    @click=${(): void => {
-                      void this.activeController().hydratePendingReplies();
-                    }}
-                  >
-                    Try again
-                  </button>
-                </p>`
-              : !catchupRecap
-                ? html`<p class="empty-note" data-pending-state="empty">No pending replies.</p>`
-                : nothing}
-      </section>
-
-      <section
-        class="reply-section-divider"
-        aria-labelledby="voice-played-heading"
-        data-played-section
-      >
-        <div class="reply-section-header">
-          <h2 id="voice-played-heading" class="section-heading" tabindex="-1" data-played-heading>
-            ${playedHeadingLabel}
-          </h2>
-          ${previouslyPlayedItems.length > 0
-            ? html`
-                <button
-                  type="button"
-                  class="secondary-button reply-list-btn"
-                  data-clear-played
-                  aria-busy=${clearPlayedState.inFlight ? 'true' : 'false'}
-                  ?disabled=${clearPlayedState.inFlight}
-                  @click=${(): void => {
-                    void this.activeController().clearPlayed();
-                  }}
-                >
-                  Clear played
-                </button>
-              `
-            : nothing}
-        </div>
-
         ${clearPlayedState.statusMessage
           ? html`
               <div class="bulk-status-banner" role="status" data-clear-played-status>
@@ -5579,37 +7623,106 @@ export class ScionPageVoice extends LitElement {
               </div>
             `
           : nothing}
-        ${previouslyPlayedItems.length > 0
+        ${hydration === 'error'
           ? html`
-              <ul class="reply-list" data-played-list>
-                ${previouslyPlayedItems.map(
-                  (entry) =>
-                    html`<li>
-                      ${this.renderReplyCardBody(entry, !entry.linkedQuestion, 'played')}
-                    </li>`
+              <div class="bulk-status-banner" role="alert" data-pending-state="error">
+                <span>Couldn't load pending replies.</span>
+                <button
+                  type="button"
+                  class="secondary-button reply-list-btn"
+                  @click=${(): void => {
+                    void this.activeController().hydratePendingReplies();
+                  }}
+                >
+                  Try again
+                </button>
+              </div>
+            `
+          : nothing}
+        ${historyHydration === 'error'
+          ? html`
+              <div class="bulk-status-banner" role="alert" data-played-state="error">
+                <span>Couldn't load previously played replies.</span>
+                <button
+                  type="button"
+                  class="secondary-button reply-list-btn"
+                  @click=${(): void => {
+                    void this.activeController().hydrateInteractionHistory();
+                  }}
+                >
+                  Try again
+                </button>
+              </div>
+            `
+          : nothing}
+        ${this.proactiveStaleError
+          ? html`
+              <div class="bulk-status-banner" role="alert" data-updates-stale-banner>
+                <span>Stale · Could not refresh messages. Showing available interactions.</span>
+                <button
+                  type="button"
+                  class="secondary-button reply-list-btn"
+                  data-updates-stale-retry
+                  @click=${(): void => void this.loadProactiveUpdates(this.proactiveCursor > 0)}
+                >
+                  Retry
+                </button>
+              </div>
+            `
+          : nothing}
+        ${this.proactiveConflictNotice
+          ? html`
+              <div class="bulk-status-banner" role="alert" data-updates-conflict-notice>
+                <span>${this.proactiveConflictNotice}</span>
+              </div>
+            `
+          : nothing}
+        ${this.proactiveDismissedUndo
+          ? html`
+              <div class="bulk-status-banner" data-dismiss-toast>
+                <span>Item dismissed (this item only)</span>
+                <button
+                  type="button"
+                  class="secondary-button reply-list-btn"
+                  data-undo-dismiss
+                  ?disabled=${Boolean(this.proactiveActionBusyId)}
+                  @click=${(): void => void this.handleProactiveUndoDismiss()}
+                >
+                  Undo
+                </button>
+              </div>
+            `
+          : nothing}
+        ${this.proactiveMutedNotice
+          ? html`
+              <div class="bulk-status-banner" data-mute-source-notice>
+                <span>${this.proactiveMutedNotice}</span>
+                <a class="card-link" href="/profile/voice" data-mute-manage-link>
+                  Manage in Profile → Voice
+                </a>
+              </div>
+            `
+          : nothing}
+        ${unified.items.length > 0
+          ? html`
+              <ul class="interactions-list" data-interactions-list>
+                ${repeat(
+                  unified.items,
+                  (item) => item.key,
+                  (item) => this.renderUnifiedInteractionRow(item)
                 )}
               </ul>
             `
-          : historyHydration === 'loading'
-            ? html`<p class="empty-note" data-played-state="loading" role="status">
-                Loading previously played replies…
+          : anyLoading
+            ? html`<p class="empty-note" data-interactions-state="loading" role="status">
+                Loading interactions…
               </p>`
-            : historyHydration === 'error'
-              ? html`<p class="empty-note" data-played-state="error" role="alert">
-                  Couldn't load previously played replies.
-                  <button
-                    type="button"
-                    class="secondary-button reply-list-btn"
-                    @click=${(): void => {
-                      void this.activeController().hydrateInteractionHistory();
-                    }}
-                  >
-                    Try again
-                  </button>
-                </p>`
-              : html`<p class="empty-note" data-played-state="empty">
-                  No previously played replies.
-                </p>`}
+            : !catchupRecap &&
+                hydration !== 'error' &&
+                historyHydration !== 'error' &&
+                !this.proactiveStaleError
+              ? html`<p class="empty-note" data-interactions-state="empty">No interactions yet.</p>`
+              : nothing}
       </section>
 
       ${this.renderFeedHistory(projection.historyEntries)}
@@ -5825,38 +7938,6 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
-  private selectTab(tab: 'requests' | 'updates', focusTab = false): void {
-    this.activeTab = tab;
-    if (typeof window !== 'undefined' && window.location.pathname === '/voice') {
-      const params = new URLSearchParams(window.location.search);
-      if (tab === 'updates') {
-        params.set('tab', 'updates');
-      } else {
-        params.delete('tab');
-      }
-      replaceSearch(params);
-    }
-    if (focusTab) {
-      void this.updateComplete.then(() => {
-        const el = this.renderRoot.querySelector<HTMLButtonElement>(`[data-voice-tab="${tab}"]`);
-        el?.focus();
-      });
-    }
-  }
-
-  private handleTabListKeyDown(e: KeyboardEvent): void {
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-      e.preventDefault();
-      this.selectTab(this.activeTab === 'requests' ? 'updates' : 'requests', true);
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      this.selectTab('requests', true);
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      this.selectTab('updates', true);
-    }
-  }
-
   private async handleToolbarStop(event?: Event): Promise<void> {
     const btn = event?.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     const hadFocus =
@@ -5870,114 +7951,6 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private renderToolbarStrip(): TemplateResult {
-    const proactive = this.proactiveState;
-    const showStop = this.voiceState.playbackActive;
-    const countLabel =
-      proactive.unreadPendingCount === 1 ? '1 update' : `${proactive.unreadPendingCount} updates`;
-
-    return html`
-      <div class="voice-toolbar-strip" data-voice-toolbar-strip>
-        ${proactive.unreadPendingCount > 0
-          ? html`
-              <a
-                class="toolbar-badge"
-                href="/voice?tab=updates"
-                data-voice-strip-updates-badge
-                @click=${(): void => this.selectTab('updates')}
-              >
-                <sl-icon name="bell" aria-hidden="true"></sl-icon>
-                ${countLabel}
-              </a>
-            `
-          : nothing}
-
-        <label class="output-select-wrap">
-          <span>Speaker</span>
-          ${proactive.setSinkIdSupported
-            ? html`
-                <select
-                  class="output-select"
-                  aria-label="Output device"
-                  data-voice-output-select
-                  .value=${proactive.selectedOutputSinkId}
-                  @change=${(e: Event): void =>
-                    this.activeProactiveStore().selectOutputSink(
-                      (e.target as HTMLSelectElement).value
-                    )}
-                >
-                  <option value="">System default output</option>
-                  ${proactive.outputDevices
-                    .filter((d) => d.deviceId !== 'default')
-                    .map(
-                      (d) =>
-                        html`<option
-                          value=${d.deviceId}
-                          ?selected=${proactive.selectedOutputSinkId === d.deviceId}
-                        >
-                          ${d.label}
-                        </option>`
-                    )}
-                </select>
-              `
-            : html`
-                <select
-                  class="output-select"
-                  aria-label="Output device"
-                  data-voice-output-select
-                  disabled
-                  title="This browser does not support selecting an audio output device."
-                >
-                  <option value="">System default output</option>
-                </select>
-              `}
-        </label>
-
-        <button
-          type="button"
-          class="secondary-button"
-          data-voice-strip-mute
-          aria-pressed=${proactive.muted ? 'true' : 'false'}
-          @click=${(): void => void this.activeProactiveStore().toggleLocalMute()}
-        >
-          <sl-icon
-            name=${proactive.muted ? 'volume-mute' : 'volume-up'}
-            aria-hidden="true"
-          ></sl-icon>
-          Mute updates on this device
-        </button>
-
-        ${proactive.muteSyncFailed
-          ? html`
-              <button
-                type="button"
-                class="secondary-button retry-sync-button"
-                data-voice-strip-retry-sync
-                @click=${(): void => void this.activeProactiveStore().retryMuteSync()}
-              >
-                Muted here · Retry sync
-              </button>
-            `
-          : nothing}
-        ${showStop
-          ? html`
-              <button
-                type="button"
-                class="secondary-button stop-button"
-                data-voice-strip-stop
-                @click=${(e: Event): void => {
-                  void this.handleToolbarStop(e);
-                }}
-              >
-                <sl-icon name="stop-circle" aria-hidden="true"></sl-icon>
-                Stop playback
-              </button>
-            `
-          : nothing}
-      </div>
-    `;
-  }
-
   override render(): TemplateResult {
     const { error, connectionState, memoryStatus, memoryProposals, memoryAnnouncement } =
       this.voiceState;
@@ -5988,10 +7961,10 @@ export class ScionPageVoice extends LitElement {
       connectionState !== 'connected' &&
       failedAttempt !== null &&
       diagnostics.currentAttempt?.attempt_index === failedAttempt.attempt_index;
-    const unreadCount = this.proactiveState.unreadPendingCount;
     const continuityDegraded = this.voiceState.continuityDegraded === true;
     const playbackOwner = this.voiceState.playbackOwner !== false;
     const playbackActiveElsewhere = this.voiceState.playbackActiveElsewhere === true;
+    const deviceMuted = this.proactiveState.muted === true;
     const showPlaybackPill =
       !continuityDegraded &&
       ((connectionState === 'connected' && this.voiceState.continuityGranted) ||
@@ -6018,73 +7991,43 @@ export class ScionPageVoice extends LitElement {
       </div>
 
       <div class="voice-layout" data-mid-speech-underruns=${this.voiceState.midSpeechUnderruns}>
-        <section class="voice-card" aria-label="Voice status">
-          ${this.renderControls()}
-          <div class="status-bar">
-            <div class="status-pills">
-              ${showPlaybackPill
-                ? html`
-                    <span
-                      class="playback-pill"
-                      data-playback-pill
-                      data-playback-owner=${playbackOwner ? 'true' : 'false'}
-                      data-playback-elsewhere=${playbackActiveElsewhere ? 'true' : 'false'}
-                      tabindex="-1"
-                    >
-                      <sl-icon
-                        name=${playbackOwner ? 'volume-up' : 'volume-mute'}
-                        aria-hidden="true"
-                      ></sl-icon>
-                      ${playbackOwner
-                        ? 'Audio active on this tab'
-                        : playbackActiveElsewhere
-                          ? 'Another tab or device has audio control'
-                          : 'Audio not active on this tab'}
-                    </span>
-                  `
-                : nothing}
-              ${memoryStatus?.state === 'paused'
-                ? html`<span class="memory-pill" data-memory-status="paused">Memory paused</span>`
-                : nothing}
-            </div>
-            <div class="status-actions">
-              ${showListenHere
-                ? html`
-                    <button
-                      type="button"
-                      class="secondary-button"
-                      data-listen-here
-                      @click=${this.handleListenHere}
-                    >
-                      <sl-icon name="volume-up" aria-hidden="true"></sl-icon>
-                      Listen here
-                    </button>
-                  `
-                : nothing}
-              <button
-                type="button"
-                class="secondary-button diag-copy-button"
-                data-copy-diagnostics
-                @click=${this.handleCopyDiagnostics}
-              >
-                <sl-icon
-                  name=${this.copyFeedback === 'copied' ? 'check' : 'clipboard'}
-                  aria-hidden="true"
-                ></sl-icon>
-                ${this.copyFeedback === 'copied' ? 'Copied' : 'Copy diagnostics'}
-              </button>
-            </div>
-          </div>
-
-          ${this.hotwordTestMode ||
-          this.voiceState.spokenUnsupportedNotice ||
-          this.voiceState.spokenSendUnavailableNotice ||
-          (getVoiceProviderStatus() === 'unconfigured' && connectionState !== 'connected')
-            ? nothing
-            : html`<p class="hint-text">
-                Use the microphone button in the top toolbar to talk from any view. Connect here to
-                receive replies without turning on the microphone.
-              </p>`}
+        <section class="voice-card voice-card--compact" aria-label="Voice status">
+          ${this.renderControls(showListenHere, diagnostics)}
+          ${showPlaybackPill || memoryStatus?.state === 'paused'
+            ? html`
+                <div class="status-pills" style="margin-top: 0.5rem;">
+                  ${showPlaybackPill
+                    ? html`
+                        <span
+                          class="playback-pill"
+                          data-playback-pill
+                          data-playback-owner=${playbackOwner ? 'true' : 'false'}
+                          data-playback-elsewhere=${playbackActiveElsewhere ? 'true' : 'false'}
+                          data-playback-muted=${deviceMuted ? 'true' : 'false'}
+                          tabindex="-1"
+                        >
+                          <sl-icon
+                            name=${playbackOwner && !deviceMuted ? 'volume-up' : 'volume-mute'}
+                            aria-hidden="true"
+                          ></sl-icon>
+                          ${playbackOwner
+                            ? deviceMuted
+                              ? 'Auto-play muted · Play available'
+                              : 'Audio active on this tab'
+                            : playbackActiveElsewhere
+                              ? 'Another tab or device has audio control'
+                              : 'Audio not active on this tab'}
+                        </span>
+                      `
+                    : nothing}
+                  ${memoryStatus?.state === 'paused'
+                    ? html`<span class="memory-pill" data-memory-status="paused"
+                        >Memory paused</span
+                      >`
+                    : nothing}
+                </div>
+              `
+            : nothing}
           ${this.voiceState.spokenUnsupportedNotice
             ? html`
                 <p class="scoped-warning" data-spoken-unsupported-notice role="status">
@@ -6099,19 +8042,42 @@ export class ScionPageVoice extends LitElement {
                 </p>
               `
             : nothing}
-          <div class="chat-handoff" data-chat-handoff-hint>
-            <p class="hint-text">
-              Use Chat to write or edit messages. Opening Chat stops Live and clears these captions.
-            </p>
-            <button
-              type="button"
-              class="secondary-button"
-              data-open-chat
-              @click=${(): void => this.openChat()}
-            >
-              Open Chat
-            </button>
-          </div>
+          ${this.pendingChatNavConfirm
+            ? html`
+                <div
+                  class="chat-nav-confirm"
+                  role="alertdialog"
+                  aria-label="Leave Live for chat"
+                  data-chat-nav-confirm
+                  @keydown=${(e: KeyboardEvent): void => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      this.cancelChatNavConfirm();
+                    }
+                  }}
+                >
+                  <span>Opening chat stops Live and clears these captions.</span>
+                  <div class="chat-nav-confirm-actions">
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      data-chat-nav-continue
+                      @click=${(): void => this.confirmChatNav()}
+                    >
+                      Continue to chat
+                    </button>
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      data-chat-nav-cancel
+                      @click=${(): void => this.cancelChatNavConfirm()}
+                    >
+                      Stay in Live
+                    </button>
+                  </div>
+                </div>
+              `
+            : nothing}
           ${this.accessCheckNeeded()
             ? html`
                 <div
@@ -6131,7 +8097,8 @@ export class ScionPageVoice extends LitElement {
                     data-live-disconnected
                     data-attempt-index=${liveDisconnected.attempt_index}
                   >
-                    Live disconnected. Use Reconnect when you are ready; details are in Diagnostics.
+                    Live disconnected. Use Reconnect when you are ready; details are in Options →
+                    Diagnostics.
                   </div>
                 `
               : failedAttempt && currentFailed && !this.wasEstablishedSession(failedAttempt)
@@ -6181,7 +8148,6 @@ export class ScionPageVoice extends LitElement {
                 </div>
               `
             : nothing}
-          ${this.renderDiagnosticsDisclosure(diagnostics)}
 
           <div
             class="sr-only"
@@ -6200,7 +8166,6 @@ export class ScionPageVoice extends LitElement {
                 ></scion-voice-debug-transcript-panel>
               `
             : nothing}
-          ${this.renderToolbarStrip()}
         </section>
 
         ${memoryStatus?.state === 'unavailable'
@@ -6277,10 +8242,20 @@ export class ScionPageVoice extends LitElement {
                   : nothing}
               </div>
             `
-          : !continuityDegraded && this.voiceState.micOffReason
+          : !continuityDegraded && this.activeTransientToast
             ? html`
-                <div class="notice-banner" role="status" data-mic-off-notice>
-                  ${this.voiceState.micOffReason}
+                <div class="voice-transient-toast" data-voice-transient-toast>
+                  <span role="status" aria-live="polite" data-mic-off-notice
+                    >${this.activeTransientToast}</span
+                  >
+                  <button
+                    type="button"
+                    class="secondary-button reply-list-btn"
+                    data-dismiss-transient-toast
+                    @click=${(): void => this.clearTransientToast()}
+                  >
+                    Dismiss
+                  </button>
                 </div>
               `
             : nothing}
@@ -6328,66 +8303,7 @@ export class ScionPageVoice extends LitElement {
           ${this.cardPlayLiveText}
         </div>
 
-        <div
-          class="voice-tabs"
-          role="tablist"
-          aria-label="Voice views"
-          @keydown=${(e: KeyboardEvent): void => this.handleTabListKeyDown(e)}
-        >
-          <button
-            type="button"
-            role="tab"
-            id="voice-tab-requests"
-            class="voice-tab-btn"
-            data-voice-tab="requests"
-            aria-controls="voice-panel-requests"
-            aria-selected=${this.activeTab === 'requests' ? 'true' : 'false'}
-            tabindex=${this.activeTab === 'requests' ? '0' : '-1'}
-            @click=${(): void => this.selectTab('requests')}
-          >
-            Requests
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="voice-tab-updates"
-            class="voice-tab-btn"
-            data-voice-tab="updates"
-            aria-controls="voice-panel-updates"
-            aria-selected=${this.activeTab === 'updates' ? 'true' : 'false'}
-            tabindex=${this.activeTab === 'updates' ? '0' : '-1'}
-            @click=${(): void => this.selectTab('updates')}
-          >
-            Updates${unreadCount > 0 ? ` (${unreadCount})` : ''}
-          </button>
-        </div>
-
-        ${this.activeTab === 'updates'
-          ? html`
-              <section
-                id="voice-panel-updates"
-                class="voice-card"
-                role="tabpanel"
-                aria-label="Agent updates"
-                aria-labelledby="voice-tab-updates"
-              >
-                <scion-voice-updates-panel
-                  .store=${this.activeProactiveStore()}
-                  .manualPlayController=${this.activeController()}
-                ></scion-voice-updates-panel>
-              </section>
-            `
-          : html`
-              <section
-                id="voice-panel-requests"
-                class="voice-card"
-                role="tabpanel"
-                aria-label="Voice replies"
-                aria-labelledby="voice-tab-requests"
-              >
-                ${this.renderReplyLists()}
-              </section>
-            `}
+        <div class="voice-card">${this.renderInteractionsSection()}</div>
       </div>
     `;
   }

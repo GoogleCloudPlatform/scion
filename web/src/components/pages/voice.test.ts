@@ -245,6 +245,7 @@ describe('<scion-page-voice>', () => {
       await el.updateComplete;
       const root = el.shadowRoot!;
       return {
+        el,
         pill: root.querySelector('[data-playback-pill]') as HTMLElement,
         live: root.querySelector('[data-playback-lease-announcer]') as HTMLElement,
       };
@@ -295,9 +296,24 @@ describe('<scion-page-voice>', () => {
       expect(live.textContent!.trim()).toBe('');
     });
 
-    it('owner: active-on-this-tab copy', async () => {
-      const { pill } = await renderWith({ playbackOwner: true, playbackActiveElsewhere: false });
+    it('owner: active-on-this-tab copy when unmuted, and muted auto-play copy when muted', async () => {
+      const { el, pill } = await renderWith({
+        playbackOwner: true,
+        playbackActiveElsewhere: false,
+      });
       expect(pill.textContent!.trim()).toBe('Audio active on this tab');
+      expect(pill.getAttribute('data-playback-muted')).toBe('false');
+
+      const proactiveStore = (
+        el as unknown as { activeProactiveStore: () => { toggleLocalMute: () => Promise<void> } }
+      ).activeProactiveStore();
+      await proactiveStore.toggleLocalMute();
+      await el.updateComplete;
+      const mutedPill = el.shadowRoot!.querySelector('[data-playback-pill]')!;
+      expect(mutedPill.getAttribute('data-playback-muted')).toBe('true');
+      expect(mutedPill.textContent!.trim()).toBe('Auto-play muted · Play available');
+      expect(mutedPill.textContent!.trim()).not.toContain('Audio active on this tab');
+      await proactiveStore.toggleLocalMute();
     });
   });
 
@@ -306,7 +322,7 @@ describe('<scion-page-voice>', () => {
     repliesResponder = () => new Promise<Response>((r) => (release = r));
     const { el, sockets, audio } = await mountPage();
     const root = el.shadowRoot!;
-    expect(root.querySelector('[data-pending-state="loading"]')).not.toBeNull();
+    expect(root.querySelector('[data-interactions-state="loading"]')).not.toBeNull();
     release(
       new Response(
         JSON.stringify({
@@ -343,7 +359,7 @@ describe('<scion-page-voice>', () => {
     const { el } = await mountPage();
     const root = el.shadowRoot!;
     await vi.waitFor(() =>
-      expect(root.querySelector('[data-pending-state="empty"]')).not.toBeNull()
+      expect(root.querySelector('[data-interactions-state="empty"]')).not.toBeNull()
     );
 
     repliesResponder = () => Promise.resolve(new Response('{}', { status: 500 }));
@@ -352,11 +368,11 @@ describe('<scion-page-voice>', () => {
     await vi.waitFor(() =>
       expect(root2.querySelector('[data-pending-state="error"]')).not.toBeNull()
     );
-    expect(root2.querySelector('[data-pending-state="empty"]')).toBeNull();
+    expect(root2.querySelector('[data-interactions-state="empty"]')).toBeNull();
     repliesResponder = () => Promise.resolve(new Response('{"replies":[]}', { status: 200 }));
     (root2.querySelector('[data-pending-state="error"] button') as HTMLButtonElement).click();
     await vi.waitFor(() =>
-      expect(root2.querySelector('[data-pending-state="empty"]')).not.toBeNull()
+      expect(root2.querySelector('[data-interactions-state="empty"]')).not.toBeNull()
     );
   });
 
@@ -419,7 +435,7 @@ describe('<scion-page-voice>', () => {
     const { el } = await mountPage();
     const root = el.shadowRoot!;
     expect(root.querySelector('[data-no-provider-note]')).toBeNull();
-    expect(root.textContent).toContain('Use the microphone button');
+    expect(root.querySelector('[data-voice-options-toggle]')).not.toBeNull();
 
     const status = await import('../../client/voice-provider-status.js');
     const spy = vi.spyOn(status, 'getVoiceProviderStatus').mockReturnValue('unconfigured');
@@ -593,8 +609,8 @@ describe('<scion-page-voice>', () => {
     const { el, controller, sockets } = await mountPage();
     await controller.connect();
 
-    const pendingHeading = el.shadowRoot!.querySelector('[data-pending-heading]');
-    expect(pendingHeading?.textContent).toContain('Pending');
+    const interactionsHeading = el.shadowRoot!.querySelector('[data-interactions-heading]');
+    expect(interactionsHeading?.textContent).toContain('Interactions');
 
     sockets[0].receive(
       JSON.stringify({
@@ -625,10 +641,12 @@ describe('<scion-page-voice>', () => {
     await el.updateComplete;
 
     let cardEl = el.shadowRoot!.querySelector('[data-reply-card="msg_ui_play"]')!;
-    expect(cardEl.textContent).toContain('Pending · Playing');
+    expect(cardEl.querySelector('[data-reply-status="msg_ui_play"]')!.textContent!.trim()).toBe(
+      'Playing'
+    );
     let queuedCardEl = el.shadowRoot!.querySelector('[data-reply-card="msg_ui_queued"]')!;
-    const queuedMeta = queuedCardEl.querySelector('.item-meta')!;
-    expect(queuedMeta.textContent).toContain('Pending · Queued');
+    const queuedStatus = queuedCardEl.querySelector('[data-reply-status="msg_ui_queued"]')!;
+    expect(queuedStatus.textContent).toContain('Pending · Queued');
 
     // Transport drops mid-playback
     sockets[0].onclose?.({ code: 1006, reason: 'network_drop' } as CloseEvent);
@@ -647,7 +665,8 @@ describe('<scion-page-voice>', () => {
     expect(cardEl.textContent).toContain('Deploy complete.');
 
     queuedCardEl = el.shadowRoot!.querySelector('[data-reply-card="msg_ui_queued"]')!;
-    expect(queuedCardEl.textContent).toContain('Disconnected');
+    expect(queuedCardEl.textContent).toContain('Pending');
+    expect(queuedCardEl.textContent).not.toContain('Disconnected');
 
     const [playBtnDisconnected, dismissBtnDisconnected] = Array.from(
       cardEl.querySelectorAll('button')
@@ -809,7 +828,7 @@ describe('<scion-page-voice>', () => {
     // No stale global error banner; reply shows Played in Previously played with linked question preserved.
     expect(root2.querySelector('.error-banner')).toBeNull();
     const completedCard = root2.querySelector(
-      '[data-played-section] [data-reply-card="reply_ui_done"]'
+      '[data-interactions-list] [data-reply-card="reply_ui_done"]'
     )!;
     expect(completedCard).not.toBeNull();
     expect(
@@ -880,7 +899,7 @@ describe('<scion-page-voice>', () => {
     // Silent mount: no WS, no mic, no offline pending-actions hint; Pending section shows empty.
     expect(sockets).toHaveLength(0);
     expect(audio.streams).toHaveLength(0);
-    expect(root.querySelector('[data-pending-state="empty"]')).not.toBeNull();
+    expect(root.querySelector('[data-interactions-pending-jump]')).toBeNull();
     expect(root.querySelector('[data-pending-hint="offline"]')).toBeNull();
     expect(root.querySelector('[data-voice-feed]')).toBeNull();
 
@@ -898,7 +917,7 @@ describe('<scion-page-voice>', () => {
 
     // Restored completed exchange card appears in Previously played with linked question preserved,
     // and omits Play and Dismiss because reload-restored history is not in the live Hub session.
-    const compCard = root.querySelector('[data-played-section] [data-reply-card="msg-comp-1"]')!;
+    const compCard = root.querySelector('[data-interactions-list] [data-reply-card="msg-comp-1"]')!;
     expect(compCard).not.toBeNull();
     expect(compCard.querySelector('[data-dispatch-message-id="disp-exch"]')).not.toBeNull();
     expect(compCard.getAttribute('data-playback-state')).toBe('completed');
@@ -3018,7 +3037,9 @@ describe('<scion-page-voice>', () => {
     const { el, controller, sockets } = await mountPage();
     const root = el.shadowRoot!;
     await vi.waitFor(() =>
-      expect(root.querySelector('[data-pending-heading]')?.textContent?.trim()).toBe('Pending (3)')
+      expect(root.querySelector('[data-interactions-pending-jump]')?.textContent?.trim()).toBe(
+        '3 pending'
+      )
     );
     await controller.connect();
 
@@ -3066,14 +3087,14 @@ describe('<scion-page-voice>', () => {
     expect(root.querySelector('[data-silence-dismiss-all]')?.textContent?.trim()).toBe(
       'Silence & dismiss all pending (3)'
     );
-    expect(root.querySelector('[data-played-heading]')?.textContent?.trim()).toBe(
-      'Previously played (1)'
+    expect(root.querySelector('[data-interactions-heading]')?.textContent?.trim()).toBe(
+      'Interactions'
     );
-    expect(root.querySelector('[data-clear-played]')?.textContent?.trim()).toBe('Clear played');
+    expect(root.querySelector('[data-clear-played]')?.textContent?.trim()).toBe(
+      'Clear played replies (1)'
+    );
 
-    expect(root.querySelector('[data-reply-status="m_play"]')?.textContent?.trim()).toBe(
-      'Pending · Playing'
-    );
+    expect(root.querySelector('[data-reply-status="m_play"]')?.textContent?.trim()).toBe('Playing');
     expect(root.querySelector('[data-reply-status="m_fail"]')?.textContent?.trim()).toBe(
       'Pending · Audio unavailable'
     );
@@ -3170,10 +3191,10 @@ describe('<scion-page-voice>', () => {
     await el.updateComplete;
 
     expect(
-      root.querySelector('[data-pending-section] [data-reply-card="rep_multi_pending"]')
+      root.querySelector('[data-interactions-list] [data-reply-card="rep_multi_pending"]')
     ).not.toBeNull();
     expect(
-      root.querySelector('[data-played-section] [data-reply-card="rep_multi_played"]')
+      root.querySelector('[data-interactions-list] [data-reply-card="rep_multi_played"]')
     ).not.toBeNull();
     // Each warning renders exactly once — never duplicated onto every linked reply card.
     expect(root.querySelectorAll('[data-receipt-warning="req_multi_warn"]')).toHaveLength(1);
@@ -3243,7 +3264,9 @@ describe('<scion-page-voice>', () => {
     const { el, controller, sockets } = await mountPage();
     const root = el.shadowRoot!;
     await vi.waitFor(() =>
-      expect(root.querySelector('[data-pending-heading]')?.textContent?.trim()).toBe('Pending (2)')
+      expect(root.querySelector('[data-interactions-pending-jump]')?.textContent?.trim()).toBe(
+        '2 pending'
+      )
     );
     await controller.connect();
 
@@ -3290,7 +3313,9 @@ describe('<scion-page-voice>', () => {
     // Clicking Silence stops replay without dismissing pending items.
     (root.querySelector('[data-silence-only]') as HTMLButtonElement).click();
     await el.updateComplete;
-    expect(root.querySelector('[data-pending-heading]')?.textContent?.trim()).toBe('Pending (2)');
+    expect(root.querySelector('[data-interactions-pending-jump]')?.textContent?.trim()).toBe(
+      '2 pending'
+    );
     expect(root.querySelector('[data-reply-status="m_played_1"]')?.textContent?.trim()).toBe(
       'Played · Replay interrupted'
     );
@@ -3527,6 +3552,151 @@ describe('<scion-page-voice>', () => {
         'Use Chat to write or edit messages. Opening Chat stops Live and clears these captions.'
       );
       expect(hint).not.toMatch(/reading your message back|sends only by voice/i);
+    });
+  });
+
+  describe('In reply to suppression before Hub sourceRef authorization', () => {
+    it('suppresses inferred [data-in-reply-to] on non-self reply_to_message_id with /chat/ safeLink and preserves Open conversation in More', async () => {
+      const { el, controller, sockets } = await mountPage();
+      await controller.connect();
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.card',
+          epoch: 1,
+          message_id: 'msg-reply-nonself',
+          reply_to_message_id: 'msg-parent-other',
+          sender: 'Aspen',
+          project: 'Orchard',
+          summary: 'Non-self reply with chat link.',
+          link: '/chat/conv-orchard',
+          arrival_seq: 1,
+          playback_state: 'pending',
+        })
+      );
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.querySelector('[data-reply-card="msg-reply-nonself"]')).not.toBeNull();
+      expect(root.querySelectorAll('[data-in-reply-to]')).toHaveLength(0);
+      const openThread = root.querySelector<HTMLAnchorElement>(
+        '[data-open-thread="msg-reply-nonself"]'
+      );
+      expect(openThread).not.toBeNull();
+      expect(openThread!.getAttribute('href')).toBe('/chat/conv-orchard');
+      expect(openThread!.textContent!.trim()).toBe('Open conversation');
+    });
+
+    it('suppresses inferred [data-in-reply-to] on a linkedQuestion reply with /chat/ safeLink and preserves Open conversation in More', async () => {
+      const { el, controller, sockets } = await mountPage();
+      await controller.connect();
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req-linked-1',
+          outcome: 'accepted',
+          message_id: 'msg-disp-linked',
+          recipient: 'Aspen',
+          project: 'Orchard',
+        })
+      );
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.card',
+          epoch: 1,
+          message_id: 'msg-reply-linked',
+          reply_to_message_id: 'msg-disp-linked',
+          sender: 'Aspen',
+          project: 'Orchard',
+          summary: 'Correlated reply with linkedQuestion.',
+          link: '/chat/conv-orchard',
+          arrival_seq: 1,
+          playback_state: 'pending',
+        })
+      );
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.querySelector('[data-linked-question="msg-disp-linked"]')).not.toBeNull();
+      expect(root.querySelectorAll('[data-in-reply-to]')).toHaveLength(0);
+      const openThread = root.querySelector<HTMLAnchorElement>(
+        '[data-open-thread="msg-reply-linked"]'
+      );
+      expect(openThread).not.toBeNull();
+      expect(openThread!.getAttribute('href')).toBe('/chat/conv-orchard');
+    });
+
+    it('suppresses inferred [data-in-reply-to] after REST hydration for both reply_to_message_id and linkedQuestion rows', async () => {
+      repliesResponder = () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              delegateId: 'del-synth-1',
+              revision: 2,
+              total_pending_count: 2,
+              replies: [
+                {
+                  id: 'rep-hyd-1',
+                  messageId: 'msg-hyd-linked',
+                  replyToMessageId: 'msg-hyd-disp',
+                  senderAgentSlug: 'Aspen',
+                  projectSlug: 'Orchard',
+                  body: 'Hydrated reply with linked dispatch.',
+                  link: '/chat/conv-orchard',
+                  state: 'pending',
+                  createdAt: '2026-12-31T08:01:00Z',
+                  created_revision: 1,
+                  updated_revision: 1,
+                },
+                {
+                  id: 'rep-hyd-2',
+                  messageId: 'msg-hyd-nonself',
+                  replyToMessageId: 'msg-hyd-parent-other',
+                  senderAgentSlug: 'Birch',
+                  projectSlug: 'Orchard',
+                  body: 'Hydrated reply with non-self parent ID.',
+                  link: '/chat/conv-orchard',
+                  state: 'pending',
+                  createdAt: '2026-12-31T08:00:00Z',
+                  created_revision: 1,
+                  updated_revision: 1,
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      interactionsResponder = () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({
+              delegateId: 'del-synth-1',
+              revision: 2,
+              dispatches: [
+                {
+                  messageId: 'msg-hyd-disp',
+                  accepted: true,
+                  recipientSlug: 'Aspen',
+                  projectSlug: 'Orchard',
+                  dispatchedAt: '2026-12-31T08:00:30Z',
+                },
+              ],
+              completedReplies: [],
+            }),
+            { status: 200 }
+          )
+        );
+
+      const { el } = await mountPage();
+      await vi.waitFor(() => {
+        expect(el.shadowRoot!.querySelector('[data-reply-card="msg-hyd-linked"]')).not.toBeNull();
+        expect(el.shadowRoot!.querySelector('[data-reply-card="msg-hyd-nonself"]')).not.toBeNull();
+      });
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.querySelector('[data-linked-question="msg-hyd-disp"]')).not.toBeNull();
+      expect(root.querySelectorAll('[data-in-reply-to]')).toHaveLength(0);
     });
   });
 });

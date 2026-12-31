@@ -311,6 +311,7 @@ test.describe('voice recall', () => {
 
     const before = hub.received.length;
     await connectVoice(page, hub);
+    await page.locator('[data-row-more-toggle="msg_hist_1"]').click();
     await expect(page.locator('[data-discuss="msg_hist_1"]')).toBeVisible();
     await expect(
       page.getByRole('button', { name: 'Use for follow-up', pressed: true })
@@ -339,6 +340,7 @@ test.describe('voice recall', () => {
       ],
     });
     await openVoice(page, hub);
+    await page.locator('[data-row-more-toggle="msg_hist_1"]').click();
     const discuss = page.getByRole('button', { name: 'Use for follow-up' });
     await discuss.focus();
     await page.keyboard.press('Enter');
@@ -457,6 +459,7 @@ test.describe('voice recall', () => {
       ],
     });
     await openVoice(page, hub);
+    await page.locator('[data-row-more-toggle="msg_hist_1"]').click();
     const discuss = page.getByRole('button', { name: 'Use for follow-up' });
     await discuss.click();
     await expect.poll(() => hub.actions('focus').length).toBe(1);

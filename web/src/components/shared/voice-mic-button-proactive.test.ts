@@ -154,5 +154,13 @@ describe('<scion-voice-mic-button> proactive toolbar controls', () => {
     await el.updateComplete;
     expect(store.getState().playbackOwnerElsewhere).toBe(false);
     expect(el.shadowRoot!.querySelector('[data-voice-listen-here]')).toBeNull();
+
+    // Suppressing header Stop on the Live route hides [data-voice-stop] without breaking global Stop elsewhere.
+    el.suppressStop = true;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-voice-stop]')).toBeNull();
+    el.suppressStop = false;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-voice-stop]')).not.toBeNull();
   });
 });

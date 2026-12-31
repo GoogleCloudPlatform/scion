@@ -343,15 +343,64 @@ describe('VoiceController client playback watchdog & idempotency guards', () => 
     ]);
   });
 
-  it('excludes cue playback from the activePlayback watchdog', async () => {
+  it('covers stalled cue playback with bounded watchdog while letting healthy cue playback complete cleanly', async () => {
     const sock = await connectWithFormat(harness, { frameDurationMs: 20, creditWindow: 64 });
-    sendPlaybackStart(sock, { playbackId: 'pb_cue', generation: 1, kind: 'cue' });
-    sendPlaybackFrame(sock, { generation: 1, seq: 0, isCue: true });
-    sendPlaybackEnd(sock, { playbackId: 'pb_cue', generation: 1, lastSentSeq: 0 });
 
-    await vi.advanceTimersByTimeAsync(30_000);
+    // Healthy cue playback renders and completes with zero cancellations.
+    sendPlaybackStart(sock, { playbackId: 'pb_cue_ok', generation: 1, kind: 'cue' });
+    sendPlaybackFrame(sock, { generation: 1, seq: 0, isCue: true });
+    sendPlaybackEnd(sock, { playbackId: 'pb_cue_ok', generation: 1, lastSentSeq: 0 });
+    harness.audio.renderedCallback?.(1, 0, 0);
+    expect(harness.controller.getState().playbackActive).toBe(false);
     expect(sock.controls('session.cancel')).toHaveLength(0);
-    expect(sock.controls('playback.ack').filter((a) => a.status === 'interrupted')).toHaveLength(0);
+    expect(
+      sock
+        .controls('playback.ack')
+        .some((a) => a.playback_id === 'pb_cue_ok' && a.status === 'completed')
+    ).toBe(true);
+
+    // Stalled post-generated cue (0 rendered frames) settles at exact D_outstanding + 5s (5020ms).
+    sendPlaybackStart(sock, { playbackId: 'pb_cue_stall', generation: 2, kind: 'cue' });
+    sendPlaybackFrame(sock, { generation: 2, seq: 0, isCue: true });
+    sendPlaybackEnd(sock, { playbackId: 'pb_cue_stall', generation: 2, lastSentSeq: 0 });
+
+    await vi.advanceTimersByTimeAsync(5_019);
+    expect(harness.controller.getState().playbackActive).toBe(true);
+    expect(sock.controls('session.cancel')).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.controller.getState().playbackActive).toBe(false);
+    expect(harness.audio.flushedMinGenerations).toContain(3);
+    expect(sock.controls('session.cancel')).toEqual([
+      expect.objectContaining({
+        playback_id: 'pb_cue_stall',
+        generation: 2,
+        reason: 'playback_stalled',
+      }),
+    ]);
+    expect(
+      sock
+        .controls('playback.ack')
+        .filter((a) => a.playback_id === 'pb_cue_stall' && a.status === 'interrupted')
+    ).toHaveLength(1);
+    expect(
+      sock
+        .controls('playback.ack')
+        .filter((a) => a.playback_id === 'pb_cue_stall' && a.status === 'completed')
+    ).toHaveLength(0);
+
+    // Stalled cue with 0 frames arriving settles at Phase 1b (10s).
+    sendPlaybackStart(sock, { playbackId: 'pb_cue_zero', generation: 3, kind: 'cue' });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(harness.controller.getState().playbackActive).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(harness.controller.getState().playbackActive).toBe(false);
+    expect(sock.controls('session.cancel')).toHaveLength(2);
+    expect(sock.controls('session.cancel')[1]).toMatchObject({
+      playback_id: 'pb_cue_zero',
+      generation: 3,
+      reason: 'playback_send_stalled',
+    });
   });
 
   it('fences stale watchdog across reconnect/resume with reused playback_id and new epoch/generation', async () => {

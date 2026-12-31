@@ -91,6 +91,7 @@ test.describe('Live has no manual send path', () => {
     await expect(page.locator('[data-feed-history] > summary')).toBeVisible();
     await expect(page.locator('[data-feed-item="dispatch"]')).toHaveCount(1);
     expect(await liveSendControls(page)).toBe(0);
+    await page.locator('[data-voice-options-toggle]').click();
     await expect(page.locator('[data-open-chat]')).toBeVisible();
     // The browser advertised the spoken protocol and never the draft capability.
     const hello = hub.received.find((m) => m.type === 'session.hello') as {
@@ -108,6 +109,7 @@ test.describe('Live has no manual send path', () => {
     const hub = await installMockHub(page);
     await openVoice(page, hub);
     scriptReadbackAndReceipt(hub);
+    await page.locator('[data-voice-options-toggle]').click();
     await expect(page.locator('[data-open-chat]')).toBeVisible();
     await page.evaluate(() => localStorage.setItem('synthetic-chat-draft', 'my unsent draft'));
     await capture(page, testInfo, 'chat-handoff-before');

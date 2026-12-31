@@ -1636,7 +1636,9 @@ export class ScionHeader extends LitElement {
   private renderVoiceToolbarControl(): TemplateResult | typeof nothing {
     if (!voiceModeEnabled() || this.suppressVoiceControl) return nothing;
     ensureVoiceMicButtonLoaded();
-    return html`<scion-voice-mic-button></scion-voice-mic-button>`;
+    return html`<scion-voice-mic-button
+      ?suppress-stop=${this.isVoiceView()}
+    ></scion-voice-mic-button>`;
   }
 
   // =========================================================================

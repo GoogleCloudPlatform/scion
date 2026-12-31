@@ -25,7 +25,14 @@
 import { browserPath } from './navigation.js';
 import { samplesPerFrame, type AudioFormat } from './voice-protocol.js';
 
-export type VoiceAudioErrorCode = 'permission_denied' | 'unsupported_hardware' | 'worklet_failed';
+export type VoiceAudioErrorCode =
+  | 'permission_denied'
+  | 'unsupported_hardware'
+  | 'worklet_failed'
+  | 'output_suspended';
+
+/** Maximum time `ensureAudioContextWithWorklet` waits for a suspended `AudioContext.resume()`. */
+export const PLAYBACK_RESUME_TIMEOUT_MS = 1_500;
 
 export class VoiceAudioError extends Error {
   readonly code: VoiceAudioErrorCode;
@@ -664,6 +671,55 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     }
   }
 
+  private async awaitContextResume(ctx: AudioContext): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
+    const resumePromise = Promise.resolve(ctx.resume());
+    try {
+      await new Promise<void>((resolve, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          timer = null;
+          reject(
+            new VoiceAudioError(
+              'output_suspended',
+              'Audio playback is paused or blocked by the browser. Tap to resume audio.'
+            )
+          );
+        }, PLAYBACK_RESUME_TIMEOUT_MS);
+        void resumePromise.then(
+          () => {
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (!timedOut) resolve();
+          },
+          (err) => {
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (!timedOut) reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        );
+      });
+    } catch (err) {
+      // Silence late rejection if resume() fails after the timeout already rejected.
+      void resumePromise.catch(() => undefined);
+      if (err instanceof VoiceAudioError) throw err;
+      throw new VoiceAudioError(
+        'output_suspended',
+        `Audio playback could not resume: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    }
+  }
+
   private async ensureAudioContextWithWorklet(): Promise<AudioContext> {
     if (typeof AudioContext === 'undefined') {
       throw new VoiceAudioError(
@@ -679,17 +735,23 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
         void this.applySinkIdToContext(this.audioCtx, this.selectedSinkId);
       }
     }
-    if (needsResume(this.audioCtx)) {
-      await this.audioCtx.resume();
+    const ctx = this.audioCtx;
+    if (needsResume(ctx)) {
+      await this.awaitContextResume(ctx);
     }
-    if (!this.audioCtx.audioWorklet) {
+    if (this.audioCtx !== ctx || ctx.state !== 'running') {
+      throw new VoiceAudioError(
+        'output_suspended',
+        'Audio playback is paused or blocked by the browser. Tap to resume audio.'
+      );
+    }
+    if (!ctx.audioWorklet) {
       throw new VoiceAudioError(
         'unsupported_hardware',
         'This browser does not support AudioWorklet.'
       );
     }
     if (!this.workletLoadPromise) {
-      const ctx = this.audioCtx;
       this.workletLoadPromise = ctx.audioWorklet
         .addModule(resolveVoiceWorkletUrl())
         .catch((err) => {
@@ -701,6 +763,12 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
         });
     }
     await this.workletLoadPromise;
-    return this.audioCtx;
+    if (this.audioCtx !== ctx || ctx.state !== 'running') {
+      throw new VoiceAudioError(
+        'output_suspended',
+        'Audio playback is paused or blocked by the browser. Tap to resume audio.'
+      );
+    }
+    return ctx;
   }
 }
