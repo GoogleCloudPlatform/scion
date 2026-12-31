@@ -192,7 +192,7 @@ func TestPatchSecret_AllowAuthRefresh(t *testing.T) {
 		t.Errorf("expected Version unchanged (1), got %d", updated.Version)
 	}
 
-	// Create an environment secret and verify allowAuthRefresh=true is rejected (422).
+	// Create an environment secret and verify allowAuthRefresh=true is rejected (400 validation_error).
 	rec = doRequest(t, srv, http.MethodPut, "/api/v1/secrets/ENV_KEY", SetSecretRequest{
 		Value: base64.StdEncoding.EncodeToString([]byte("secret-val")),
 		Type:  "environment",
@@ -203,7 +203,7 @@ func TestPatchSecret_AllowAuthRefresh(t *testing.T) {
 	rec = doRequest(t, srv, http.MethodPatch, "/api/v1/secrets/ENV_KEY", PatchSecretRequest{
 		AllowAuthRefresh: &allow,
 	})
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Errorf("PATCH allowAuthRefresh=true on env secret expected 422, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("PATCH allowAuthRefresh=true on env secret expected 400, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
