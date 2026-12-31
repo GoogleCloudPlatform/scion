@@ -141,7 +141,7 @@ func (c *Client) Close() { c.http.CloseIdleConnections() }
 
 // Query returns the entries req selects, newest first. A limit that is not
 // positive means DefaultLimit, and it is capped at MaxLimit. Entries outside
-// the request's agent, project, participant or hub are dropped. An empty time
+// the request's log, agent, project, participant or hub are dropped. An empty time
 // range has no entries, and the adapter is not asked.
 func (c *Client) Query(ctx context.Context, req QueryRequest) ([]Entry, error) {
 	if req.Limit <= 0 {
@@ -154,7 +154,7 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) ([]Entry, error) {
 
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	if err := c.checkCapabilities(ctx, req.names(), false); err != nil {
+	if err := c.checkCapabilities(ctx, req.names()); err != nil {
 		return nil, err
 	}
 	resp, err := c.do(ctx, http.MethodPost, PathQuery, req)
@@ -190,12 +190,12 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) ([]Entry, error) {
 // errNoInsertID reports an entry without the ID viewers tell entries apart by.
 var errNoInsertID = errors.New("logqueryhttp: adapter returned an entry without insertId")
 
-// Tail streams new entries f selects. Entries outside f's agent, project,
-// participant or hub are dropped. The channel closes when the stream ends, ctx is
+// Tail streams new entries f selects. Entries outside f's log, agent,
+// project, participant or hub are dropped. The channel closes when the stream ends, ctx is
 // done or the returned function is called; the caller must call it.
 func (c *Client) Tail(ctx context.Context, f Filter) (<-chan Entry, func(), error) {
 	capsCtx, capsCancel := context.WithTimeout(ctx, c.timeout)
-	err := c.checkCapabilities(capsCtx, f.names(), true)
+	err := c.checkCapabilities(capsCtx, f.names())
 	capsCancel()
 	if err != nil {
 		return nil, nil, err
@@ -268,15 +268,14 @@ func readTail(ctx context.Context, body io.Reader, f Filter, ch chan<- Entry) er
 }
 
 // checkCapabilities returns an error unless the adapter supports the filters
-// in names, and tail if set. The capabilities are read again after
-// capabilitiesTTL, or after capabilitiesRetry when they do not cover the
-// request.
-func (c *Client) checkCapabilities(ctx context.Context, names []string, tail bool) error {
+// in names. The capabilities are read again after capabilitiesTTL, or after
+// capabilitiesRetry when they do not cover the request.
+func (c *Client) checkCapabilities(ctx context.Context, names []string) error {
 	c.mu.Lock()
 	caps, at := c.caps, c.capsAt
 	c.mu.Unlock()
 	if !at.IsZero() {
-		age, err := c.now().Sub(at), caps.check(names, tail)
+		age, err := c.now().Sub(at), caps.check(names)
 		if age < capabilitiesRetry || (err == nil && age < capabilitiesTTL) {
 			return err
 		}
@@ -294,7 +293,7 @@ func (c *Client) checkCapabilities(ctx context.Context, names []string, tail boo
 	c.mu.Lock()
 	c.caps, c.capsAt = caps, c.now()
 	c.mu.Unlock()
-	return caps.check(names, tail)
+	return caps.check(names)
 }
 
 // do sends a request with body as JSON (none when nil) and returns the

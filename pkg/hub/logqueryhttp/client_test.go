@@ -61,11 +61,11 @@ func (a *adapter) start(t *testing.T) *Client {
 }
 
 func fullCaps() Capabilities {
-	return Capabilities{Version: Version, Filters: allFilters, Features: []string{FeatureTail}}
+	return Capabilities{Version: Version, Filters: allFilters}
 }
 
 func entry(id string, labels map[string]string) Entry {
-	return Entry{Timestamp: time.Unix(1, 0).UTC(), Severity: "INFO", Message: id, InsertID: id, Labels: labels}
+	return Entry{Timestamp: time.Unix(1, 0).UTC(), Severity: "INFO", Message: id, InsertID: id, LogName: "scion-agents", Labels: labels}
 }
 
 func ids(entries []Entry) string {
@@ -131,27 +131,27 @@ func TestQuery_RequestAndScope(t *testing.T) {
 	}
 }
 
+// TestFilterPermits covers what the conformance cases do not.
 func TestFilterPermits(t *testing.T) {
-	sent := entry("m", map[string]string{"sender_id": "u1", "recipient_id": "a1"})
+	msg := func(labels map[string]string) Entry { return Entry{LogName: "scion-messages", Labels: labels} }
+	sent := msg(map[string]string{"sender": "user:u", "sender_id": "u1", "recipient_id": "a1"})
+	messages := Filter{Log: "scion-messages"}
 	for name, tc := range map[string]struct {
 		f    Filter
 		e    Entry
 		want bool
 	}{
-		"no scope":                          {Filter{Search: "x"}, sent, true},
-		"message agent as recipient":        {Filter{Log: "scion-messages", AgentID: "a1"}, sent, true},
-		"message agent as sender":           {Filter{Log: "scion-messages", AgentID: "u1"}, sent, true},
-		"message of another agent":          {Filter{Log: "scion-messages", AgentID: "a2"}, sent, false},
-		"agent_id is not a message party":   {Filter{Log: "scion-messages", AgentID: "a2"}, entry("m", map[string]string{"agent_id": "a2"}), false},
-		"a party is not agent_id elsewhere": {Filter{AgentID: "a1"}, sent, false},
-		"participant":                       {Filter{ParticipantID: "u1"}, sent, true},
-		"other participant":                 {Filter{Log: "scion-messages", AgentID: "a1", ParticipantID: "u2"}, sent, false},
-		"message log is not an agent log":   {Filter{AgentID: "a1"}, Entry{LogName: "projects/p/logs/scion-messages", Labels: map[string]string{"agent_id": "a1"}}, false},
-		"agent log":                         {Filter{AgentID: "a1"}, Entry{LogName: "scion-agents", Labels: map[string]string{"agent_id": "a1"}}, true},
-		"hub":                               {Filter{Hub: "h1"}, entry("h", map[string]string{"hub": "h1"}), true},
-		"other hub":                         {Filter{Hub: "h1"}, entry("h", map[string]string{"hub": "h2"}), false},
-		"no hub label":                      {Filter{Hub: "h1"}, sent, false},
-		"participant on any log":            {Filter{ParticipantID: "u2"}, entry("s", map[string]string{"agent_id": "u2"}), false},
+		"message":                         {messages, sent, true},
+		"message with only a recipient":   {messages, msg(map[string]string{"recipient": "agent:a"}), true},
+		"message with an unknown kind":    {messages, msg(map[string]string{"sender": "user:u", "log_kind": "message"}), true},
+		"message event":                   {messages, msg(map[string]string{"sender": "user:u", "log_kind": "event"}), false},
+		"message without a party":         {messages, msg(map[string]string{"sender_id": "u1"}), false},
+		"events show without a log":       {Filter{}, msg(map[string]string{"log_kind": "event"}), true},
+		"agent_id is not a message party": {Filter{Log: "scion-messages", AgentID: "a2"}, msg(map[string]string{"sender": "user:u", "agent_id": "a2"}), false},
+		"log name is not a path":          {Filter{}, Entry{LogName: "projects/p/logs/scion-agents"}, false},
+		"log name is case-sensitive":      {Filter{}, Entry{LogName: "Scion-Agents"}, false},
+		"no log name":                     {Filter{}, Entry{}, false},
+		"no hub label":                    {Filter{Hub: "h1"}, sent, false},
 	} {
 		if got := tc.f.permits(tc.e); got != tc.want {
 			t.Errorf("%s: permits = %v, want %v", name, got, tc.want)
@@ -195,7 +195,7 @@ func TestCapabilities(t *testing.T) {
 	if _, err := c.Query(ctx, QueryRequest{Filter: Filter{AgentID: "a", ParticipantID: "u"}}); !errors.Is(err, ErrUnsupportedFilter) || !strings.Contains(err.Error(), "participantId") {
 		t.Errorf("unsupported filter: err = %v", err)
 	}
-	if _, _, err := c.Tail(ctx, Filter{AgentID: "a"}); !errors.Is(err, ErrTailUnsupported) {
+	if _, _, err := c.Tail(ctx, Filter{ParticipantID: "u"}); !errors.Is(err, ErrUnsupportedFilter) {
 		t.Errorf("tail: err = %v", err)
 	}
 	if _, err := c.Query(ctx, QueryRequest{Filter: Filter{AgentID: "a"}}); err != nil {
@@ -210,17 +210,6 @@ func TestCapabilities(t *testing.T) {
 	now = now.Add(capabilitiesRetry)
 	if _, err := c.Query(ctx, QueryRequest{Filter: Filter{ParticipantID: "u"}}); err != nil {
 		t.Errorf("after upgrade: %v", err)
-	}
-	// So is one that adds a feature.
-	a.caps = Capabilities{Version: Version, Filters: allFilters}
-	now = now.Add(capabilitiesTTL)
-	if _, _, err := c.Tail(ctx, Filter{}); !errors.Is(err, ErrTailUnsupported) {
-		t.Errorf("tail after the feature was removed: err = %v", err)
-	}
-	a.caps = fullCaps()
-	now = now.Add(capabilitiesRetry)
-	if err := c.checkCapabilities(ctx, nil, true); err != nil {
-		t.Errorf("tail after upgrade: %v", err)
 	}
 	calls := a.capsCalls
 	now = now.Add(capabilitiesTTL)
@@ -271,7 +260,7 @@ func TestTail_OpeningIsBounded(t *testing.T) {
 				http.DefaultTransport = rt
 				c := (&adapter{caps: fullCaps(), handle: handle}).start(t)
 				// Read the capabilities before the timeout is shortened.
-				if err := c.checkCapabilities(context.Background(), nil, true); err != nil {
+				if err := c.checkCapabilities(context.Background(), nil); err != nil {
 					t.Fatal(err)
 				}
 				c.timeout = 100 * time.Millisecond
@@ -296,7 +285,7 @@ func TestTail_OutlivesOpeningTimeout(t *testing.T) {
 	c := (&adapter{caps: fullCaps(), handle: func(w http.ResponseWriter, _ *http.Request) {
 		w.(http.Flusher).Flush()
 		time.Sleep(2 * timeout)
-		_ = json.NewEncoder(w).Encode(TailLine{Entry: &Entry{InsertID: "late"}})
+		_ = json.NewEncoder(w).Encode(TailLine{Entry: &Entry{InsertID: "late", LogName: "scion-agents"}})
 	}}).start(t)
 	c.timeout = timeout
 	ch, stop, err := c.Tail(context.Background(), Filter{})
@@ -395,7 +384,7 @@ func TestTail(t *testing.T) {
 func TestTail_EndsOnBadLine(t *testing.T) {
 	for _, bad := range []string{`{"error":{"code":"backend","message":"down"}}`, `{}`, `nope`, `{"entry":{"message":"no id"}}`} {
 		a := &adapter{caps: fullCaps(), handle: func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = fmt.Fprintf(w, "{\"entry\":{\"insertId\":\"1\"}}\n%s\n{\"entry\":{\"insertId\":\"2\"}}\n", bad)
+			_, _ = fmt.Fprintf(w, "{\"entry\":{\"insertId\":\"1\",\"logName\":\"scion-agents\"}}\n%s\n{\"entry\":{\"insertId\":\"2\",\"logName\":\"scion-agents\"}}\n", bad)
 		}}
 		ch, stop, err := a.start(t).Tail(context.Background(), Filter{})
 		if err != nil {

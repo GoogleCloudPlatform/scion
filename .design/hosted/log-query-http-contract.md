@@ -8,6 +8,14 @@ from an *adapter*: an HTTP service outside the hub that queries one log
 backend. The hub's client is `pkg/hub/logqueryhttp`; its Go types are the
 reference for the JSON.
 
+An adapter can be written in any language. `pkg/hub/logqueryhttp/conformance/v1`
+holds the JSON Schema of the bodies and examples to check an adapter against:
+entries, requests, and what each request must return. The hub's tests run on
+the same files.
+
+All three endpoints below are required: the viewers show both history and new
+entries.
+
 ## Configuration
 
 | Variable | Meaning |
@@ -31,12 +39,12 @@ error response.
 ### `GET /v1/capabilities`
 
 ```json
-{"version": 1, "filters": ["log", "agentId", "participantId"], "features": ["tail"]}
+{"version": 1, "filters": ["log", "agentId", "participantId"]}
 ```
 
 `filters` lists the supported filters by field name, `since` and `until`
 included. The hub refuses another version, and refuses a request that needs a
-filter or feature not listed. It reuses the response for up to five minutes,
+filter not listed. It reuses the response for up to five minutes,
 or 10 seconds for a request the response does not cover.
 
 ### `POST /v1/query`
@@ -45,7 +53,11 @@ The body is a filter plus `since` (inclusive), `until` (exclusive), both
 RFC 3339, and `limit` (always sent, 1 to 1000). Without `since`, the adapter
 looks back at least 24 hours. The response is `{"entries": [...]}`, newest
 first. The hub does not send a range in which `since` is not before `until`.
-There is no paging: a client reads older entries with `until`.
+
+There is no paging in version 1: the viewers show recent history, not a
+complete one. A client can read further back with `until`, but it is exclusive,
+so when more entries than `limit` share a timestamp, the rest cannot be
+reached.
 
 ### `POST /v1/tail`
 
@@ -77,31 +89,60 @@ know, with status 400. It never ignores one.
 
 ## Entry
 
-The JSON shape of `CloudLogEntry` (`pkg/hub/logquery.go`).
+The JSON shape of `CloudLogEntry` (`pkg/hub/logquery.go`). `timestamp`,
+`severity`, `message`, `insertId` and `logName` are required.
 
 - `insertId` is required, unique, and the same each time the entry is read:
   viewers drop duplicates by it.
 - `labels` carries identities as `agent_id`, `project_id`, `broker_id`,
-  `sender_id`, `recipient_id`, and the hub's name as `hub`, whatever the
+  `sender`, `sender_id`, `recipient`, `recipient_id`, the message log's
+  `log_kind`, and the hub's name as `hub`, whatever the
   backend calls them. On the agent
   log they come from the identity the telemetry pipeline stamps
   (`scion.agent.id` and the like), never from an attribute the harness set.
-- `logName` contains the log's name, and `jsonPayload.subsystem` the
-  subsystem: the hub derives the source shown in Admin Diagnostics from them.
+- `logName` is exactly one of the four names in the `log` row above, not a
+  path or another name the backend uses for it. `jsonPayload.subsystem` is the
+  subsystem. The hub derives the source shown in Admin Diagnostics from them.
 
 ## Authorization
 
-The hub decides who may read what and expresses it as filters. `agentId`,
-`projectId` and `participantId` are therefore access constraints, and `hub`
-keeps hubs that share a backend apart. The hub checks every returned entry
-against these four, by the labels above, and drops an entry that does not
-match or lacks the label.
+The hub decides who may read what and expresses it as filters. `log`,
+`agentId`, `projectId` and `participantId` are therefore access constraints,
+and `hub` keeps hubs that share a backend apart. The hub checks every entry of
+a query or a tail against these five, and drops an entry that does not match or
+lacks the label. It also drops:
+
+- an entry whose `logName` is missing or not one of the four names;
+- with `log: scion-messages`, an entry that is not a message record, as defined
+  under Filter.
 
 Reading an agent's logs does not include reading its messages. With `agentId`
-and without `log: scion-messages`, the hub also drops entries whose `logName`
-contains `scion-messages`: delivery events there can carry both an `agent_id`
+and without `log: scion-messages`, the hub also drops the entries of
+`scion-messages`: delivery events there can carry both an `agent_id`
 label and the message text.
 
-## Open questions
+### Who can write identity labels
 
-- Where the Loki adapter lives: `extras/` or a separate repository.
+The hub drops an entry with the wrong label. It cannot tell a forged label from
+a real one, so an adapter is only as trustworthy as write access to its
+backend. When deploying one:
+
+- Give write access only to the hub, the brokers and the agents' telemetry
+  pipeline, or a collector in front of the backend.
+- The hub and the brokers write the server, message and artifact logs, with
+  their labels. The pipeline (`sciontool`) writes the agent log: it stamps the
+  agent's identity, the hub and the log name, and drops attributes a harness
+  sends under those names.
+- An agent's container holds the headers of its log destination
+  (`telemetry.cloud.logs`), so a process there can bypass the pipeline and
+  write any record. Where agents are not trusted, keep the backend's
+  credentials out of the container: point agents at a collector that sets the
+  log name and the hub itself. For the collector to vouch for the agent's
+  identity too, each agent needs its own credential there.
+- An adapter reads identities only from the attributes Scion stamps, never from
+  the text of an entry.
+
+## Where adapters live
+
+Adapters live outside this repository, the Loki adapter included. The contract,
+its schema and the conformance files stay here.

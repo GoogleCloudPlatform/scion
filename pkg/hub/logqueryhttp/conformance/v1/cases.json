@@ -1,0 +1,44 @@
+{
+  "entries": [
+    {"timestamp": "2026-01-01T00:00:01Z", "severity": "INFO", "message": "message", "insertId": "msg-u1-a1", "labels": {"hub": "h1", "project_id": "p1", "sender": "u1", "sender_id": "u1", "recipient": "a1", "recipient_id": "a1"}, "logName": "scion-messages"},
+    {"timestamp": "2026-01-01T00:00:02Z", "severity": "INFO", "message": "message", "insertId": "msg-a1-u1", "labels": {"hub": "h1", "project_id": "p1", "sender": "a1", "sender_id": "a1", "recipient": "u1", "recipient_id": "u1"}, "logName": "scion-messages"},
+    {"timestamp": "2026-01-01T00:00:03Z", "severity": "INFO", "message": "message", "insertId": "msg-a1-u2", "labels": {"hub": "h1", "project_id": "p1", "sender": "a1", "sender_id": "a1", "recipient": "u2", "recipient_id": "u2"}, "logName": "scion-messages"},
+    {"timestamp": "2026-01-01T00:00:04Z", "severity": "INFO", "message": "message", "insertId": "msg-u1-a2", "labels": {"hub": "h1", "project_id": "p1", "sender": "u1", "sender_id": "u1", "recipient": "a2", "recipient_id": "a2"}, "logName": "scion-messages"},
+    {"timestamp": "2026-01-01T00:00:05Z", "severity": "INFO", "message": "message", "insertId": "msg-other-project", "labels": {"hub": "h1", "project_id": "p2", "sender": "u1", "sender_id": "u1", "recipient": "a1", "recipient_id": "a1"}, "logName": "scion-messages"},
+    {"timestamp": "2026-01-01T00:00:06Z", "severity": "INFO", "message": "message", "insertId": "msg-other-hub", "labels": {"hub": "h2", "project_id": "p1", "sender": "u1", "sender_id": "u1", "recipient": "a1", "recipient_id": "a1"}, "logName": "scion-messages"},
+    {"timestamp": "2026-01-01T00:00:07Z", "severity": "INFO", "message": "delivered", "insertId": "event-with-parties", "labels": {"hub": "h1", "project_id": "p1", "sender": "u1", "sender_id": "u1", "recipient": "a1", "recipient_id": "a1", "log_kind": "event", "agent_id": "a1"}, "logName": "scion-messages"},
+    {"timestamp": "2026-01-01T00:00:08Z", "severity": "INFO", "message": "agent started", "insertId": "event-without-parties", "labels": {"hub": "h1", "project_id": "p1", "agent_id": "a1", "sender_id": "u1", "recipient_id": "a1"}, "logName": "scion-messages"},
+    {"timestamp": "2026-01-01T00:00:09Z", "severity": "WARNING", "message": "request", "insertId": "server-with-message-labels", "labels": {"hub": "h1", "project_id": "p1", "agent_id": "a1", "sender": "u1", "sender_id": "u1", "recipient": "a1", "recipient_id": "a1"}, "logName": "scion-server", "jsonPayload": {"subsystem": "hub.http"}},
+    {"timestamp": "2026-01-01T00:00:10Z", "severity": "ERROR", "message": "Copied 100% of a_b", "insertId": "server-hub", "labels": {"hub": "h1", "project_id": "p1", "agent_id": "a1"}, "logName": "scion-server", "jsonPayload": {"subsystem": "hub.scheduler"}},
+    {"timestamp": "2026-01-01T00:00:11Z", "severity": "INFO", "message": "copied 1000 of aXb", "insertId": "server-broker", "labels": {"hub": "h1", "project_id": "p1", "broker_id": "b1"}, "logName": "scion-server", "jsonPayload": {"subsystem": "broker.runtime"}},
+    {"timestamp": "2026-01-01T00:00:12Z", "severity": "DEBUG", "message": "tool call", "insertId": "agent-a1", "labels": {"hub": "h1", "project_id": "p1", "agent_id": "a1", "broker_id": "b1"}, "logName": "scion-agents"},
+    {"timestamp": "2026-01-01T00:00:13Z", "severity": "CRITICAL", "message": "tool call", "insertId": "agent-a2", "labels": {"hub": "h1", "project_id": "p1", "agent_id": "a2", "broker_id": "b2"}, "logName": "scion-agents"},
+    {"timestamp": "2026-01-01T00:00:14Z", "severity": "INFO", "message": "artifact read", "insertId": "artifact-a1", "labels": {"hub": "h1", "project_id": "p1", "agent_id": "a1"}, "logName": "scion-artifacts"},
+    {"timestamp": "2026-01-01T00:00:15Z", "severity": "INFO", "message": "GET /", "insertId": "unknown-log", "labels": {"hub": "h1", "project_id": "p1", "agent_id": "a1", "sender": "u1", "sender_id": "u1", "recipient": "a1", "recipient_id": "a1"}, "logName": "scion_request_log"},
+    {"timestamp": "2026-01-01T00:00:16Z", "severity": "INFO", "message": "no log name", "insertId": "missing-log", "labels": {"hub": "h1", "project_id": "p1", "agent_id": "a1", "sender": "u1", "sender_id": "u1", "recipient": "a1", "recipient_id": "a1"}}
+  ],
+  "cases": [
+    {"name": "agent messages of a user without full history", "request": {"log": "scion-messages", "agentId": "a1", "projectId": "p1", "hub": "h1", "participantId": "u1", "limit": 100}, "want": ["msg-a1-u1", "msg-u1-a1"], "hubEnforced": true},
+    {"name": "agent messages with full history", "request": {"log": "scion-messages", "agentId": "a1", "projectId": "p1", "hub": "h1", "limit": 100}, "want": ["msg-a1-u2", "msg-a1-u1", "msg-u1-a1"], "hubEnforced": true},
+    {"name": "project messages", "request": {"log": "scion-messages", "projectId": "p1", "hub": "h1", "limit": 100}, "want": ["msg-u1-a2", "msg-a1-u2", "msg-a1-u1", "msg-u1-a1"], "hubEnforced": true},
+    {"name": "agent logs leave out the message log", "request": {"agentId": "a1", "projectId": "p1", "hub": "h1", "limit": 100}, "want": ["artifact-a1", "agent-a1", "server-hub", "server-with-message-labels"], "hubEnforced": true},
+    {"name": "agent log only", "request": {"log": "scion-agents", "agentId": "a1", "projectId": "p1", "hub": "h1", "limit": 100}, "want": ["agent-a1"], "hubEnforced": true},
+    {"name": "server log", "request": {"log": "scion-server", "hub": "h1", "limit": 100}, "want": ["server-broker", "server-hub", "server-with-message-labels"], "hubEnforced": true},
+    {"name": "participant on any log", "request": {"participantId": "u1", "projectId": "p1", "hub": "h1", "limit": 100}, "want": ["server-with-message-labels", "event-without-parties", "event-with-parties", "msg-u1-a2", "msg-a1-u1", "msg-u1-a1"], "hubEnforced": true},
+    {"name": "every Scion log of a hub", "request": {"hub": "h1", "limit": 100}, "want": ["artifact-a1", "agent-a2", "agent-a1", "server-broker", "server-hub", "server-with-message-labels", "event-without-parties", "event-with-parties", "msg-other-project", "msg-u1-a2", "msg-a1-u2", "msg-a1-u1", "msg-u1-a1"], "hubEnforced": true},
+    {"name": "broker", "request": {"brokerId": "b1", "limit": 100}, "want": ["agent-a1", "server-broker"], "hubEnforced": false},
+    {"name": "source hub", "request": {"sources": ["hub"], "limit": 100}, "want": ["server-hub", "server-with-message-labels"], "hubEnforced": false},
+    {"name": "sources broker and artifacts", "request": {"sources": ["broker", "artifacts"], "limit": 100}, "want": ["artifact-a1", "server-broker"], "hubEnforced": false},
+    {"name": "minimum severity", "request": {"minSeverity": "WARNING", "limit": 100}, "want": ["agent-a2", "server-hub", "server-with-message-labels"], "hubEnforced": false},
+    {"name": "search ignores case", "request": {"search": "COPIED", "limit": 100}, "want": ["server-broker", "server-hub"], "hubEnforced": false},
+    {"name": "search is literal", "request": {"search": "100% of a_b", "limit": 100}, "want": ["server-hub"], "hubEnforced": false},
+    {"name": "since is inclusive and until exclusive", "request": {"since": "2026-01-01T00:00:10Z", "until": "2026-01-01T00:00:13Z", "limit": 100}, "want": ["agent-a1", "server-broker", "server-hub"], "hubEnforced": false},
+    {"name": "limit keeps the newest", "request": {"hub": "h1", "limit": 2}, "want": ["artifact-a1", "agent-a2"], "hubEnforced": false}
+  ],
+  "refused": [
+    {"name": "unknown field", "request": {"projcetId": "p1", "limit": 100}},
+    {"name": "unknown log", "request": {"log": "scion_request_log", "limit": 100}},
+    {"name": "unknown source", "request": {"sources": ["proxy"], "limit": 100}},
+    {"name": "unknown severity", "request": {"minSeverity": "LOUD", "limit": 100}}
+  ]
+}

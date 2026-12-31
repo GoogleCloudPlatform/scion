@@ -22,14 +22,17 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/logqueryhttp"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // TestLogQueryAdapter_GatedByExperiment checks that the log endpoints read
@@ -56,7 +59,7 @@ func TestLogQueryAdapter_GatedByExperiment(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(logqueryhttp.QueryResponse{Entries: []logqueryhttp.Entry{
 			{InsertID: "mine", Message: "m", LogName: "scion-agents", Labels: map[string]string{"agent_id": agent.ID, "project_id": agent.ProjectID},
 				SourceLocation: &logqueryhttp.SourceLocation{File: "f.go"}},
-			{InsertID: "theirs", Message: "t", Labels: map[string]string{"agent_id": "someone-else"}},
+			{InsertID: "theirs", Message: "t", LogName: "scion-agents", Labels: map[string]string{"agent_id": "someone-else"}},
 		}})
 	}))
 	defer stub.Close()
@@ -126,14 +129,13 @@ func TestLogQueryAdapter_GatedByExperiment(t *testing.T) {
 func TestLogQueryAdapter_StreamsAndMessages(t *testing.T) {
 	srv, s := testServer(t)
 	agent := createTestAgent(t, s)
-	labels := map[string]string{"agent_id": agent.ID, "project_id": agent.ProjectID, "recipient_id": agent.ID, "hub": srv.config.HubName}
+	labels := map[string]string{"agent_id": agent.ID, "project_id": agent.ProjectID, "recipient": "agent:" + agent.Slug, "recipient_id": agent.ID, "hub": srv.config.HubName}
 
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == logqueryhttp.PathCapabilities {
 			_ = json.NewEncoder(w).Encode(logqueryhttp.Capabilities{
-				Version:  logqueryhttp.Version,
-				Filters:  []string{"log", "agentId", "projectId", "participantId", "hub"},
-				Features: []string{logqueryhttp.FeatureTail},
+				Version: logqueryhttp.Version,
+				Filters: []string{"log", "agentId", "projectId", "participantId", "hub"},
 			})
 			return
 		}
@@ -180,6 +182,87 @@ func TestLogQueryAdapter_StreamsAndMessages(t *testing.T) {
 				t.Errorf("response has another agent's entry: %s", body)
 			}
 		})
+	}
+}
+
+// TestLogQueryAdapter_MessageScope reads messages from an adapter that
+// ignores every filter: a user without full history sees only their own
+// messages, and neither view shows another log's, project's or hub's rows.
+func TestLogQueryAdapter_MessageScope(t *testing.T) {
+	srv, s, alice, bob, agentID := setupMessagePrivacyTest(t)
+	agent, err := s.GetAgent(t.Context(), agentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.config.HubName = "hub-under-test"
+	row := func(id, logName, from, to string, extra map[string]string) logqueryhttp.Entry {
+		labels := map[string]string{"sender": from, "sender_id": from, "recipient": to, "recipient_id": to,
+			"agent_id": agentID, "project_id": agent.ProjectID, "hub": srv.config.HubName}
+		maps.Copy(labels, extra)
+		return logqueryhttp.Entry{InsertID: id, Message: id, LogName: logName, Labels: labels}
+	}
+	const messages = "scion-messages"
+	rows := []logqueryhttp.Entry{
+		row("agent-to-bob", messages, agentID, bob.ID, nil),
+		row("bob-to-agent", messages, bob.ID, agentID, nil),
+		row("agent-to-alice", messages, agentID, alice.ID, nil),
+		row("event", messages, bob.ID, agentID, map[string]string{"log_kind": "event"}),
+		row("other-project", messages, bob.ID, agentID, map[string]string{"project_id": "other"}),
+		row("other-hub", messages, bob.ID, agentID, map[string]string{"hub": "other"}),
+		row("wrong-log", "scion-server", bob.ID, agentID, nil),
+		row("no-log", "", bob.ID, agentID, nil),
+	}
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case logqueryhttp.PathCapabilities:
+			_ = json.NewEncoder(w).Encode(logqueryhttp.Capabilities{
+				Version: logqueryhttp.Version,
+				Filters: []string{"log", "agentId", "projectId", "participantId", "hub"},
+			})
+		case logqueryhttp.PathQuery:
+			_ = json.NewEncoder(w).Encode(logqueryhttp.QueryResponse{Entries: rows})
+		default:
+			for _, e := range rows {
+				_ = json.NewEncoder(w).Encode(logqueryhttp.TailLine{Entry: &e})
+			}
+		}
+	}))
+	defer stub.Close()
+	srv.logQueryAdapter = newLogQueryAdapter(logqueryhttp.Config{URL: stub.URL, Token: "t"})
+	setExperimentOverrides(t, srv, map[string]bool{experiments.LogQueryHTTP: true})
+
+	agentPath := "/api/v1/agents/" + agentID + "/message-logs"
+	projectPath := "/api/v1/projects/" + agent.ProjectID + "/message-logs"
+	for name, tc := range map[string]struct {
+		user *store.User
+		path string
+		want []string
+	}{
+		"member, agent": {bob, agentPath, []string{"agent-to-bob", "bob-to-agent"}},
+		"owner, agent":  {alice, agentPath, []string{"agent-to-bob", "bob-to-agent", "agent-to-alice"}},
+		"project":       {alice, projectPath, []string{"agent-to-bob", "bob-to-agent", "agent-to-alice"}},
+	} {
+		for _, suffix := range []string{"", "/stream"} {
+			t.Run(name+suffix, func(t *testing.T) {
+				tok, _, _, err := srv.userTokenService.GenerateTokenPair(tc.user.ID, tc.user.Email, tc.user.DisplayName, tc.user.Role, ClientTypeWeb)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest(http.MethodGet, tc.path+suffix, nil)
+				req.Header.Set("Authorization", "Bearer "+tok)
+				w := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(w, req)
+				if w.Code != http.StatusOK {
+					t.Fatalf("response = %d %s", w.Code, w.Body.String())
+				}
+				for _, e := range rows {
+					got := strings.Contains(w.Body.String(), `"insertId":"`+e.InsertID+`"`)
+					if want := slices.Contains(tc.want, e.InsertID); got != want {
+						t.Errorf("%s shown = %v, want %v", e.InsertID, got, want)
+					}
+				}
+			})
+		}
 	}
 }
 

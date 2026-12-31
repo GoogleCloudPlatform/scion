@@ -16,14 +16,14 @@
 // (GoogleCloudPlatform/scion#7833): the wire types and the client the hub
 // reads logs with. Each log backend is an adapter that serves the contract
 // outside the hub. The contract is described in
-// .design/hosted/log-query-http-contract.md.
+// .design/hosted/log-query-http-contract.md; conformance/v1 holds its JSON
+// Schema and the examples adapters are checked against.
 package logqueryhttp
 
 import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
@@ -40,10 +40,6 @@ const (
 	PathTail         = "/v1/tail"
 )
 
-// FeatureTail is the Capabilities.Features value of an adapter that serves
-// PathTail.
-const FeatureTail = "tail"
-
 // Limits on QueryRequest.Limit. The client always sends an explicit limit.
 const (
 	DefaultLimit = 200
@@ -56,8 +52,6 @@ type Capabilities struct {
 	// Filters lists the supported filters by their JSON field name, for
 	// example "agentId".
 	Filters []string `json:"filters"`
-	// Features lists the supported optional features, for example "tail".
-	Features []string `json:"features,omitempty"`
 }
 
 // Filter selects log entries. It is the body of POST /v1/tail. Clauses are
@@ -117,7 +111,7 @@ type ErrorBody struct {
 
 // Entry is one log entry, in the JSON shape of the hub's CloudLogEntry.
 // Labels carry identities under their canonical names (agent_id,
-// project_id, broker_id, sender_id, recipient_id, hub).
+// project_id, broker_id, sender, sender_id, recipient, recipient_id, hub).
 type Entry struct {
 	Timestamp      time.Time              `json:"timestamp"`
 	Severity       string                 `json:"severity"`
@@ -127,7 +121,9 @@ type Entry struct {
 	JSONPayload    map[string]interface{} `json:"jsonPayload,omitempty"`
 	InsertID       string                 `json:"insertId"`
 	SourceLocation *SourceLocation        `json:"sourceLocation,omitempty"`
-	LogName        string                 `json:"logName,omitempty"`
+	// LogName is the exact name of one of the four Scion logs, as in
+	// Filter.Log.
+	LogName string `json:"logName"`
 }
 
 // SourceLocation is the source code location of an entry.
@@ -170,14 +166,23 @@ func (r QueryRequest) names() []string {
 	return out
 }
 
+// scionLogs are the names Entry.LogName and Filter.Log can have.
+var scionLogs = []string{logging.ServerLogID, logging.AgentLogID, logging.MessageLogID, logging.ArtifactLogID}
+
 // labelHub is the label that names the hub an entry comes from.
 const labelHub = "hub"
 
 // permits reports whether e satisfies the filters that limit what the
-// caller may read: agent, project, participant and hub. The hub applies it to
-// every entry an adapter returns, so an adapter that gets one of them wrong
-// shows too little rather than another caller's logs.
+// caller may read: log, agent, project, participant and hub. The hub applies
+// it to every entry an adapter returns, so an adapter that gets one of them
+// wrong shows too little rather than another caller's logs.
 func (f Filter) permits(e Entry) bool {
+	if !slices.Contains(scionLogs, e.LogName) || (f.Log != "" && e.LogName != f.Log) {
+		return false
+	}
+	if f.Log == logging.MessageLogID && !isMessageRecord(e) {
+		return false
+	}
 	party := func(id string) bool {
 		return e.Labels[logging.AttrSenderID] == id || e.Labels[logging.AttrRecipientID] == id
 	}
@@ -186,7 +191,7 @@ func (f Filter) permits(e Entry) bool {
 			if !party(f.AgentID) {
 				return false
 			}
-		} else if e.Labels[logging.AttrAgentID] != f.AgentID || strings.Contains(e.LogName, logging.MessageLogID) {
+		} else if e.Labels[logging.AttrAgentID] != f.AgentID || e.LogName == logging.MessageLogID {
 			// Reading an agent's logs does not include its messages, and
 			// message log entries can carry both an agent_id label and the
 			// message text.
@@ -202,9 +207,16 @@ func (f Filter) permits(e Entry) bool {
 	return f.ParticipantID == "" || party(f.ParticipantID)
 }
 
+// isMessageRecord reports whether an entry of the message log is a message,
+// not a lifecycle or delivery event.
+func isMessageRecord(e Entry) bool {
+	return e.Labels[logging.AttrLogKind] != logging.LogKindEvent &&
+		(e.Labels[logging.AttrSender] != "" || e.Labels[logging.AttrRecipient] != "")
+}
+
 // check returns an error unless c speaks this contract version and supports
-// every filter in names, and the tail feature if tail is set.
-func (c Capabilities) check(names []string, tail bool) error {
+// every filter in names.
+func (c Capabilities) check(names []string) error {
 	if c.Version != Version {
 		return fmt.Errorf("logqueryhttp: adapter speaks contract version %d, want %d", c.Version, Version)
 	}
@@ -213,14 +225,9 @@ func (c Capabilities) check(names []string, tail bool) error {
 			return fmt.Errorf("%w: %s", ErrUnsupportedFilter, name)
 		}
 	}
-	if tail && !slices.Contains(c.Features, FeatureTail) {
-		return ErrTailUnsupported
-	}
 	return nil
 }
 
-// Errors for requests the adapter does not support.
-var (
-	ErrUnsupportedFilter = errors.New("logqueryhttp: the adapter does not support a filter")
-	ErrTailUnsupported   = errors.New("logqueryhttp: the adapter does not support tail")
-)
+// ErrUnsupportedFilter reports a request with a filter the adapter does not
+// support.
+var ErrUnsupportedFilter = errors.New("logqueryhttp: the adapter does not support a filter")
