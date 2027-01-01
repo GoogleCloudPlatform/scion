@@ -1275,6 +1275,58 @@ func TestJiraLinksAPI_SiteDisconnectCleansUpWebhookSecrets(t *testing.T) {
 		assertSecretsDeleted(t, srv, s)
 	})
 
+	t.Run("force_delete_error_instructs_force_retry_and_recovers", func(t *testing.T) {
+		srv, s := testServer(t)
+		fb := &jiraDisconnectFaultSecretBackend{
+			SecretBackend: secret.NewLocalBackendWithCipher(s, srv.HubID(), srv.cipher),
+		}
+		srv.SetSecretBackend(fb)
+		_, ts := newJiraLinksFakeAtlassian(t)
+		srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+		_, asaRW, _, projA, _ := seedJiraLinksFixture(t, srv, s)
+		ctx := context.Background()
+
+		// Link projA so disconnecting (and retrying after a failed sweep) requires ?force=true.
+		assignRec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+			"service_account_id": asaRW.ID,
+			"access_level":       "read_write",
+		})
+		require.Equal(t, http.StatusOK, assignRec.Code, assignRec.Body.String())
+
+		prevVal, curVal := rotateTwice(t, srv)
+
+		fb.mu.Lock()
+		fb.failDeleteFn = func(name string) error {
+			if name == JiraSecretWebhookSecret {
+				return errors.New("simulated secret backend outage")
+			}
+			return nil
+		}
+		fb.mu.Unlock()
+
+		// Forced disconnect succeeds on config but fails secret cleanup -> 500
+		// instructing the operator to retry with ?force=true.
+		rec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira?force=true", nil)
+		require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "DELETE /api/v1/jira?force=true")
+		assert.NotContains(t, rec.Body.String(), prevVal, "response must not leak previous secret")
+		assert.NotContains(t, rec.Body.String(), curVal, "response must not leak current secret")
+
+		_, err := s.GetSecret(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, srv.HubID())
+		assert.ErrorIs(t, err, store.ErrNotFound, "second secret should still be deleted when first fails")
+		_, err = s.GetSecret(ctx, JiraSecretWebhookSecret, store.ScopeHub, srv.HubID())
+		require.NoError(t, err, "failed secret should still exist until retry")
+
+		// Clear fault and follow the returned ?force=true retry instruction -> 204 and clean.
+		fb.mu.Lock()
+		fb.failDeleteFn = nil
+		fb.mu.Unlock()
+
+		retryRec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira?force=true", nil)
+		require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
+		assertSecretsDeleted(t, srv, s)
+	})
+
 	t.Run("non_internal_user_secret_preserved", func(t *testing.T) {
 		srv, s := testServer(t)
 		srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.HubID(), srv.cipher))

@@ -112,13 +112,17 @@ func (s *Server) handleDeleteJira(w http.ResponseWriter, r *http.Request) {
 				TargetID:      s.hubID,
 				BeforeSummary: string(beforeSummary),
 			})
-			slog.Error("Jira Cloud site disconnected, but failed to delete webhook secrets; retry DELETE /api/v1/jira to clean up",
+			retryTarget := "DELETE /api/v1/jira"
+			if force {
+				retryTarget = "DELETE /api/v1/jira?force=true"
+			}
+			slog.Error("Jira Cloud site disconnected, but failed to delete webhook secrets; retry "+retryTarget+" to clean up",
 				"user", userID,
 				"force", force,
 				"error", cleanupErr.err,
 			)
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-				"Jira Cloud site was disconnected, but failed to delete stored webhook secrets; retry DELETE /api/v1/jira to clean up", nil)
+				"Jira Cloud site was disconnected, but failed to delete stored webhook secrets; retry "+retryTarget+" to clean up", nil)
 			return
 		}
 		if errors.Is(err, ErrJiraSiteHasLinks) {
