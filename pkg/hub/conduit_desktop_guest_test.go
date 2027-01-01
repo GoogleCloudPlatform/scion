@@ -61,7 +61,17 @@ func setConduitAndDesktopsExperiments(t *testing.T, srv *Server, desktopsOn bool
 
 func newDesktopGuestFixture(t *testing.T) *desktopGuestFixture {
 	t.Helper()
-	bf := newBrokerConduitFixture(t, nil, func(o *ConduitRelayOptions) { o.Clock = clock.Real() })
+	return newDesktopGuestFixtureWith(t, nil)
+}
+
+func newDesktopGuestFixtureWith(t *testing.T, mod func(*ConduitRelayOptions)) *desktopGuestFixture {
+	t.Helper()
+	bf := newBrokerConduitFixture(t, nil, func(o *ConduitRelayOptions) {
+		o.Clock = clock.Real()
+		if mod != nil {
+			mod(o)
+		}
+	})
 	setConduitAndDesktopsExperiments(t, bf.srv, true)
 	ctx := context.Background()
 	proj := &store.Project{ID: tid("guest-project"), Name: tid("guest"), Slug: tid("guest")}
