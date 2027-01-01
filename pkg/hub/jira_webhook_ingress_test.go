@@ -1756,3 +1756,50 @@ func TestJiraWebhookIngress_PrecheckSignatureAndSkipExpiredPreviousSecret(t *tes
 		assert.Equal(t, 0, got[JiraSecretWebhookSecretPrevious], "previous secret value must not be loaded when expiry is zero/unparseable")
 	})
 }
+
+func TestMapJiraSimulateError_ContentFreeAllSentinels(t *testing.T) {
+	const canary = "CANARY_SECRET_MAP_ERR_11147"
+	wrap := func(sentinel error) error {
+		return fmt.Errorf("%w: %s", sentinel, canary)
+	}
+
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantCode   string
+		wantField  string
+	}{
+		{"ErrPayloadTooLarge", wrap(trigjira.ErrPayloadTooLarge), http.StatusRequestEntityTooLarge, ErrCodeInvalidRequest, ""},
+		{"ErrUnknownSample", wrap(trigjira.ErrUnknownSample), http.StatusBadRequest, ErrCodeValidationError, "sample"},
+		{"ErrInvalidPayload", wrap(trigjira.ErrInvalidPayload), http.StatusBadRequest, "invalid_payload", ""},
+		{"ErrMissingWebhookEvent", wrap(trigjira.ErrMissingWebhookEvent), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrMissingTimestamp", wrap(trigjira.ErrMissingTimestamp), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrTimestampTooOld", wrap(trigjira.ErrTimestampTooOld), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrTimestampTooFarInFuture", wrap(trigjira.ErrTimestampTooFarInFuture), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrMissingIssueID", wrap(trigjira.ErrMissingIssueID), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrInvalidIssueID", wrap(trigjira.ErrInvalidIssueID), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrSiteMismatch", wrap(trigjira.ErrSiteMismatch), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrUnsupportedEvent", wrap(trigjira.ErrUnsupportedEvent), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrAttributesCeilingExceeded", wrap(trigjira.ErrAttributesCeilingExceeded), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrListsCeilingExceeded", wrap(trigjira.ErrListsCeilingExceeded), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrPayloadCeilingExceeded", wrap(trigjira.ErrPayloadCeilingExceeded), http.StatusBadRequest, ErrCodeValidationError, "payload"},
+		{"ErrInvalidTesterConfig", wrap(trigjira.ErrInvalidTesterConfig), http.StatusBadRequest, ErrCodeValidationError, ""},
+		{"ErrMissingExpectedSiteHost", wrap(trigjira.ErrMissingExpectedSiteHost), http.StatusBadRequest, ErrCodeValidationError, ""},
+		{"fallback unknown error", errors.New("boom: " + canary), http.StatusBadRequest, ErrCodeValidationError, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mapJiraSimulateError(tc.err)
+			require.NotNil(t, got)
+			assert.Equal(t, tc.wantStatus, got.Status)
+			assert.Equal(t, tc.wantCode, got.Code)
+			assert.Equal(t, tc.wantField, got.Field)
+			assert.NotEmpty(t, got.Message)
+			assert.NotContains(t, got.Message, canary, "R1: mapped error message must never echo wrapped error text")
+			assert.NotContains(t, got.Code, canary)
+			assert.NotContains(t, got.Field, canary)
+		})
+	}
+}

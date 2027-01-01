@@ -54,6 +54,15 @@ type TriggerPresetCompileErrorView struct {
 	Fields  []TriggerPresetFieldErrorView `json:"fields,omitempty"`
 }
 
+// TriggerSimulateErrorView is the seam-local representation of a content-free
+// HTTP error classification returned when synthesizing a dry-run trigger event.
+type TriggerSimulateErrorView struct {
+	Status  int
+	Code    string
+	Message string
+	Field   string
+}
+
 // TriggerAuthz is the narrow authorization decider consumed by Service.
 // *AuthzService satisfies it.
 type TriggerAuthz interface {
@@ -221,6 +230,7 @@ type Deps interface {
 	SetTriggerSimulateRateWindow(d time.Duration)
 	AllowTriggerSimulate(projectID, principalID string) bool
 	AllowTriggerSimulateSynthetic(projectID, principalID string) bool
+	SynthesizeTriggerSourceEvent(ctx context.Context, roStore store.Store, projectID, sourceKind, sourceID string, sample source.Sample) (ev *hubfire.FireEvent, simErr *TriggerSimulateErrorView, supported bool, infraErr error)
 	TriggerPreFireRefuser() trigger.PreFireRefuser
 	AuthorizeEventSource(ctx context.Context, ev *store.TriggerEvent) (bool, error)
 	NeedsTriggerEventEnrichment(ev *hubfire.FireEvent) bool

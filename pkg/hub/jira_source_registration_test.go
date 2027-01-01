@@ -95,6 +95,10 @@ func TestJiraTriggerSourceRegistration(t *testing.T) {
 	assert.NotNil(t, reg.Presets.Catalog)
 	assert.NotNil(t, reg.Presets.Compile)
 	assert.NotNil(t, reg.Presets.ResolveFields)
+	require.NotNil(t, reg.Tester)
+	assert.NotNil(t, reg.Tester.Tester)
+	assert.NotNil(t, reg.Tester.ResolveInstance)
+	assert.NotNil(t, reg.Tester.MapError)
 	assert.NotNil(t, reg.SettingsHandler)
 }
 

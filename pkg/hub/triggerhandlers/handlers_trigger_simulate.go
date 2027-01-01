@@ -414,81 +414,123 @@ func (svc Service) synthesizeSimulateEvent(
 
 	srcKind := strings.TrimSpace(req.Source.Kind)
 	srcID := strings.TrimSpace(req.Source.ID)
-	if srcKind != store.TriggerSourceKindWebhook {
-		apierr.ValidationError(w, "synthetic simulate currently supports source.kind=webhook only",
-			map[string]any{"field": "source.kind"})
-		return nil, nil, false
-	}
-	if srcID == "" {
-		apierr.ValidationError(w, "source.id is required for webhook simulate",
-			map[string]any{"field": "source.id"})
-		return nil, nil, false
-	}
 
-	var (
-		ep  *store.WebhookEndpoint
-		err error
-	)
-	if uuid.Validate(srcID) == nil {
-		ep, err = roStore.GetWebhookEndpoint(ctx, srcID)
-		if errors.Is(err, store.ErrNotFound) {
+	var fireEv *hubfire.FireEvent
+	if srcKind == store.TriggerSourceKindWebhook {
+		if srcID == "" {
+			apierr.ValidationError(w, "source.id is required for webhook simulate",
+				map[string]any{"field": "source.id"})
+			return nil, nil, false
+		}
+
+		var (
+			ep  *store.WebhookEndpoint
+			err error
+		)
+		if uuid.Validate(srcID) == nil {
+			ep, err = roStore.GetWebhookEndpoint(ctx, srcID)
+			if errors.Is(err, store.ErrNotFound) {
+				ep, err = roStore.GetWebhookEndpointByName(ctx, projectID, srcID)
+			}
+		} else {
 			ep, err = roStore.GetWebhookEndpointByName(ctx, projectID, srcID)
 		}
-	} else {
-		ep, err = roStore.GetWebhookEndpointByName(ctx, projectID, srcID)
-	}
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+				apierr.NotFound(w, "Webhook endpoint")
+				return nil, nil, false
+			}
+			apierr.WriteErrorFromErr(w, err, "")
+			return nil, nil, false
+		}
+		if ep == nil || ep.ProjectID != projectID {
 			apierr.NotFound(w, "Webhook endpoint")
 			return nil, nil, false
 		}
-		apierr.WriteErrorFromErr(w, err, "")
-		return nil, nil, false
-	}
-	if ep == nil || ep.ProjectID != projectID {
-		apierr.NotFound(w, "Webhook endpoint")
-		return nil, nil, false
-	}
-	if !svc.d.WebhookEndpointAccessDecision(ctx, projectID, authzkernel.ActionRead, ep) {
-		apierr.Forbidden(w)
-		return nil, nil, false
-	}
-
-	tester := trigger.WebhookTester{}
-	inst := source.Instance{
-		ProjectID:    ep.ProjectID,
-		Kind:         store.TriggerSourceKindWebhook,
-		ID:           ep.ID,
-		Name:         ep.Name,
-		MaxBodyBytes: ep.MaxBodyBytes,
-		Config:       ep,
-	}
-	fireEv, err := tester.Synthesize(ctx, inst, source.Sample{
-		Name:    req.Sample,
-		Type:    req.Type,
-		Subject: req.Subject,
-		Payload: rawPayload,
-	})
-	if err != nil {
-		switch {
-		case errors.Is(err, trigger.ErrSimulatePayloadTooLarge):
-			apierr.WriteError(w, http.StatusRequestEntityTooLarge, apierr.ErrCodeInvalidRequest,
-				fmt.Sprintf("payload exceeds maximum size of %d bytes", trigger.MaxPayloadBytes), nil)
-		case errors.Is(err, trigger.ErrSimulateInvalidPayload):
-			apierr.WriteError(w, http.StatusBadRequest, "invalid_payload", "payload must be a valid JSON object", nil)
-		case errors.Is(err, trigger.ErrSimulateInvalidType):
-			apierr.ValidationError(w, "event type does not match allowed bounds or format", map[string]any{"field": "type"})
-		case errors.Is(err, trigger.ErrSimulateInvalidSubject):
-			apierr.ValidationError(w, "event subject does not match allowed bounds or format", map[string]any{"field": "subject"})
-		case errors.Is(err, trigger.ErrSimulateUnknownSample):
-			apierr.ValidationError(w, "unknown sample for endpoint", map[string]any{"field": "sample"})
-		case errors.Is(err, trigger.ErrSimulateAttributesTooLarge):
-			apierr.ValidationError(w, fmt.Sprintf("attributes exceed maximum size of %d bytes", trigger.MaxAttributesBytes),
-				map[string]any{"field": "attributes"})
-		default:
-			apierr.ValidationError(w, "failed to synthesize webhook event", nil)
+		if !svc.d.WebhookEndpointAccessDecision(ctx, projectID, authzkernel.ActionRead, ep) {
+			apierr.Forbidden(w)
+			return nil, nil, false
 		}
-		return nil, nil, false
+
+		tester := trigger.WebhookTester{}
+		inst := source.Instance{
+			ProjectID:    ep.ProjectID,
+			Kind:         store.TriggerSourceKindWebhook,
+			ID:           ep.ID,
+			Name:         ep.Name,
+			MaxBodyBytes: ep.MaxBodyBytes,
+			Config:       ep,
+		}
+		fireEv, err = tester.Synthesize(ctx, inst, source.Sample{
+			Name:    req.Sample,
+			Type:    req.Type,
+			Subject: req.Subject,
+			Payload: rawPayload,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, trigger.ErrSimulatePayloadTooLarge):
+				apierr.WriteError(w, http.StatusRequestEntityTooLarge, apierr.ErrCodeInvalidRequest,
+					fmt.Sprintf("payload exceeds maximum size of %d bytes", trigger.MaxPayloadBytes), nil)
+			case errors.Is(err, trigger.ErrSimulateInvalidPayload):
+				apierr.WriteError(w, http.StatusBadRequest, "invalid_payload", "payload must be a valid JSON object", nil)
+			case errors.Is(err, trigger.ErrSimulateInvalidType):
+				apierr.ValidationError(w, "event type does not match allowed bounds or format", map[string]any{"field": "type"})
+			case errors.Is(err, trigger.ErrSimulateInvalidSubject):
+				apierr.ValidationError(w, "event subject does not match allowed bounds or format", map[string]any{"field": "subject"})
+			case errors.Is(err, trigger.ErrSimulateUnknownSample):
+				apierr.ValidationError(w, "unknown sample for endpoint", map[string]any{"field": "sample"})
+			case errors.Is(err, trigger.ErrSimulateAttributesTooLarge):
+				apierr.ValidationError(w, fmt.Sprintf("attributes exceed maximum size of %d bytes", trigger.MaxAttributesBytes),
+					map[string]any{"field": "attributes"})
+			default:
+				apierr.ValidationError(w, "failed to synthesize webhook event", nil)
+			}
+			return nil, nil, false
+		}
+	} else {
+		sourcePolicy, hasPolicy := trigger.LookupSourceKind(srcKind)
+		if !hasPolicy {
+			apierr.ValidationError(w, "unsupported synthetic simulate source.kind",
+				map[string]any{"field": "source.kind"})
+			return nil, nil, false
+		}
+		if !svc.d.SourceKindPolicyEnabled(ctx, sourcePolicy) {
+			apierr.WriteError(w, http.StatusBadRequest, apierr.ErrCodeExperimentDisabled,
+				sourcePolicy.ExperimentDisabledMessage(srcKind), nil)
+			return nil, nil, false
+		}
+		var (
+			simErr    *TriggerSimulateErrorView
+			supported bool
+			infraErr  error
+		)
+		fireEv, simErr, supported, infraErr = svc.d.SynthesizeTriggerSourceEvent(
+			ctx, roStore, projectID, srcKind, srcID,
+			source.Sample{
+				Name:    req.Sample,
+				Type:    req.Type,
+				Subject: req.Subject,
+				Payload: rawPayload,
+			},
+		)
+		if !supported {
+			apierr.ValidationError(w, "synthetic simulate is not supported for source.kind",
+				map[string]any{"field": "source.kind"})
+			return nil, nil, false
+		}
+		if infraErr != nil {
+			apierr.WriteErrorFromErr(w, infraErr, "")
+			return nil, nil, false
+		}
+		if simErr != nil {
+			var details map[string]any
+			if simErr.Field != "" {
+				details = map[string]any{"field": simErr.Field}
+			}
+			apierr.WriteError(w, simErr.Status, simErr.Code, simErr.Message, details)
+			return nil, nil, false
+		}
 	}
 
 	if err := trigger.MergeSyntheticAttributes(fireEv, req.Attributes); err != nil {
@@ -503,7 +545,9 @@ func (svc Service) synthesizeSimulateEvent(
 		SourceID:     fireEv.SourceID,
 		Type:         fireEv.Type,
 		Subject:      fireEv.Subject,
+		OccurredAt:   fireEv.OccurredAt,
 		Attributes:   fireEv.Attributes,
+		Lists:        fireEv.Lists,
 		Payload:      string(fireEv.Payload),
 		PayloadBytes: fireEv.PayloadBytes,
 	}

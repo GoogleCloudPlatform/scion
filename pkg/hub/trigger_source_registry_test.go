@@ -567,3 +567,130 @@ func TestUserPresenceTriggerSourceRegistration_PolicyAndHooks(t *testing.T) {
 	assert.NotNil(t, reg.Authoring.AuthorizeResume)
 	assert.NotNil(t, reg.Authoring.SourceLimitMessage)
 }
+
+type testDummyTesterA struct{}
+
+func (testDummyTesterA) Samples(context.Context, source.Instance) ([]source.Sample, error) {
+	return nil, nil
+}
+func (testDummyTesterA) Synthesize(context.Context, source.Instance, source.Sample) (*hubfire.FireEvent, error) {
+	return &hubfire.FireEvent{}, nil
+}
+func (testDummyTesterA) Live(source.Instance) bool { return false }
+
+type testDummyTesterB struct{}
+
+func (testDummyTesterB) Samples(context.Context, source.Instance) ([]source.Sample, error) {
+	return nil, nil
+}
+func (testDummyTesterB) Synthesize(context.Context, source.Instance, source.Sample) (*hubfire.FireEvent, error) {
+	return &hubfire.FireEvent{}, nil
+}
+func (testDummyTesterB) Live(source.Instance) bool { return false }
+
+func testDummyResolveInstanceA(context.Context, *Server, store.Store, string, string) (source.Instance, *TriggerSourceSimulateError, error) {
+	return source.Instance{}, nil, nil
+}
+
+func testDummyResolveInstanceB(context.Context, *Server, store.Store, string, string) (source.Instance, *TriggerSourceSimulateError, error) {
+	return source.Instance{}, nil, nil
+}
+
+func testDummyMapErrorA(error) *TriggerSourceSimulateError {
+	return &TriggerSourceSimulateError{Status: http.StatusBadRequest, Code: ErrCodeValidationError, Message: "a"}
+}
+
+func testDummyMapErrorB(error) *TriggerSourceSimulateError {
+	return &TriggerSourceSimulateError{Status: http.StatusBadRequest, Code: ErrCodeValidationError, Message: "b"}
+}
+
+func TestRegisterTriggerSourceHub_TesterCompletenessAndEquality(t *testing.T) {
+	// R2: complete-or-absent invariant — panic if reg.Tester != nil and any of
+	// Tester, ResolveInstance, or MapError is nil.
+	incompleteCases := []struct {
+		name     string
+		provider *TriggerSourceTesterProvider
+	}{
+		{
+			name: "nil Tester",
+			provider: &TriggerSourceTesterProvider{
+				ResolveInstance: testDummyResolveInstanceA,
+				MapError:        testDummyMapErrorA,
+			},
+		},
+		{
+			name: "nil ResolveInstance",
+			provider: &TriggerSourceTesterProvider{
+				Tester:   testDummyTesterA{},
+				MapError: testDummyMapErrorA,
+			},
+		},
+		{
+			name: "nil MapError",
+			provider: &TriggerSourceTesterProvider{
+				Tester:          testDummyTesterA{},
+				ResolveInstance: testDummyResolveInstanceA,
+			},
+		},
+	}
+	for _, tc := range incompleteCases {
+		t.Run("incomplete/"+tc.name, func(t *testing.T) {
+			assert.Panics(t, func() {
+				RegisterTriggerSourceHub("incomplete-tester-"+tc.name, TriggerSourceHubRegistration{
+					Tester: tc.provider,
+				})
+			})
+		})
+	}
+
+	const kind = "test-hub-tester-equality-kind"
+	base := TriggerSourceHubRegistration{
+		Tester: &TriggerSourceTesterProvider{
+			Tester:          testDummyTesterA{},
+			ResolveInstance: testDummyResolveInstanceA,
+			MapError:        testDummyMapErrorA,
+		},
+	}
+	RegisterTestTriggerSourceHub(t, kind, base)
+
+	// Identical re-registration is a no-op.
+	assert.NotPanics(t, func() {
+		RegisterTriggerSourceHub(kind, base)
+	})
+
+	// Conflicting Tester dynamic type panics.
+	conflictTester := TriggerSourceHubRegistration{
+		Tester: &TriggerSourceTesterProvider{
+			Tester:          testDummyTesterB{},
+			ResolveInstance: testDummyResolveInstanceA,
+			MapError:        testDummyMapErrorA,
+		},
+	}
+	assert.Panics(t, func() {
+		RegisterTriggerSourceHub(kind, conflictTester)
+	})
+
+	// Conflicting ResolveInstance panics.
+	conflictResolve := TriggerSourceHubRegistration{
+		Tester: &TriggerSourceTesterProvider{
+			Tester:          testDummyTesterA{},
+			ResolveInstance: testDummyResolveInstanceB,
+			MapError:        testDummyMapErrorA,
+		},
+	}
+	assert.Panics(t, func() {
+		RegisterTriggerSourceHub(kind, conflictResolve)
+	})
+
+	// Conflicting MapError panics.
+	conflictMapErr := TriggerSourceHubRegistration{
+		Tester: &TriggerSourceTesterProvider{
+			Tester:          testDummyTesterA{},
+			ResolveInstance: testDummyResolveInstanceA,
+			MapError:        testDummyMapErrorB,
+		},
+	}
+	assert.Panics(t, func() {
+		RegisterTriggerSourceHub(kind, conflictMapErr)
+	})
+}

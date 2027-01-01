@@ -87,6 +87,7 @@ func registerJiraTriggerSource() {
 			SourceLimitMessage:         jiraTriggerSourceLimitMessage,
 		},
 		Presets:         newJiraPresetProvider(),
+		Tester:          newJiraTesterProvider(),
 		SettingsHandler: handleJiraTriggerSourceSettings,
 	})
 }

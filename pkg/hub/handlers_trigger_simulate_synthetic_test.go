@@ -25,12 +25,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/celengine"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -382,4 +385,545 @@ func TestTriggerSimulate_SyntheticRateLimitSharesBoundedMap(t *testing.T) {
 	// New project must fail closed when the shared bounded map is full.
 	assert.False(t, deps.AllowTriggerSimulateSynthetic("proj-overflow", "user-3"),
 		"AllowTriggerSimulateSynthetic must fail closed when shared simulateLastAt hits maxTriggerSimulateRateEntries")
+}
+
+type simLockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *simLockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *simLockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestTriggerSimulate_SyntheticJira(t *testing.T) {
+	f := setupTriggersTestFixture(t)
+	ctx := context.Background()
+
+	auditSink := &spySimulateAuditSink{}
+	f.srv.SetTriggerSimulateAuditSink(auditSink)
+	f.srv.SetTriggerSimulateRateWindow(-1)
+	t.Cleanup(func() {
+		f.srv.SetTriggerSimulateAuditSink(nil)
+		f.srv.SetTriggerSimulateRateWindow(0)
+	})
+
+	setExperimentOverrides(t, f.srv, map[string]bool{
+		experiments.Triggers:        true,
+		experiments.JiraIntegration: true,
+		experiments.JiraTriggers:    true,
+	})
+
+	const (
+		siteHost       = "myorg.atlassian.net"
+		siteURL        = "https://" + siteHost
+		currentCloudID = "cloud-site-11147"
+		asaAccountID   = "712020:asa-scion-1"
+		jiraProjectID  = "10000"
+		jiraProjectKey = "ENG"
+	)
+
+	setSiteConfig := func(url, cloudID string) {
+		f.srv.mu.Lock()
+		f.srv.config.JiraConfig = JiraServerConfig{
+			SiteURL:         url,
+			CloudID:         cloudID,
+			WebhooksEnabled: true,
+		}
+		f.srv.mu.Unlock()
+	}
+	setSiteConfig(siteURL, currentCloudID)
+
+	asa := &store.JiraServiceAccount{
+		ID:            api.NewUUID(),
+		Name:          "sim-asa",
+		ClientID:      "cid-sim-asa",
+		AccountID:     asaAccountID,
+		DisplayName:   "Scion ASA",
+		GrantedScopes: []string{"read:jira-work", "write:jira-work"},
+		Status:        store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+	}
+	require.NoError(t, f.store.CreateJiraServiceAccount(ctx, asa))
+
+	now := time.Now().UTC()
+	require.NoError(t, f.store.CreateJiraProjectLink(ctx, &store.JiraProjectLink{
+		ProjectID:        f.projectID,
+		ServiceAccountID: asa.ID,
+		AccessLevel:      store.JiraAccessLevelReadWrite,
+		TriggersEnabled:  true,
+	}))
+	_, err := f.store.MutateJiraProjectLink(ctx, f.projectID, store.JiraProjectLinkMutation{
+		Kind:                     store.JiraLinkMutationBind,
+		ExpectedServiceAccountID: asa.ID,
+		Binding: &store.JiraProjectBinding{
+			ProjectID:                f.projectID,
+			CloudID:                  currentCloudID,
+			JiraProjectID:            jiraProjectID,
+			JiraProjectKey:           jiraProjectKey,
+			VerifiedAt:               now,
+			VerifiedServiceAccountID: asa.ID,
+		},
+		CheckedAt: now,
+	})
+	require.NoError(t, err)
+
+	// Create active Jira triggers: one matching ASA mention in event.lists.mentions,
+	// one non-matching on issue_key.
+	trMatchRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "jira-mention-match",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+		Match: &TriggerMatchSpec{
+			Types: []string{"jira.comment.created"},
+			Rules: []TriggerMatchRuleSpec{
+				{Dialect: "cel", Expr: `"` + asaAccountID + `" in event.lists.mentions`},
+			},
+		},
+		Action: TriggerActionSpec{
+			Type:     store.TriggerActionDispatchAgent,
+			Template: "default",
+			Task:     "Handle Jira mention",
+		},
+	})
+	require.Equal(t, http.StatusCreated, trMatchRec.Code, trMatchRec.Body.String())
+
+	trNoMatchRec := f.doTrigger(t, f.ownerAuth, "", http.MethodPost, CreateTriggerRequest{
+		Name:   "jira-other-key-nomatch",
+		Source: TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+		Match: &TriggerMatchSpec{
+			Types: []string{"jira.comment.created"},
+			Rules: []TriggerMatchRuleSpec{
+				{Dialect: "cel", Expr: `event.attributes.issue_key == "OTHER-99"`},
+			},
+		},
+		Action: TriggerActionSpec{
+			Type:     store.TriggerActionDispatchAgent,
+			Template: "default",
+			Task:     "Ignore other issue",
+		},
+	})
+	require.Equal(t, http.StatusCreated, trNoMatchRec.Code, trNoMatchRec.Body.String())
+
+	t.Run("embedded sample and custom payload match with zero writes and never logged", func(t *testing.T) {
+		const canary = "CANARY_JIRA_SIM_11147_DO_NOT_LOG"
+
+		logBuf := &simLockedBuffer{}
+		origSlog := slog.Default()
+		origLogWriter := log.Default().Writer()
+		origLogFlags := log.Default().Flags()
+		slog.SetDefault(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		t.Cleanup(func() {
+			slog.SetDefault(origSlog)
+			log.Default().SetOutput(origLogWriter)
+			log.Default().SetFlags(origLogFlags)
+		})
+
+		eventsBefore, err := f.store.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 100})
+		require.NoError(t, err)
+		firesBefore, err := f.store.ListTriggerFires(ctx, store.TriggerFireFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 100})
+		require.NoError(t, err)
+
+		// 1. Embedded sample with empty source.id.
+		rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp SimulateTriggersResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.True(t, resp.Event.Synthetic)
+		assert.Empty(t, resp.Event.ID)
+		assert.Nil(t, resp.Event.ReceivedAt)
+		assert.Equal(t, store.TriggerSourceKindJira, resp.Event.Source.Kind)
+		assert.Equal(t, currentCloudID, resp.Event.Source.ID)
+		assert.Equal(t, "jira.comment.created", resp.Event.Type)
+		require.Len(t, resp.Candidates, 2)
+		byName := map[string]trigger.CandidateTrace{}
+		for _, c := range resp.Candidates {
+			byName[c.Trigger.Name] = c
+		}
+		assert.Equal(t, trigger.CandidateOutcomeMatched, byName["jira-mention-match"].Outcome)
+		assert.Equal(t, trigger.CandidateOutcomeNoMatch, byName["jira-other-key-nomatch"].Outcome)
+		assert.Equal(t, trigger.CandidateReasonElementFalse, byName["jira-other-key-nomatch"].Reason)
+
+		// 2. Custom payload with real siteHost and canary.
+		customPayload := json.RawMessage(`{
+			"timestamp": ` + jsonNumberMillis(time.Now().UTC()) + `,
+			"webhookEvent": "comment_created",
+			"comment": {
+				"id": "20016",
+				"author": {"accountId": "5b10ac8d82e05b22cc7d4ef5", "displayName": "Alice"},
+				"body": "[~accountid:` + asaAccountID + `] ` + canary + `"
+			},
+			"issue": {
+				"id": "10042",
+				"key": "ENG-42",
+				"self": "` + siteURL + `/rest/api/3/issue/10042",
+				"fields": {
+					"summary": "Custom summary ` + canary + `",
+					"project": {"id": "` + jiraProjectID + `", "key": "` + jiraProjectKey + `", "name": "Engineering"}
+				}
+			}
+		}`)
+		rec = f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source:  &TriggerSourceSpec{Kind: store.TriggerSourceKindJira, ID: currentCloudID},
+			Payload: customPayload,
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var customResp SimulateTriggersResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &customResp))
+		assert.Equal(t, currentCloudID, customResp.Event.Source.ID)
+		require.Len(t, customResp.Candidates, 2)
+		byName = map[string]trigger.CandidateTrace{}
+		for _, c := range customResp.Candidates {
+			byName[c.Trigger.Name] = c
+		}
+		assert.Equal(t, trigger.CandidateOutcomeMatched, byName["jira-mention-match"].Outcome)
+
+		// 3. Real siteHost is enforced: acme.atlassian.net must be rejected with 400 (never defaulted).
+		acmePayload := json.RawMessage(`{
+			"timestamp": ` + jsonNumberMillis(time.Now().UTC()) + `,
+			"webhookEvent": "comment_created",
+			"comment": {"id": "20017", "body": "hi"},
+			"issue": {
+				"id": "10042",
+				"key": "ENG-42",
+				"self": "https://acme.atlassian.net/rest/api/3/issue/10042",
+				"fields": {"project": {"id": "` + jiraProjectID + `", "key": "` + jiraProjectKey + `"}}
+			}
+		}`)
+		rec = f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source:  &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Payload: acmePayload,
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"field":"payload"`)
+
+		// Never logged: canary must not appear anywhere in captured logs.
+		assert.NotContains(t, logBuf.String(), canary, "synthetic Jira payload must never be logged")
+
+		// Zero DB writes: trigger_events and trigger_fires unchanged.
+		eventsAfter, err := f.store.ListTriggerEvents(ctx, store.TriggerEventFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 100})
+		require.NoError(t, err)
+		firesAfter, err := f.store.ListTriggerFires(ctx, store.TriggerFireFilter{ProjectID: f.projectID}, store.ListOptions{Limit: 100})
+		require.NoError(t, err)
+		assert.Equal(t, len(eventsBefore.Items), len(eventsAfter.Items), "synthetic Jira simulate must persist 0 trigger_events")
+		assert.Equal(t, len(firesBefore.Items), len(firesAfter.Items), "synthetic Jira simulate must persist 0 trigger_fires")
+
+		// Audit record emitted with synthetic=true and empty event_id.
+		recs := auditSink.snapshot()
+		require.NotEmpty(t, recs)
+		last := recs[len(recs)-1]
+		assert.True(t, last.Synthetic)
+		assert.Empty(t, last.EventID)
+		assert.Equal(t, store.TriggerSourceKindJira, last.SourceKind)
+		assert.Equal(t, currentCloudID, last.SourceID)
+		assert.Equal(t, 2, last.CandidateCount)
+		assert.Equal(t, 1, last.MatchedCount)
+	})
+
+	t.Run("hub.jira_triggers off returns 400 experiment_disabled", func(t *testing.T) {
+		setExperimentOverrides(t, f.srv, map[string]bool{
+			experiments.Triggers:        true,
+			experiments.JiraIntegration: true,
+			experiments.JiraTriggers:    false,
+		})
+		t.Cleanup(func() {
+			setExperimentOverrides(t, f.srv, map[string]bool{
+				experiments.Triggers:        true,
+				experiments.JiraIntegration: true,
+				experiments.JiraTriggers:    true,
+			})
+		})
+
+		rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeExperimentDisabled)
+	})
+
+	t.Run("source.id validation and unlinked probing", func(t *testing.T) {
+		// Mismatched non-empty source.id on ready project -> 400 validation_error (field: source.id).
+		rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira, ID: "other-cloud-id"},
+			Sample: "comment_created__adf_mentions",
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeValidationError)
+		assert.Contains(t, rec.Body.String(), `"field":"source.id"`)
+		assert.NotContains(t, rec.Body.String(), currentCloudID)
+
+		// Unlinked project (otherProjID) must return 409 jira_not_linked regardless of source.id
+		// so probing cannot discover currentCloudID.
+		for _, probeID := range []string{"", "wrong-cloud-id", currentCloudID} {
+			req := authoredRequest(t, f.ownerAuth, http.MethodPost, "/api/v1/projects/"+f.otherProjID+"/triggers/simulate", SimulateTriggersRequest{
+				Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira, ID: probeID},
+				Sample: "comment_created__adf_mentions",
+			})
+			rr := httptest.NewRecorder()
+			f.srv.handleTriggers(rr, req, f.otherProjID, "simulate")
+			assert.Equal(t, http.StatusConflict, rr.Code, "probeID=%q body=%s", probeID, rr.Body.String())
+			assert.Contains(t, rr.Body.String(), ErrCodeJiraNotLinked)
+			assert.NotContains(t, rr.Body.String(), currentCloudID)
+		}
+	})
+
+	t.Run("unready states return 409 jira_not_linked", func(t *testing.T) {
+		// Disconnected site (empty CloudID / SiteURL).
+		setSiteConfig("", "")
+		rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeJiraNotLinked)
+		setSiteConfig(siteURL, currentCloudID)
+
+		// Non-ok ASA state.
+		applied, statusErr := f.store.UpdateJiraServiceAccountStatus(ctx, asa.ID, store.JiraServiceAccountStatusUpdate{
+			Status:    store.JiraServiceAccountStatus{State: store.JiraASAStateAuthFailed},
+			CheckedAt: now.Add(time.Minute),
+		})
+		require.NoError(t, statusErr)
+		require.True(t, applied)
+		rec = f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeJiraNotLinked)
+		applied, statusErr = f.store.UpdateJiraServiceAccountStatus(ctx, asa.ID, store.JiraServiceAccountStatusUpdate{
+			Status:    store.JiraServiceAccountStatus{State: store.JiraASAStateOK},
+			CheckedAt: now.Add(2 * time.Minute),
+		})
+		require.NoError(t, statusErr)
+		require.True(t, applied)
+
+		// 0 derived-ok bindings (site cloud ID rotated away from existing binding).
+		setSiteConfig(siteURL, "rotated-cloud-id")
+		rec = f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeJiraNotLinked)
+		setSiteConfig(siteURL, currentCloudID)
+	})
+
+	t.Run("TriggersEnabled=false returns 200 with skipped/source_unauthorized", func(t *testing.T) {
+		_, err := f.store.MutateJiraProjectLink(ctx, f.projectID, store.JiraProjectLinkMutation{
+			Kind:            store.JiraLinkMutationSetTriggersEnabled,
+			TriggersEnabled: false,
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, _ = f.store.MutateJiraProjectLink(ctx, f.projectID, store.JiraProjectLinkMutation{
+				Kind:            store.JiraLinkMutationSetTriggersEnabled,
+				TriggersEnabled: true,
+			})
+		})
+
+		rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp SimulateTriggersResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Candidates, 2)
+		for _, c := range resp.Candidates {
+			assert.Equal(t, trigger.CandidateOutcomeSkipped, c.Outcome)
+			assert.Equal(t, trigger.CandidateReasonSourceUnauthorized, c.Reason)
+		}
+	})
+
+	t.Run("error mapping and R1 canary non-echo across 413/400/409", func(t *testing.T) {
+		const canary = "SECRET_CANARY_JIRA_SIM_R1_NEVER_ECHO"
+
+		logBuf := &simLockedBuffer{}
+		origSlog := slog.Default()
+		origLogWriter := log.Default().Writer()
+		origLogFlags := log.Default().Flags()
+		slog.SetDefault(slog.New(slog.NewTextHandler(logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		t.Cleanup(func() {
+			slog.SetDefault(origSlog)
+			log.Default().SetOutput(origLogWriter)
+			log.Default().SetFlags(origLogFlags)
+		})
+
+		// 413: >64 KiB payload.
+		over64K := json.RawMessage(`{"k":"` + canary + strings.Repeat("x", trigger.MaxPayloadBytes) + `"}`)
+		rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source:  &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Payload: over64K,
+		})
+		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), canary)
+
+		// 400: unknown sample (JiraTester wraps ErrUnknownSample with %q containing sample name).
+		rec = f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "no_such_sample_" + canary,
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeValidationError)
+		assert.Contains(t, rec.Body.String(), `"field":"sample"`)
+		assert.NotContains(t, rec.Body.String(), canary)
+
+		// 400: invalid JSON (non-object).
+		rec = f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source:  &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Payload: json.RawMessage(`["` + canary + `"]`),
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "invalid_payload")
+		assert.NotContains(t, rec.Body.String(), canary)
+
+		// 400: stale timestamp, site mismatch, unsupported event, missing webhookEvent, missing timestamp, missing/invalid issue.id.
+		nowMs := jsonNumberMillis(time.Now().UTC())
+		staleMs := jsonNumberMillis(time.Now().UTC().Add(-7 * time.Hour))
+		payloadCases := []struct {
+			name    string
+			payload string
+		}{
+			{
+				name:    "stale timestamp",
+				payload: `{"timestamp":` + staleMs + `,"webhookEvent":"comment_created","comment":{"id":"1","body":"` + canary + `"},"issue":{"id":"10042","key":"ENG-42","self":"` + siteURL + `/rest/api/3/issue/10042","fields":{"project":{"id":"10000","key":"ENG"}}}}`,
+			},
+			{
+				name:    "site mismatch",
+				payload: `{"timestamp":` + nowMs + `,"webhookEvent":"comment_created","comment":{"id":"1","body":"` + canary + `"},"issue":{"id":"10042","key":"ENG-42","self":"https://evil.atlassian.net/rest/api/3/issue/10042","fields":{"project":{"id":"10000","key":"ENG"}}}}`,
+			},
+			{
+				name:    "unsupported event",
+				payload: `{"timestamp":` + nowMs + `,"webhookEvent":"board_created_` + canary + `","issue":{"id":"10042","key":"ENG-42","self":"` + siteURL + `/rest/api/3/issue/10042"}}`,
+			},
+			{
+				name:    "missing webhookEvent",
+				payload: `{"timestamp":` + nowMs + `,"note":"` + canary + `"}`,
+			},
+			{
+				name:    "missing timestamp",
+				payload: `{"webhookEvent":"comment_created","note":"` + canary + `"}`,
+			},
+			{
+				name:    "missing issue.id",
+				payload: `{"timestamp":` + nowMs + `,"webhookEvent":"comment_created","issue":{"key":"ENG-42","self":"` + siteURL + `/rest/api/3/issue/10042","fields":{"summary":"` + canary + `"}}}`,
+			},
+			{
+				name:    "invalid issue.id",
+				payload: `{"timestamp":` + nowMs + `,"webhookEvent":"comment_created","issue":{"id":"not-a-number-` + canary + `","key":"ENG-42","self":"` + siteURL + `/rest/api/3/issue/10042"}}`,
+			},
+		}
+		for _, tc := range payloadCases {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := f.doTrigger(t, f.ownerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+					Source:  &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+					Payload: json.RawMessage(tc.payload),
+				})
+				assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+				assert.Contains(t, rec.Body.String(), ErrCodeValidationError)
+				assert.Contains(t, rec.Body.String(), `"field":"payload"`)
+				assert.NotContains(t, rec.Body.String(), canary)
+			})
+		}
+
+		// 409: unlinked project with canary in sample/payload.
+		req409 := authoredRequest(t, f.ownerAuth, http.MethodPost, "/api/v1/projects/"+f.otherProjID+"/triggers/simulate", SimulateTriggersRequest{
+			Source:  &TriggerSourceSpec{Kind: store.TriggerSourceKindJira, ID: canary},
+			Sample:  canary,
+			Payload: json.RawMessage(`{"note":"` + canary + `"}`),
+		})
+		rr409 := httptest.NewRecorder()
+		f.srv.handleTriggers(rr409, req409, f.otherProjID, "simulate")
+		assert.Equal(t, http.StatusConflict, rr409.Code, rr409.Body.String())
+		assert.NotContains(t, rr409.Body.String(), canary)
+
+		assert.NotContains(t, logBuf.String(), canary, "error paths must never log payload or sample canaries")
+	})
+
+	t.Run("authz: member allowed; viewer/outsider 403; same-project agent scoped; cross-project agent 403", func(t *testing.T) {
+		// Project member (trigger.read) -> 200.
+		rec := f.doTrigger(t, f.memberAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+		// Project viewer (no trigger.read) -> 403.
+		rec = f.doTrigger(t, f.viewerAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		// Outsider user -> 403.
+		outsider := &store.User{
+			ID:          tid("trig-jira-outsider"),
+			Email:       "outsider@triggers.example.com",
+			DisplayName: "Outsider",
+			Role:        store.UserRoleMember,
+			Status:      "active",
+			Created:     now,
+		}
+		require.NoError(t, f.store.CreateUser(ctx, outsider))
+		outsiderAuth := NewAuthenticatedUser(outsider.ID, outsider.Email, outsider.DisplayName, outsider.Role, "api")
+		rec = f.doTrigger(t, outsiderAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+		// Same-project agent -> 200, includeValues defaults to false, row-visibility filters out owner's triggers.
+		rec = f.doTrigger(t, f.agentAAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var agResp SimulateTriggersResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &agResp))
+		assert.Empty(t, agResp.Event.Subject, "agent simulate must default includeValues=false")
+		assert.Empty(t, agResp.Event.Attributes, "agent simulate must omit attributes when includeValues=false")
+		assert.Empty(t, agResp.Candidates, "agent must not see owner-authored triggers")
+
+		// Cross-project agent -> 403.
+		otherAg := &store.Agent{
+			ID:        tid("trig-agent-other-proj"),
+			Slug:      "other-proj-agent",
+			Name:      "other-proj-agent",
+			ProjectID: f.otherProjID,
+			Phase:     string(state.PhaseRunning),
+			CreatedBy: f.owner.ID,
+			OwnerID:   f.owner.ID,
+			Ancestry:  []string{f.owner.ID},
+			AppliedConfig: &store.AgentAppliedConfig{
+				AgentRole: string(AgentRoleBaseline),
+			},
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, otherAg))
+		crossProjAgentAuth := &agentIdentityWrapper{&AgentTokenClaims{
+			Claims:    jwt.Claims{Subject: otherAg.ID},
+			ProjectID: f.otherProjID,
+			Scopes:    ScopesForRole(AgentRoleBaseline),
+		}}
+		rec = f.doTrigger(t, crossProjAgentAuth, "simulate", http.MethodPost, SimulateTriggersRequest{
+			Source: &TriggerSourceSpec{Kind: store.TriggerSourceKindJira},
+			Sample: "comment_created__adf_mentions",
+		})
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+}
+
+func jsonNumberMillis(t time.Time) string {
+	b, _ := json.Marshal(t.UnixMilli())
+	return string(b)
 }

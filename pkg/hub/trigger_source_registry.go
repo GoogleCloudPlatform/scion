@@ -163,6 +163,24 @@ type TriggerSourcePresetProvider struct {
 	ResolveFields func(ctx context.Context, srv *Server, projectID, presetID string, fields map[string]any) (map[string]any, *TriggerPresetCompileError, error)
 }
 
+// TriggerSourceSimulateError is a content-free HTTP error classification
+// returned by TriggerSourceTesterProvider callbacks so neutral simulate
+// handlers never import provider packages or echo untrusted payload bytes.
+type TriggerSourceSimulateError struct {
+	Status  int
+	Code    string
+	Message string
+	Field   string // optional validation field (e.g. "source.id", "sample", "payload")
+}
+
+// TriggerSourceTesterProvider pairs a provider's stateless source.Tester with
+// its read-only project-scoped instance resolver and content-free error mapper.
+type TriggerSourceTesterProvider struct {
+	Tester          source.Tester
+	ResolveInstance func(ctx context.Context, srv *Server, roStore store.Store, projectID, sourceID string) (source.Instance, *TriggerSourceSimulateError, error)
+	MapError        func(err error) *TriggerSourceSimulateError
+}
+
 // TriggerSourceHubRegistration groups all hub-layer hooks and sibling
 // registries for one trigger source kind.
 type TriggerSourceHubRegistration struct {
@@ -174,6 +192,7 @@ type TriggerSourceHubRegistration struct {
 	AckComment               *TriggerSourceAckCommentHook
 	Dispatch                 *TriggerSourceDispatchHooks
 	Presets                  *TriggerSourcePresetProvider
+	Tester                   *TriggerSourceTesterProvider
 	SettingsHandler          TriggerSourceSettingsHandler
 }
 
@@ -232,6 +251,15 @@ func presetProviderEqual(a, b *TriggerSourcePresetProvider) bool {
 		hubFuncPtrEqual(a.ResolveFields, b.ResolveFields)
 }
 
+func testerProviderEqual(a, b *TriggerSourceTesterProvider) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return reflect.TypeOf(a.Tester) == reflect.TypeOf(b.Tester) &&
+		hubFuncPtrEqual(a.ResolveInstance, b.ResolveInstance) &&
+		hubFuncPtrEqual(a.MapError, b.MapError)
+}
+
 func triggerSourceHubRegEqual(a, b TriggerSourceHubRegistration) bool {
 	return hubFuncPtrEqual(a.Authorizer, b.Authorizer) &&
 		hubFuncPtrEqual(a.RecordedAuthorityChecker, b.RecordedAuthorityChecker) &&
@@ -241,6 +269,7 @@ func triggerSourceHubRegEqual(a, b TriggerSourceHubRegistration) bool {
 		ackCommentHookEqual(a.AckComment, b.AckComment) &&
 		dispatchHooksEqual(a.Dispatch, b.Dispatch) &&
 		presetProviderEqual(a.Presets, b.Presets) &&
+		testerProviderEqual(a.Tester, b.Tester) &&
 		hubFuncPtrEqual(a.SettingsHandler, b.SettingsHandler)
 }
 
@@ -249,12 +278,12 @@ func triggerSourceHubRegEqual(a, b TriggerSourceHubRegistration) bool {
 // registering a conflicting registration for an already-registered kind panics.
 //
 // Hook functions MUST be top-level package functions (not closures capturing
-// state or bound method values) and Presets.Catalog implementations MUST be
-// stateless, because identical-registration detection compares function code
-// pointers (reflect.Value.Pointer()) and catalog dynamic types: two closures
-// from the same literal with differing captured state share a code pointer,
-// compare equal, and the conflicting re-registration is silently ignored as a
-// no-op instead of panicking.
+// state or bound method values) and Presets.Catalog / Tester.Tester
+// implementations MUST be stateless, because identical-registration detection
+// compares function code pointers (reflect.Value.Pointer()) and dynamic types:
+// two closures from the same literal with differing captured state share a code
+// pointer, compare equal, and the conflicting re-registration is silently
+// ignored as a no-op instead of panicking.
 func RegisterTriggerSourceHub(kind string, reg TriggerSourceHubRegistration) {
 	k := strings.TrimSpace(kind)
 	if k == "" {
@@ -262,6 +291,9 @@ func RegisterTriggerSourceHub(kind string, reg TriggerSourceHubRegistration) {
 	}
 	if reg.AckComment != nil && (reg.AckComment.ParsePayload == nil || reg.AckComment.AuthorizeAuthoring == nil || reg.AckComment.AfterRecord == nil) {
 		panic(fmt.Sprintf("hub: incomplete TriggerSourceAckCommentHook registration for source kind %q: ParsePayload, AuthorizeAuthoring, and AfterRecord are all required", k))
+	}
+	if reg.Tester != nil && (reg.Tester.Tester == nil || reg.Tester.ResolveInstance == nil || reg.Tester.MapError == nil) {
+		panic(fmt.Sprintf("hub: incomplete TriggerSourceTesterProvider registration for source kind %q: Tester, ResolveInstance, and MapError are all required", k))
 	}
 	triggerSourceHubMu.Lock()
 	defer triggerSourceHubMu.Unlock()
