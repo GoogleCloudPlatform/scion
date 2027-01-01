@@ -69,7 +69,7 @@ describe('scion-chat-header-status-badge', () => {
     expect(workingTip?.hasAttribute('hoist')).toBe(true);
     expect(workingTip?.content).toBe('working');
 
-    // With retained suspended label and extended tooltip: label is visible, aria-label exposes full state + hint.
+    // With retained suspended label and extended tooltip: label is visible, aria-label exposes full state + hint, and role="img" pairs with aria-label.
     document.body.innerHTML = '';
     const tipText = 'Suspended by the hub because it was idle.';
     const suspended = await mount({
@@ -80,7 +80,7 @@ describe('scion-chat-header-status-badge', () => {
     const suspendedBadge = suspended.shadowRoot?.querySelector('.badge');
     expect(suspendedBadge?.classList.contains('icon-only')).toBe(false);
     expect(suspendedBadge?.classList.contains('warning')).toBe(true);
-    expect(suspendedBadge?.getAttribute('role')).toBeNull();
+    expect(suspendedBadge?.getAttribute('role')).toBe('img');
     expect(suspendedBadge?.getAttribute('aria-label')).toBe(`suspended · idle (idle): ${tipText}`);
     expect(suspendedBadge?.querySelector('.emoji')?.textContent?.trim()).toBe('⏸️');
     expect(suspendedBadge?.querySelector('.label')?.textContent?.trim()).toBe(

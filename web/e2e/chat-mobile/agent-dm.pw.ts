@@ -1438,7 +1438,7 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       await assertNoHorizontalOverflow(page);
     } else {
       expect(m.statusBadge!.iconOnly).toBe(false);
-      expect(m.statusBadge!.role).toBeNull();
+      expect(m.statusBadge!.role).toBe('img');
       expect(m.statusBadge!.labelText).toBe('suspended · idle (idle)');
       expect(m.statusBadge!.labelWidth).toBeGreaterThan(0);
       expect(m.statusBadge!.width).toBeGreaterThan(24);
@@ -1447,11 +1447,14 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       expect(m.right).toBeLessThanOrEqual(m.innerWidth + 0.5);
 
       // Verify very long state strings truncate with ellipsis without pushing avatar, title, or actions.
-      await page.locator('.v2-thread-header scion-chat-header-status-badge').evaluate((el) => {
-        (el as HTMLElement & { label: string }).label =
-          'suspended · waiting for a very long custom state description that must truncate';
-      });
-      await page.waitForTimeout(100);
+      await page
+        .locator('.v2-thread-header scion-chat-header-status-badge')
+        .evaluate(async (el) => {
+          const badge = el as HTMLElement & { label: string; updateComplete: Promise<boolean> };
+          badge.label =
+            'suspended · waiting for a very long custom state description that must truncate';
+          await badge.updateComplete;
+        });
       const longM = await measureHeader(page);
       expect(longM.statusBadge!.labelTruncated, 'long state label truncates').toBe(true);
       expect(longM.statusBadge!.labelTextOverflow).toBe('ellipsis');

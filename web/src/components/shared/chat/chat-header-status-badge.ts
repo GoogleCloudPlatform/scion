@@ -277,7 +277,7 @@ export class ScionChatHeaderStatusBadge extends LitElement {
         class="badge ${stateDisplay.variant} ${this.iconOnly ? 'icon-only' : ''} ${shouldPulse
           ? 'pulse'
           : ''}"
-        role=${this.iconOnly ? 'img' : nothing}
+        role=${ariaLabel !== nothing ? 'img' : nothing}
         tabindex="0"
         aria-label=${ariaLabel}
         @pointerenter=${!this.tooltipMounted ? this.handleTooltipPointerEnter : nothing}
