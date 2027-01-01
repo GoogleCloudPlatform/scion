@@ -144,20 +144,40 @@ func (s *Session) hasLiveDraftLocked() bool {
 	return s.clock().Before(d.ExpiresAt)
 }
 
+// hasActiveConfirmationLocked reports whether any confirmation window
+// (live send draft, pending spoken confirmation, or active Inbox read
+// confirmation) is currently open on the session.
+func (s *Session) hasActiveConfirmationLocked() bool {
+	if s.hasLiveDraftLocked() {
+		return true
+	}
+	if s.spokenConfirm != nil && s.spokenConfirm.pending != nil {
+		return true
+	}
+	if s.hasActivePendingInboxConfirmLocked() {
+		return true
+	}
+	if s.hasActiveSummaryClarifyLocked() {
+		return true
+	}
+	return false
+}
+
 // isForegroundBusyLocked reports whether any foreground user exchange, capture,
-// playback, synthesis, queued turn, pending draft, or mid-sentence hesitation
-// is currently active on the session.
+// playback, synthesis, queued turn, pending confirmation/draft, or mid-sentence
+// hesitation is currently active on the session.
 func (s *Session) isForegroundBusyLocked() bool {
 	if s.inFlightTurnID != 0 || len(s.turnQueue) > 0 || s.activeInput != nil {
 		return true
 	}
-	if s.activePlayback != nil || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
+	if s.activePlayback != nil || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil ||
+		s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
 		return true
 	}
 	if s.talking || s.userHesitating {
 		return true
 	}
-	if s.hasLiveDraftLocked() {
+	if s.hasActiveConfirmationLocked() {
 		return true
 	}
 	return false
@@ -165,9 +185,10 @@ func (s *Session) isForegroundBusyLocked() bool {
 
 // isNonProactiveForegroundBusyLocked reports whether any non-proactive
 // foreground activity (user turn, capture, reply/receipt/card playback,
-// non-proactive synthesis, talking, hesitation, or active draft) is active.
-// Used by explicit manual Play to allow superseding another proactive update
-// or digest after validation without ever interrupting a foreground user turn.
+// non-proactive synthesis, talking, hesitation, or active confirmation/draft)
+// is active. Used by explicit manual Play to allow superseding another
+// proactive update or digest after validation without ever interrupting a
+// foreground user turn.
 func (s *Session) isNonProactiveForegroundBusyLocked() bool {
 	if s.inFlightTurnID != 0 || len(s.turnQueue) > 0 || s.activeInput != nil {
 		return true
@@ -186,7 +207,7 @@ func (s *Session) isNonProactiveForegroundBusyLocked() bool {
 	if s.talking || s.userHesitating {
 		return true
 	}
-	if s.hasLiveDraftLocked() {
+	if s.hasActiveConfirmationLocked() {
 		return true
 	}
 	return false

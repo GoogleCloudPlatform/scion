@@ -51,6 +51,8 @@ type SpokenPlayIntent struct {
 	Ordinal int
 	// Sender is the normalized sender name as spoken.
 	Sender string
+	// Project is the optional normalized project name when qualified by project.
+	Project string
 	// Full requests the explicit full read rather than the summary.
 	Full bool
 }
@@ -73,12 +75,13 @@ var (
 			`|what (?:pending )?replies do i have` +
 			`|(?:check|list) (?:my )?(?:pending )?replies` +
 			`)$`)
-	spokenPendingRe = regexp.MustCompile(`^(?:play|read|read out|read me) my (?:pending |unheard )?repl(?:y|ies)(?: to me)?$`)
-	spokenItRe      = regexp.MustCompile(`^(?:play|read) (?:it|that|that one|this one)(?: to me| out loud| out)?$|^read it (?:out )?to me$`)
-	spokenFullRe    = regexp.MustCompile(`^(?:read|play) (?:it|that|the (?:reply|one|thing|message)) (?:all|in full)$|^(?:read|play) (?:me )?the (?:full|whole|entire) (?:reply|one|thing|message)$|^read (?:it|that) all$`)
-	spokenOrdRe     = regexp.MustCompile(`^(?:play|read) (?:me )?the (first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|last|1st|2nd|3rd|4th|5th|6th|7th|8th|9th|10th|11th|12th) (?:one|reply)(?: to me)?$`)
-	spokenFromRe    = regexp.MustCompile(`^(?:play|read) (?:me )?the (?:one|reply) from ([\p{L}\p{N}][\p{L}\p{N} ._-]*?)(?: to me)?$`)
-	spokenPossRe    = regexp.MustCompile(`^(?:play|read) ([\p{L}\p{N}][\p{L}\p{N} ._-]*?)'s (?:one|reply)(?: to me)?$`)
+	spokenPendingRe    = regexp.MustCompile(`^(?:play|read|read out|read me) my (?:pending |unheard )?repl(?:y|ies)(?: to me)?$`)
+	spokenItRe         = regexp.MustCompile(`^(?:play|read) (?:it|that|that one|this one)(?: to me| out loud| out)?$|^read it (?:out )?to me$`)
+	spokenFullRe       = regexp.MustCompile(`^(?:read|play) (?:it|that|the (?:reply|one|thing|message)) (?:all|in full)$|^(?:read|play) (?:me )?the (?:full|whole|entire) (?:reply|one|thing|message)$|^read (?:it|that) all$`)
+	spokenOrdRe        = regexp.MustCompile(`^(?:play|read) (?:me )?the (first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|last|1st|2nd|3rd|4th|5th|6th|7th|8th|9th|10th|11th|12th) (?:one|reply)(?: to me)?$`)
+	spokenFromRe       = regexp.MustCompile(`^(?:play|read) (?:me )?the (?:(full|whole|entire) )?(?:one|reply|message) from ([\p{L}\p{N}][\p{L}\p{N} ._-]*?)(?: (in full|all))?(?: to me)?$`)
+	spokenPossRe       = regexp.MustCompile(`^(?:play|read) (?:me )?([\p{L}\p{N}][\p{L}\p{N} ._-]*?)'s (?:(full|whole|entire) )?(?:one|reply|message)(?: (in full|all))?(?: to me)?$`)
+	spokenSenderProjRe = regexp.MustCompile(`^([\p{L}\p{N}][\p{L}\p{N} ._-]*?) in (?:the )?([\p{L}\p{N}][\p{L}\p{N} ._-]*?)(?: project)?$`)
 
 	spokenOrdinals = map[string]int{
 		"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3,
@@ -88,6 +91,14 @@ var (
 		"last": -1,
 	}
 )
+
+func splitSpokenSenderProject(raw string) (sender, project string) {
+	raw = strings.TrimSpace(raw)
+	if m := spokenSenderProjRe.FindStringSubmatch(raw); m != nil {
+		return strings.TrimSpace(m[1]), strings.TrimSpace(m[2])
+	}
+	return raw, ""
+}
 
 func normalizeSpokenPlayUtterance(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
@@ -129,10 +140,22 @@ func MatchSpokenPlayIntent(transcript string) (SpokenPlayIntent, bool) {
 		return SpokenPlayIntent{Kind: SpokenPlayOrdinal, Ordinal: spokenOrdinals[m[1]]}, true
 	}
 	if m := spokenFromRe.FindStringSubmatch(u); m != nil {
-		return SpokenPlayIntent{Kind: SpokenPlaySender, Sender: strings.TrimSpace(m[1])}, true
+		sender, project := splitSpokenSenderProject(m[2])
+		return SpokenPlayIntent{
+			Kind:    SpokenPlaySender,
+			Sender:  sender,
+			Project: project,
+			Full:    m[1] != "" || m[3] != "",
+		}, true
 	}
 	if m := spokenPossRe.FindStringSubmatch(u); m != nil {
-		return SpokenPlayIntent{Kind: SpokenPlaySender, Sender: strings.TrimSpace(m[1])}, true
+		sender, project := splitSpokenSenderProject(m[1])
+		return SpokenPlayIntent{
+			Kind:    SpokenPlaySender,
+			Sender:  sender,
+			Project: project,
+			Full:    m[2] != "" || m[3] != "",
+		}, true
 	}
 	return SpokenPlayIntent{}, false
 }
