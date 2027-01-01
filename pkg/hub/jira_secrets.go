@@ -58,6 +58,60 @@ var jiraASASecretFields = []string{
 	JiraASASecretFieldMCPReadAPIKey,
 }
 
+var jiraWebhookSecretKeys = []string{
+	JiraSecretWebhookSecret,
+	JiraSecretWebhookSecretPrevious,
+}
+
+// jiraWebhookSecretCleanupError indicates that the Jira site configuration was
+// disconnected, but deleting one or more stored webhook secrets failed.
+type jiraWebhookSecretCleanupError struct {
+	err error
+}
+
+func (e *jiraWebhookSecretCleanupError) Error() string { return e.err.Error() }
+func (e *jiraWebhookSecretCleanupError) Unwrap() error { return e.err }
+
+// deleteJiraWebhookSecrets removes JIRA_WEBHOOK_SECRET and
+// JIRA_WEBHOOK_SECRET_PREVIOUS from the configured secret store (or Hub DB
+// fallback). Missing secrets (store.ErrNotFound) are treated as no-ops.
+// Non-internal hub-scoped rows (e.g. user-managed environment secrets that
+// share the key name) are left untouched, matching hasStoredJiraSecret and
+// loadJiraHubSecret.
+func deleteJiraWebhookSecrets(ctx context.Context, s *Server) error {
+	var errs []error
+	for _, name := range jiraWebhookSecretKeys {
+		if err := deleteJiraInternalSecretIfOwned(ctx, s, name); err != nil {
+			errs = append(errs, fmt.Errorf("delete %s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func deleteJiraInternalSecretIfOwned(ctx context.Context, s *Server, name string) error {
+	if s.secretBackend != nil {
+		meta, err := s.secretBackend.GetMeta(ctx, name, store.ScopeHub, s.hubID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err == nil && meta != nil && meta.SecretType != store.SecretTypeInternal {
+			return nil
+		}
+		return s.deleteJiraHubSecret(ctx, name)
+	}
+	if s.store == nil {
+		return nil
+	}
+	sec, err := s.store.GetSecret(ctx, name, store.ScopeHub, s.hubID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err == nil && sec != nil && sec.SecretType != store.SecretTypeInternal {
+		return nil
+	}
+	return s.deleteJiraHubSecret(ctx, name)
+}
+
 func hasJiraReservedPrefix(s string) bool {
 	sanitized := systemOneKeyNonIDChars.ReplaceAllString(s, "-")
 	return strings.HasPrefix(strings.ToLower(sanitized), jiraSanitizedSecretPrefix)

@@ -98,6 +98,29 @@ func (s *Server) handleDeleteJira(w http.ResponseWriter, r *http.Request) {
 
 	blockingProjects, err := s.DisconnectJiraSite(ctx, force, updatedBy)
 	if err != nil {
+		var cleanupErr *jiraWebhookSecretCleanupError
+		if errors.As(err, &cleanupErr) {
+			s.syncJiraHealthCheckSchedule()
+			beforeSummary, _ := json.Marshal(map[string]any{
+				"site_url": prevCfg.SiteURL,
+				"cloud_id": prevCfg.CloudID,
+				"force":    force,
+			})
+			s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+				MutationType:  "jira.site.disconnect",
+				TargetType:    "jira_site",
+				TargetID:      s.hubID,
+				BeforeSummary: string(beforeSummary),
+			})
+			slog.Error("Jira Cloud site disconnected, but failed to delete webhook secrets; retry DELETE /api/v1/jira to clean up",
+				"user", userID,
+				"force", force,
+				"error", cleanupErr.err,
+			)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+				"Jira Cloud site was disconnected, but failed to delete stored webhook secrets; retry DELETE /api/v1/jira to clean up", nil)
+			return
+		}
 		if errors.Is(err, ErrJiraSiteHasLinks) {
 			writeError(w, http.StatusConflict, ErrCodeJiraSiteHasLinks,
 				"disconnecting the Jira Cloud site while Scion projects are linked requires ?force=true",
