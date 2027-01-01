@@ -822,12 +822,34 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Check dispatcher readiness when startup has committed to configuring one.
+	s.mu.RLock()
+	dispatcherInitializing := s.dispatcherPending != nil
+	webChatInitializing := s.webChatStoreInitializing
+	s.mu.RUnlock()
+	if dispatcherInitializing {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"status": "not_ready",
+			"reason": "dispatcher initializing",
+		})
+		return
+	}
+
 	// Check artifact store readiness when artifacts are enabled and startup
 	// expects a DB-backed artifact store (ptone/scion#5712).
 	if reason := s.artifactStoreNotReadyReason(); reason != "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"status": "not_ready",
 			"reason": reason,
+		})
+		return
+	}
+
+	// Check web chat store readiness when startup has committed to initializing one.
+	if webChatInitializing {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"status": "not_ready",
+			"reason": "web chat store initializing",
 		})
 		return
 	}

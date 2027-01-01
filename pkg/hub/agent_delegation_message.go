@@ -109,7 +109,7 @@ func senderAgentProjectID(ctx context.Context) string {
 // (validateAgentDeliverable), except when the target qualifies for hub
 // auto-wake (autoWakeModeOf). It returns nil when the send may proceed.
 func (s *Server) delegatedDeliveryRefusal(ctx context.Context, target *store.Agent, deferred bool) *AgentDMError {
-	if dmErr := s.checkDispatchAvailability(&AgentDMInput{TargetAgent: target}); dmErr != nil {
+	if dmErr := s.checkDispatchAvailability(ctx, &AgentDMInput{TargetAgent: target}); dmErr != nil {
 		return dmErr
 	}
 	if deferred {

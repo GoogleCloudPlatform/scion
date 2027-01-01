@@ -468,7 +468,7 @@ func (s *Server) ExecuteAgentDM(ctx context.Context, input *AgentDMInput) (dmRes
 	// dispatcher/broker does not leave orphaned pending rows or falsely
 	// report success. This is a pre-flight check: managed-runtime backend
 	// resolution and actual dispatch errors are handled post-persistence.
-	if dmErr := s.checkDispatchAvailability(input); dmErr != nil {
+	if dmErr := s.checkDispatchAvailability(ctx, input); dmErr != nil {
 		return nil, dmErr
 	}
 

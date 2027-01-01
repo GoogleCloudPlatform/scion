@@ -73,7 +73,7 @@ const deliveryNoticeTimeout = 15 * time.Second
 //
 // This check runs before message persistence so that unavailable dispatch
 // does not leave orphaned pending rows or falsely report success (AC-2).
-func (s *Server) checkDispatchAvailability(input *AgentDMInput) *AgentDMError {
+func (s *Server) checkDispatchAvailability(ctx context.Context, input *AgentDMInput) *AgentDMError {
 	if s.ShuttingDown() {
 		return shuttingDownDMError("")
 	}
@@ -97,7 +97,10 @@ func (s *Server) checkDispatchAvailability(input *AgentDMInput) *AgentDMError {
 		}
 	}
 
-	if s.GetDispatcher() == nil {
+	if waitForDispatcher(ctx, s) == nil {
+		if s.ShuttingDown() {
+			return shuttingDownDMError("")
+		}
 		// Broker is configured but the dispatch infrastructure is not ready.
 		return &AgentDMError{
 			Code:       ErrCodeUnavailable,

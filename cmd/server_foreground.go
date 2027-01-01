@@ -636,13 +636,19 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 			hubSrv.ExpectEmbeddedBroker()
 		}
 
-		// The artifact store initializes in step 14, after the HTTP listener
-		// starts. Mark it as initializing now whenever the store exposes a
-		// raw SQL handle so /readyz stays 503 (when artifacts are enabled)
-		// and artifact routes return a retryable 503 until SetArtifactStore
-		// completes (ptone/scion#5712).
+		// The agent dispatcher is configured in step 14, after the HTTP
+		// listener binds and any co-located broker registers. Mark it as
+		// initializing now so /readyz stays 503 and message dispatch routes
+		// wait (bounded) until SetDispatcher completes.
+		hub.ExpectDispatcher(hubSrv)
+
+		// The artifact and web chat stores initialize in step 14, after the
+		// HTTP listener starts. Mark them as initializing now whenever the
+		// store exposes a raw SQL handle so /readyz stays 503 until
+		// SetArtifactStore and SetWebChatStore complete (ptone/scion#5712).
 		if rawSQLDB(s) != nil {
 			hubSrv.ExpectArtifactStore()
+			hub.ExpectWebChatStore(hubSrv)
 		}
 
 		// Metrics and traces share one resolved identity. initHubServerFn
@@ -922,6 +928,7 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 			ws := hub.NewWebChatStore(rawDB, cfg.Database.Driver, searchOpts...)
 			if err := ws.Init(); err != nil {
 				closeSearch()
+				hub.WebChatStoreInitFailed(hubSrv)
 				log.Printf("Warning: failed to initialize webchat store: %v", err)
 			} else {
 				defer closeSearch()
