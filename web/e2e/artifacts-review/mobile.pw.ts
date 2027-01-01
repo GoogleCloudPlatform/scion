@@ -996,25 +996,33 @@ async function assertStickyToolbarMobileLayout(
     }
 
     // Consistent outline treatment: overflow (and download when visible) match
-    // the bordered secondary button style.
+    // the bordered secondary button style. WebKit snaps CSS 1px borders to
+    // device pixels (floor(dpr) / dpr, e.g. 2 / 2.625 = 0.761905px on Pixel 7),
+    // which is always >= 0.5px for dpr >= 1.
     expect(metrics.cancelStyle, `${contextLabel}: cancel style`).not.toBeNull();
     expect(metrics.overflowStyle, `${contextLabel}: overflow style`).not.toBeNull();
+    expect(metrics.cancelStyle!.borderTopStyle, `${contextLabel}: cancel border style`).toBe(
+      'solid'
+    );
     expect(
       metrics.cancelStyle!.borderTopWidth,
       `${contextLabel}: cancel has outline border`
-    ).toBeGreaterThanOrEqual(1);
+    ).toBeGreaterThanOrEqual(0.5);
     expect(
       metrics.overflowStyle!.borderTopWidth,
       `${contextLabel}: overflow has outline border`
-    ).toBeGreaterThanOrEqual(1);
+    ).toBeGreaterThanOrEqual(0.5);
     expect(metrics.overflowStyle!.borderTopStyle, `${contextLabel}: overflow border style`).toBe(
       metrics.cancelStyle!.borderTopStyle
     );
     if (metrics.downloadStyle) {
+      expect(metrics.downloadStyle.borderTopStyle, `${contextLabel}: download border style`).toBe(
+        'solid'
+      );
       expect(
         metrics.downloadStyle.borderTopWidth,
         `${contextLabel}: download has outline border`
-      ).toBeGreaterThanOrEqual(1);
+      ).toBeGreaterThanOrEqual(0.5);
     }
 
     if (metrics.actionGroup.length > 1) {
