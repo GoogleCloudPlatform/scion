@@ -114,6 +114,161 @@ func TestTriggerJiraStatus_TextAndJSON(t *testing.T) {
 	assert.Equal(t, "https://acme.atlassian.net", decoded.Jira.SiteURL)
 }
 
+func TestTriggerJiraStatus_ReadinessDisplayStates(t *testing.T) {
+	cases := []struct {
+		name      string
+		settings  hubclient.ProjectJiraTriggerSettings
+		jira      hubclient.ProjectJiraStatus
+		wantReady string
+		wantExtra []string
+	}{
+		{
+			name: "linked and enabled with zero bindings is not ready",
+			settings: hubclient.ProjectJiraTriggerSettings{
+				TriggersEnabled: true,
+				Linked:          true,
+			},
+			jira: hubclient.ProjectJiraStatus{
+				SiteConfigured:  true,
+				CloudIDResolved: true,
+				SiteURL:         "https://acme.atlassian.net",
+				Linked:          true,
+				TriggersEnabled: true,
+				EffectiveReady:  true,
+				Bindings:        nil,
+			},
+			wantReady: "Readiness:        not ready (no Jira project bindings)",
+			wantExtra: []string{"Bindings:         (none)"},
+		},
+		{
+			name: "linked and enabled with all healthy bindings is ready",
+			settings: hubclient.ProjectJiraTriggerSettings{
+				TriggersEnabled: true,
+				Linked:          true,
+			},
+			jira: hubclient.ProjectJiraStatus{
+				SiteConfigured:  true,
+				CloudIDResolved: true,
+				SiteURL:         "https://acme.atlassian.net",
+				Linked:          true,
+				TriggersEnabled: true,
+				EffectiveReady:  true,
+				Bindings: []hubclient.JiraProjectBinding{
+					{JiraProjectID: "10000", JiraProjectKey: "ENG", State: "ok"},
+					{JiraProjectID: "10001", JiraProjectKey: "OPS", State: "ok"},
+				},
+			},
+			wantReady: "Readiness:        ready",
+			wantExtra: []string{"Bindings:         ENG, OPS"},
+		},
+		{
+			name: "linked and enabled with partial healthy bindings is partial",
+			settings: hubclient.ProjectJiraTriggerSettings{
+				TriggersEnabled: true,
+				Linked:          true,
+			},
+			jira: hubclient.ProjectJiraStatus{
+				SiteConfigured:  true,
+				CloudIDResolved: true,
+				SiteURL:         "https://acme.atlassian.net",
+				Linked:          true,
+				TriggersEnabled: true,
+				EffectiveReady:  true,
+				Bindings: []hubclient.JiraProjectBinding{
+					{JiraProjectID: "10000", JiraProjectKey: "ENG", State: "ok"},
+					{JiraProjectID: "10001", JiraProjectKey: "OPS", State: "proof_failed"},
+				},
+			},
+			wantReady: "Readiness:        partial (1/2 bindings ok)",
+			wantExtra: []string{"Bindings:         ENG, OPS [proof_failed]"},
+		},
+		{
+			name: "linked with triggers disabled is not ready",
+			settings: hubclient.ProjectJiraTriggerSettings{
+				TriggersEnabled: false,
+				Linked:          true,
+			},
+			jira: hubclient.ProjectJiraStatus{
+				SiteConfigured:  true,
+				CloudIDResolved: true,
+				SiteURL:         "https://acme.atlassian.net",
+				Linked:          true,
+				TriggersEnabled: false,
+				EffectiveReady:  true,
+				Bindings: []hubclient.JiraProjectBinding{
+					{JiraProjectID: "10000", JiraProjectKey: "ENG", State: "ok"},
+				},
+			},
+			wantReady: "Readiness:        not ready (triggers disabled)",
+		},
+		{
+			name: "unlinked project is not ready",
+			settings: hubclient.ProjectJiraTriggerSettings{
+				TriggersEnabled: false,
+				Linked:          false,
+			},
+			jira: hubclient.ProjectJiraStatus{
+				SiteConfigured:  true,
+				CloudIDResolved: true,
+				SiteURL:         "https://acme.atlassian.net",
+				Linked:          false,
+				TriggersEnabled: false,
+				EffectiveReady:  false,
+			},
+			wantReady: "Readiness:        not ready (not linked)",
+		},
+		{
+			name: "linked and enabled with effective ready false is not ready",
+			settings: hubclient.ProjectJiraTriggerSettings{
+				TriggersEnabled: true,
+				Linked:          true,
+			},
+			jira: hubclient.ProjectJiraStatus{
+				SiteConfigured:  true,
+				CloudIDResolved: true,
+				SiteURL:         "https://acme.atlassian.net",
+				Linked:          true,
+				TriggersEnabled: true,
+				EffectiveReady:  false,
+				Bindings: []hubclient.JiraProjectBinding{
+					{JiraProjectID: "10000", JiraProjectKey: "ENG", State: "proof_failed"},
+				},
+			},
+			wantReady: "Readiness:        not ready",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetTriggerJiraFlags(t)
+			withMockTriggerPresetHub(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/trigger-sources/jira":
+					_ = json.NewEncoder(w).Encode(tc.settings)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/proj-1/jira":
+					_ = json.NewEncoder(w).Encode(tc.jira)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}, hubsync.CredentialKindOAuth)
+
+			var runErr error
+			stdout := captureStdout(t, func() {
+				runErr = runTriggerJiraStatus(triggerJiraStatusCmd, nil)
+			})
+			require.NoError(t, runErr)
+			assert.Contains(t, stdout, tc.wantReady)
+			if tc.wantReady != "Readiness:        ready" {
+				assert.NotContains(t, stdout, "Readiness:        ready\n")
+			}
+			for _, extra := range tc.wantExtra {
+				assert.Contains(t, stdout, extra)
+			}
+		})
+	}
+}
+
 func TestTriggerJiraStatus_BestEffortJiraLink404(t *testing.T) {
 	resetTriggerJiraFlags(t)
 
