@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -195,4 +196,78 @@ func TestIAPServiceAccount_AdminEmailsExcludedAndSupportedPromotion(t *testing.T
 		recAfterReconcile := doIAPRequest(t, "sub-listed-sa", listedSA)
 		assert.Equal(t, http.StatusOK, recAfterReconcile.Code, "body=%s", recAfterReconcile.Body.String())
 	})
+}
+
+func TestReconcileSuperAdminBindings_ServiceAccountDomainVariants(t *testing.T) {
+	_, st := testServer(t)
+	ctx := context.Background()
+
+	const (
+		cloudbuildSA   = "123456@cloudbuild.gserviceaccount.com"
+		trailingDotSA  = "sa@example.iam.gserviceaccount.com."
+		mixedCaseSA    = "SA@CloudServices.GServiceAccount.COM."
+		lookalikeHuman = "admin@notgserviceaccount.com"
+	)
+
+	uCB := &store.User{ID: api.NewUUID(), Email: cloudbuildSA, DisplayName: "CloudBuild SA", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	uDot := &store.User{ID: api.NewUUID(), Email: trailingDotSA, DisplayName: "TrailingDot SA", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	uBound := &store.User{ID: api.NewUUID(), Email: "member@example.org", DisplayName: "Bound SA", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	uHuman := &store.User{ID: api.NewUUID(), Email: lookalikeHuman, DisplayName: "Lookalike Human", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	users := []*store.User{uCB, uDot, uBound, uHuman}
+	for _, u := range users {
+		require.NoError(t, st.CreateUser(ctx, u))
+	}
+	require.NoError(t, st.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:            api.NewUUID(),
+		UserID:        uBound.ID,
+		Provider:      "google",
+		Issuer:        "https://accounts.google.com",
+		Subject:       "sub-sa-variant",
+		Email:         mixedCaseSA,
+		EmailVerified: true,
+	}))
+
+	adminEmails := []string{cloudbuildSA, trailingDotSA, mixedCaseSA, lookalikeHuman}
+	adminSet := map[string]bool{
+		cloudbuildSA:                            true,
+		trailingDotSA:                           true,
+		"sa@cloudservices.gserviceaccount.com.": true,
+		lookalikeHuman:                          true,
+	}
+
+	for _, u := range users[:3] {
+		matched, err := userMatchesAdminSet(ctx, st, u, adminSet)
+		require.NoError(t, err)
+		assert.False(t, matched, "service account variant %s (%s) must not match adminSet", u.ID, u.Email)
+	}
+	matchedHuman, err := userMatchesAdminSet(ctx, st, users[3], adminSet)
+	require.NoError(t, err)
+	assert.True(t, matchedHuman, "human lookalike domain %s must match adminSet", lookalikeHuman)
+
+	var logBuf iapSATestLogBuffer
+	origSlog := slog.Default()
+	origLogWriter := log.Default().Writer()
+	origLogFlags := log.Default().Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer func() {
+		slog.SetDefault(origSlog)
+		log.Default().SetOutput(origLogWriter)
+		log.Default().SetFlags(origLogFlags)
+	}()
+
+	demotionSafe, err := ReconcileSuperAdminBindings(ctx, st, adminEmails, store.UserRoleMember)
+	require.NoError(t, err)
+	assert.True(t, demotionSafe)
+	assert.Contains(t, logBuf.String(), "ignored_service_account_count=3")
+	assert.NotContains(t, logBuf.String(), cloudbuildSA)
+	assert.NotContains(t, logBuf.String(), trailingDotSA)
+
+	for _, u := range users[:3] {
+		got, err := st.GetUser(ctx, u.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.UserRoleMember, got.Role, "user %s must remain member", u.ID)
+	}
+	gotHuman, err := st.GetUser(ctx, uHuman.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.UserRoleAdmin, gotHuman.Role, "lookalike human must be promoted to admin")
 }

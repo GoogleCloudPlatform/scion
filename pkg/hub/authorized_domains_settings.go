@@ -252,7 +252,7 @@ func rejectDomainRestrictedEmptyDomains(w http.ResponseWriter, mode string, doma
 // determineUserRoleForEmails and userMatchesAdminSet).
 func hasServiceAccountAdminEmail(admins []string) bool {
 	for _, e := range admins {
-		if isGoogleServiceAccount(strings.TrimSpace(e)) {
+		if isServiceAccountDomainEmail(e) {
 			return true
 		}
 	}

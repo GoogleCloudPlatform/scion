@@ -1999,7 +1999,7 @@ func userMatchesAdminSet(ctx context.Context, s store.Store, u *store.User, admi
 	if len(adminSet) == 0 || u == nil {
 		return false, nil
 	}
-	if !isGoogleServiceAccount(u.Email) && adminSet[strings.ToLower(u.Email)] {
+	if !isServiceAccountDomainEmail(u.Email) && adminSet[strings.ToLower(u.Email)] {
 		return true, nil
 	}
 	if s == nil {
@@ -2010,7 +2010,7 @@ func userMatchesAdminSet(ctx context.Context, s store.Store, u *store.User, admi
 		return false, err
 	}
 	for _, b := range bindings {
-		if b.Provider == "google" && b.EmailVerified && b.Email != "" && !isGoogleServiceAccount(b.Email) {
+		if b.Provider == "google" && b.EmailVerified && b.Email != "" && !isServiceAccountDomainEmail(b.Email) {
 			if adminSet[strings.ToLower(b.Email)] {
 				return true, nil
 			}
@@ -2072,7 +2072,7 @@ func reconcileSuperAdminBindings(ctx context.Context, s store.Store, adminEmails
 		if norm == "" {
 			continue
 		}
-		if isGoogleServiceAccount(norm) {
+		if isServiceAccountDomainEmail(norm) {
 			ignoredServiceAccounts++
 		}
 		adminSet[norm] = true

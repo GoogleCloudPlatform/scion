@@ -816,6 +816,8 @@ Key settings:
   its user record is active, then promote it via **Admin > Users**,
   `PATCH /api/v1/users/{id}`, or `scion admin promote --email <sa>` on the VM
   (which creates a protected `admin-api` binding that survives restarts).
+  Prefer a dedicated service account or a scoped User Access Token when full
+  super-admin access is not required.
 - `broker.instances` — configures the co-located flat Runtime Broker instance
   (`key: local-docker`, `name: Local Docker`, `runtime_target.type: docker`)
   so the Hub records a `docker` runtime target on its embedded Runtime Broker
