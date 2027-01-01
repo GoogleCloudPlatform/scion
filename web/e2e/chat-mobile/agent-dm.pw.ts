@@ -1557,4 +1557,102 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       'breakpoint+1 actions stay right-aligned'
     ).toBeLessThanOrEqual(1);
   });
+
+  test('@static initializing, stopping, and quota_exhausted render canonical glyphs without overflow in icon-only and desktop headers', async ({
+    page,
+  }) => {
+    const viewportWidth = page.viewportSize()?.width ?? 0;
+    const phone = viewportWidth <= 768;
+
+    const cases = [
+      {
+        phase: 'running',
+        activity: 'initializing',
+        status: 'initializing',
+        emoji: '🔌',
+        label: 'starting',
+      },
+      {
+        phase: 'stopping',
+        activity: '',
+        status: 'stopping',
+        emoji: '🛑',
+        label: 'stopping',
+      },
+      {
+        phase: 'running',
+        activity: 'quota_exhausted',
+        status: 'quota_exhausted',
+        emoji: '🪫',
+        label: 'quota exhausted',
+      },
+    ] as const;
+
+    for (const c of cases) {
+      await openAgentDM(page, 'Coder One', TEST_AVATAR, {
+        phase: c.phase,
+        activity: c.activity,
+      });
+
+      const badge = await page.locator('.v2-thread-header').evaluate((header) => {
+        const host = header.querySelector<HTMLElement>(
+          'scion-chat-header-status-badge.conv-agent-status'
+        );
+        const inner = host?.shadowRoot?.querySelector<HTMLElement>('.badge');
+        if (!host || !inner) return null;
+        const rect = inner.getBoundingClientRect();
+        const emojiEl = inner.querySelector<HTMLElement>('.emoji');
+        const labelEl = inner.querySelector<HTMLElement>('.label');
+        const emojiRect = emojiEl?.getBoundingClientRect() ?? null;
+        return {
+          status: host.getAttribute('status'),
+          iconOnly: inner.classList.contains('icon-only'),
+          emoji: emojiEl?.textContent?.trim() ?? null,
+          labelText: labelEl?.textContent?.trim() ?? null,
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+          emojiLeft: emojiRect?.left ?? 0,
+          emojiRight: emojiRect?.right ?? 0,
+          emojiTop: emojiRect?.top ?? 0,
+          emojiBottom: emojiRect?.bottom ?? 0,
+          emojiWidth: emojiRect?.width ?? 0,
+          emojiHeight: emojiRect?.height ?? 0,
+          labelHeight: labelEl?.getBoundingClientRect().height ?? 0,
+          scrollWidth: inner.scrollWidth,
+          clientWidth: inner.clientWidth,
+        };
+      });
+
+      expect(badge, `${c.status} badge present`).not.toBeNull();
+      expect(badge!.status).toBe(c.status);
+      expect(badge!.emoji).toBe(c.emoji);
+      expect(badge!.emojiWidth).toBeGreaterThan(0);
+      expect(badge!.emojiHeight).toBeGreaterThan(0);
+      expect(badge!.height).toBe(24);
+      // Emoji fits inside the badge pill bounds without clipping or overflowing.
+      expect(badge!.emojiLeft).toBeGreaterThanOrEqual(badge!.left - 0.5);
+      expect(badge!.emojiRight).toBeLessThanOrEqual(badge!.right + 0.5);
+      expect(badge!.emojiTop).toBeGreaterThanOrEqual(badge!.top - 0.5);
+      expect(badge!.emojiBottom).toBeLessThanOrEqual(badge!.bottom + 0.5);
+
+      if (phone) {
+        expect(badge!.iconOnly).toBe(true);
+        expect(badge!.labelText).toBeNull();
+        expect(badge!.width).toBe(24);
+        await assertNoHorizontalOverflow(page);
+      } else {
+        expect(badge!.iconOnly).toBe(false);
+        expect(badge!.labelText).toBe(c.label);
+        expect(badge!.width).toBeGreaterThan(24);
+        expect(badge!.labelHeight).toBeLessThanOrEqual(badge!.height);
+        expect(badge!.scrollWidth).toBeLessThanOrEqual(badge!.clientWidth + 1);
+        const m = await measureHeader(page);
+        expect(m.right).toBeLessThanOrEqual(m.innerWidth + 0.5);
+      }
+    }
+  });
 });

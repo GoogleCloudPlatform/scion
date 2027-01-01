@@ -19,10 +19,12 @@ import { render } from 'lit';
 import {
   ACTIVITY_DISPLAY,
   ACTIVITY_TOOLTIPS,
+  PHASE_DISPLAY,
   activityTooltip,
   agentReportedStatusHint,
   agentStatusBadge,
   agentStatusTooltip,
+  getStateDisplay,
   harnessErrorHint,
   isProvisionedOnly,
   STALLED_NO_HOOK_ACTIVITY_HINT,
@@ -523,5 +525,33 @@ describe('status badge tooltips and agent-reported status (ptone/scion#8723)', (
     expect(agentReportedStatusHint(null, 'blocked')).toBeUndefined();
     expect(agentReportedStatusHint({ message: 'waiting' }, undefined)).toBeUndefined();
     expect(agentReportedStatusHint({ message: 'waiting' }, null)).toBeUndefined();
+  });
+});
+
+describe('canonical state glyphs', () => {
+  it('assigns a unique non-empty glyph to every phase and activity and never uses the brand sprout', () => {
+    const entries: Array<[string, string]> = [
+      ...Object.entries(PHASE_DISPLAY).map(([k, v]): [string, string] => [k, v.emoji]),
+      ...Object.entries(ACTIVITY_DISPLAY).map(([k, v]): [string, string] => [k, v.emoji]),
+    ];
+
+    expect(entries.length).toBe(23);
+
+    const seen = new Map<string, string>();
+    for (const [state, emoji] of entries) {
+      expect(emoji, `empty glyph for ${state}`).toBeTruthy();
+      expect(emoji, `${state} must not use the Scion brand sprout`).not.toBe('🌱');
+      expect(
+        seen.has(emoji),
+        `canonical glyph collision: "${emoji}" shared by ${seen.get(emoji)} and ${state}`
+      ).toBe(false);
+      seen.set(emoji, state);
+    }
+  });
+
+  it('maps initializing, stopping, and quota_exhausted to their canonical glyphs', () => {
+    expect(getStateDisplay('initializing').emoji).toBe('🔌');
+    expect(getStateDisplay('stopping').emoji).toBe('🛑');
+    expect(getStateDisplay('quota_exhausted').emoji).toBe('🪫');
   });
 });

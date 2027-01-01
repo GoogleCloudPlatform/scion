@@ -94,12 +94,31 @@ describe('scion-chat-header-status-badge', () => {
       | null;
     expect(suspendedTip?.content).toBe(`suspended · idle (idle): ${tipText}`);
 
-    // Desktop mode uses the canonical agent-state emoji (e.g. initializing -> 🚀), not the icon-only override.
-    document.body.innerHTML = '';
-    const initEl = await mount({ status: 'initializing' });
-    expect(initEl.shadowRoot?.querySelector('.badge .emoji')?.textContent?.trim()).toBe('🚀');
-    expect(initEl.shadowRoot?.querySelector('.badge .label')?.textContent?.trim()).toBe('starting');
-    expect(initEl.shadowRoot?.querySelector('.badge')?.classList.contains('pulse')).toBe(true);
+    // Desktop and icon-only modes share the canonical agent-state emoji (ptone/scion#13431).
+    for (const [status, expectedEmoji, expectedLabel, expectedPulse] of [
+      ['initializing', '🔌', 'starting', true],
+      ['stopping', '🛑', 'stopping', true],
+      ['quota_exhausted', '🪫', 'quota exhausted', false],
+    ] as const) {
+      document.body.innerHTML = '';
+      const desktopEl = await mount({ status });
+      expect(desktopEl.shadowRoot?.querySelector('.badge .emoji')?.textContent?.trim()).toBe(
+        expectedEmoji
+      );
+      expect(desktopEl.shadowRoot?.querySelector('.badge .label')?.textContent?.trim()).toBe(
+        expectedLabel
+      );
+      expect(desktopEl.shadowRoot?.querySelector('.badge')?.classList.contains('pulse')).toBe(
+        expectedPulse
+      );
+
+      document.body.innerHTML = '';
+      const iconOnlyEl = await mount({ status, iconOnly: true });
+      expect(iconOnlyEl.shadowRoot?.querySelector('.badge .emoji')?.textContent?.trim()).toBe(
+        expectedEmoji
+      );
+      expect(iconOnlyEl.shadowRoot?.querySelector('.badge .label')).toBeNull();
+    }
   });
 
   it('renders icon-only pill without visible words when iconOnly is set, preserving aria-label, role, tabindex, tooltip, and pulse rules', async () => {
