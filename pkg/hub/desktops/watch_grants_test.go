@@ -19,6 +19,7 @@ package desktops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -528,4 +529,226 @@ func TestWatchCredentialExpiryCaps(t *testing.T) {
 	g, err := e.wg.Issue(context.Background(), e.request())
 	require.NoError(t, err)
 	assert.True(t, g.Claims.AuthzUntil.Equal(e.token.ExpiresAt.Truncate(time.Second)), "authz_until %v, credential %v", g.Claims.AuthzUntil, e.token.ExpiresAt)
+}
+
+// relayGenOverride wraps a live WatchLive view and overrides only the observed
+// session and relay generations, leaving transport liveness, identity, epoch,
+// and registry admission untouched.
+type relayGenOverride struct {
+	inner     WatchLive
+	recordGen atomic.Int64
+	relayGen  atomic.Int64
+}
+
+func (r *relayGenOverride) GuestSession(ctx context.Context, sessionID string, want registry.Want) (WatchSession, error) {
+	s, err := r.inner.GuestSession(ctx, sessionID, want)
+	s.Record.RelayGeneration = r.recordGen.Load()
+	s.RelayGeneration = r.relayGen.Load()
+	return s, err
+}
+
+// Isolated Hub relay-generation guard: when every other check (live transport,
+// desktop identity, bound connection epoch, registry admission, and durable
+// eligibility) holds, an older positive record generation or non-positive
+// generation refuses both Issue and Renew with WatchStaleConnection and nil
+// grant/renewal. Restoring matched positive generation (> 1) succeeds.
+func TestWatchStaleRelayGenerationGuard(t *testing.T) {
+	ctx := context.Background()
+	e := newWatchEnv(t)
+	e.connect(t, e.node)
+
+	live := &relayGenOverride{inner: e.wg.Live}
+	live.recordGen.Store(2)
+	live.relayGen.Store(2)
+	e.wg.Live = live
+
+	openGrant, err := e.wg.Issue(ctx, e.request())
+	require.NoError(t, err, "initial matched positive generation (> 1) must succeed")
+	require.NotNil(t, openGrant)
+	st, ids, _, err := openWatch(t, e.node, openGrant)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+
+	assertEligibleExceptGen := func(t *testing.T, wantRecordGen, wantRelayGen int64) {
+		t.Helper()
+		s, err := live.GuestSession(ctx, openGrant.Claims.Target.SessionID, openGrant.Want)
+		require.NoError(t, err)
+		require.True(t, s.Live)
+		require.Equal(t, openGrant.Claims.Target.SessionID, s.Record.SessionID)
+		require.Equal(t, registry.PrincipalDesktop, s.Record.PrincipalKind)
+		require.Equal(t, openGrant.Claims.Target.ID, s.Record.PrincipalID)
+		require.Equal(t, openGrant.Claims.Target.ConnectionEpoch, s.Record.ConnectionEpoch)
+		require.True(t, s.Admission.Admissible)
+		require.Equal(t, wantRecordGen, s.Record.RelayGeneration)
+		require.Equal(t, wantRelayGen, s.RelayGeneration)
+	}
+
+	// Stale record generation: 1 <= r.RelayGeneration < s.RelayGeneration.
+	live.recordGen.Store(1)
+	live.relayGen.Store(2)
+	assertEligibleExceptGen(t, 1, 2)
+
+	g, err := e.wg.Issue(ctx, e.request())
+	assert.Nil(t, g)
+	assertWatchDenied(t, err, WatchStaleConnection)
+	assert.Contains(t, err.Error(), "session relay generation 1 is not the current 2")
+
+	r, err := e.wg.Renew(ctx, e.desk.ID, openGrant.Claims, ids.StreamID)
+	assert.Nil(t, r)
+	assertWatchDenied(t, err, WatchStaleConnection)
+	assert.Contains(t, err.Error(), "session relay generation 1 is not the current 2")
+
+	// Equal non-positive generations (0 and -1).
+	for _, gen := range []int64{0, -1} {
+		live.recordGen.Store(gen)
+		live.relayGen.Store(gen)
+		assertEligibleExceptGen(t, gen, gen)
+		wantMsg := fmt.Sprintf("session relay generation %d is not the current %d", gen, gen)
+
+		g, err := e.wg.Issue(ctx, e.request())
+		assert.Nil(t, g)
+		assertWatchDenied(t, err, WatchStaleConnection)
+		assert.Contains(t, err.Error(), wantMsg)
+
+		r, err := e.wg.Renew(ctx, e.desk.ID, openGrant.Claims, ids.StreamID)
+		assert.Nil(t, r)
+		assertWatchDenied(t, err, WatchStaleConnection)
+		assert.Contains(t, err.Error(), wantMsg)
+	}
+
+	// Positive control: restore matched positive generation (> 1).
+	live.recordGen.Store(2)
+	live.relayGen.Store(2)
+	assertEligibleExceptGen(t, 2, 2)
+
+	g, err = e.wg.Issue(ctx, e.request())
+	require.NoError(t, err)
+	require.NotNil(t, g)
+
+	r, err = e.wg.Renew(ctx, e.desk.ID, openGrant.Claims, ids.StreamID)
+	require.NoError(t, err)
+	require.NotNil(t, r)
+}
+
+// assertWatchGrantCryptographicallyValid verifies g's signature, expected
+// signed claims (including NotBefore, Expiry, AuthzUntil), and guest
+// credential validity without consuming replay state or logging raw token/JTI.
+func assertWatchGrantCryptographicallyValid(t *testing.T, e *watchEnv, g *WatchGrant) {
+	t.Helper()
+	now := time.Now()
+	rc, err := grant.VerifyRecheck(g.Token, e.keys, grant.RecheckExpectation{
+		Issuer:   watchIssuer,
+		Target:   g.Claims.Target,
+		OpenJTI:  g.Claims.JTI,
+		StreamID: 1,
+	}, now)
+	require.NoError(t, err, "pre-crash grant must retain a valid cryptographic signature and expected binding")
+	require.False(t, rc.Renewal)
+	require.Equal(t, watchIssuer, rc.Issuer)
+	require.Equal(t, g.Claims.Subject, rc.Subject)
+	require.Equal(t, g.Claims.ProjectID, rc.ProjectID)
+	require.Equal(t, g.Claims.Target, rc.Target)
+	require.True(t, rc.Stream.Equal(g.Claims.Stream))
+	require.Equal(t, grant.ViaWatch, rc.Via)
+	require.True(t, rc.NotBefore.Equal(g.Claims.NotBefore))
+	require.False(t, now.Before(rc.NotBefore), "grant NotBefore must not be in the future")
+	require.True(t, rc.Expiry.Equal(g.Claims.Expiry))
+	require.True(t, now.Before(rc.Expiry), "grant Expiry must remain in the future")
+	require.True(t, rc.AuthzUntil.Equal(g.Claims.AuthzUntil))
+	require.True(t, now.Before(rc.AuthzUntil), "grant AuthzUntil must remain in the future")
+	require.True(t, now.Before(e.token.ExpiresAt), "guest credential must remain unexpired")
+}
+
+// Actual pre-crash grants (A1 and reserved unused A2) replayed across an
+// abrupt transport loss and Hub relay restart are refused at the relay
+// boundary (*relay.StaleRouteError, Reason == "not_local") both before and
+// after fresh authorized connection C, with zero new capture dials, C's
+// OpenStreams unchanged, and continuing C frame delivery unaffected.
+func TestWatchPreCrashGrantReplayAcrossRestart(t *testing.T) {
+	ctx := context.Background()
+	e := newWatchEnv(t)
+
+	// Instrument capture dials before connecting any guest.
+	var captureDials atomic.Int64
+	baseCapture := e.capture
+	e.capture = func(ctx context.Context) (io.ReadWriteCloser, error) {
+		captureDials.Add(1)
+		return baseCapture(ctx)
+	}
+
+	a := e.connect(t, e.node)
+	grantA1, err := e.wg.Issue(ctx, e.request())
+	require.NoError(t, err)
+	require.NotNil(t, grantA1)
+	grantA2, err := e.wg.Issue(ctx, e.request())
+	require.NoError(t, err)
+	require.NotNil(t, grantA2)
+	require.NotEmpty(t, grantA1.Claims.JTI)
+	require.NotEmpty(t, grantA2.Claims.JTI)
+	require.True(t, grantA1.Claims.JTI != grantA2.Claims.JTI, "A1 and A2 must carry distinct JTIs")
+	require.Equal(t, int64(0), captureDials.Load())
+
+	// Abrupt transport loss without release, retaining durable binding and keys.
+	_ = a.ls.Close()
+	waitGone(t, e.node, a.welcome.SessionID)
+	b, err := e.st.GetDesktopGuestBindingByLaunch(ctx, e.desk.AllocationID, e.desk.Incarnation)
+	require.NoError(t, err)
+	require.Equal(t, a.welcome.SessionID, b.SessionID)
+
+	// Restart relay and grant service over persisted state.
+	e.node.Relay.Kill()
+	n2 := e.rw.StartNode("hub-b", nil)
+	wg2 := e.grants(n2)
+
+	assertNotLocalRefusal := func(t *testing.T, g *WatchGrant, wantDials int64) {
+		t.Helper()
+		st, ids, ls, err := openWatch(t, n2, g)
+		var staleErr *relay.StaleRouteError
+		require.ErrorAs(t, err, &staleErr)
+		assert.Equal(t, "not_local", staleErr.Reason)
+		assert.Nil(t, st)
+		assert.Nil(t, ls)
+		assert.Zero(t, ids)
+		assert.Equal(t, wantDials, captureDials.Load())
+	}
+
+	// Before fresh auth C: A1 is cryptographically valid and unexpired, yet refused.
+	assertWatchGrantCryptographicallyValid(t, e, grantA1)
+	assertNotLocalRefusal(t, grantA1, 0)
+
+	// After fresh auth C: same allocation/incarnation, fresh binding, higher epoch.
+	c := e.connect(t, n2)
+	grantC, err := wg2.Issue(ctx, e.request())
+	require.NoError(t, err)
+	require.NotNil(t, grantC)
+	assert.Equal(t, e.desk.AllocationID, grantC.Claims.Target.ID)
+	assert.Equal(t, strconv.FormatInt(e.desk.Incarnation, 10), grantC.Claims.Target.EndpointIncarnation)
+	assert.Equal(t, c.welcome.SessionID, grantC.Claims.Target.SessionID)
+	assert.NotEqual(t, a.welcome.SessionID, c.welcome.SessionID)
+	assert.Greater(t, grantC.Claims.Target.ConnectionEpoch, a.welcome.Epoch)
+
+	stC, _, _, err := openWatch(t, n2, grantC)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stC.Close() })
+	assert.Equal(t, int64(1), captureDials.Load())
+	watchFrame(t, stC)
+	require.Equal(t, 1, c.g.OpenStreams())
+
+	// Post-C replay of A1 and reserved unused A2.
+	for _, stale := range []*WatchGrant{grantA1, grantA2} {
+		assertWatchGrantCryptographicallyValid(t, e, stale)
+		require.Equal(t, 1, c.g.OpenStreams())
+		assertNotLocalRefusal(t, stale, 1)
+		assert.Equal(t, 1, c.g.OpenStreams())
+	}
+
+	// Continuing C traffic on the already-handshaked stream without re-handshaking.
+	_, err = stC.Write([]byte{3, 0, 0, 0, 0, 0, 0, 1, 0, 1})
+	require.NoError(t, err)
+	fr := make([]byte, 20)
+	_, err = io.ReadFull(stC, fr)
+	require.NoError(t, err)
+	require.Equal(t, byte(0x5a), fr[16], "a continuing frame from the guest capture source")
+	assert.Equal(t, int64(1), captureDials.Load())
+	assert.Equal(t, 1, c.g.OpenStreams())
 }
