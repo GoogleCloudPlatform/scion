@@ -58,15 +58,22 @@ func TestArtifactListViewGrantsModes(t *testing.T) {
 	}
 }
 
+// findLine returns the first line of s whose leading-whitespace-trimmed text
+// starts with prefix.
+func findLine(s, prefix string) (string, bool) {
+	for _, l := range strings.Split(s, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(l, " \t"), prefix) {
+			return l, true
+		}
+	}
+	return "", false
+}
+
 // containsLine reports whether some line of s, with leading space removed,
 // starts with prefix.
 func containsLine(s, prefix string) bool {
-	for _, l := range strings.Split(s, "\n") {
-		if strings.HasPrefix(strings.TrimLeft(l, " \t"), prefix) {
-			return true
-		}
-	}
-	return false
+	_, ok := findLine(s, prefix)
+	return ok
 }
 
 // TestArtifactCommentsMode: artifact comments only reads, with the
@@ -104,6 +111,8 @@ func TestArtifactTransferMode(t *testing.T) {
 		root.AddCommand(art)
 		applyModeRestrictions(root, mode)
 		assert.Contains(t, collectCommandNames(root), "artifact.transfer", "artifact.transfer in %s mode", mode)
-		assert.True(t, containsLine(art.Long, "scion artifact transfer <ref> --to <agent>"), "transfer help line in %s mode", mode)
+		transferLine, found := findLine(art.Long, "scion artifact transfer <ref> --to <agent>")
+		assert.True(t, found, "transfer help line in %s mode", mode)
+		assert.NotContains(t, strings.ToLower(transferLine), "users only", "transfer help line must not claim users only in %s mode", mode)
 	}
 }
