@@ -430,11 +430,22 @@ func (g *Guest) Renew(ctx context.Context, streamID uint32, token []byte) (time.
 	if !c.AuthzUntil.After(ws.grantUntil) {
 		return time.Time{}, errors.New("guestwatch: renewal does not extend grant")
 	}
+	// Compute proposed deadline outside reg.mu (never invoke CredentialExpiry under reg.mu).
 	until := g.deadline(c.AuthzUntil)
-	if !commitNow.Before(until) {
-		return time.Time{}, fmt.Errorf("%w: renewal lands past the credential expiry", ErrNoCredential)
-	}
+	var applyErr error
 	apply := func() {
+		// Re-sample clock at the actual serialized update point so a cutoff
+		// crossed during CredentialExpiry or while awaiting reg.mu cannot revive
+		// an expired stream or accept a proposed deadline at/before now.
+		applyNow := g.clk().Now()
+		if !applyNow.Before(ws.until) {
+			applyErr = ErrUntracked
+			return
+		}
+		if !applyNow.Before(until) {
+			applyErr = fmt.Errorf("%w: renewal lands past the credential expiry", ErrNoCredential)
+			return
+		}
 		ws.grantUntil = c.AuthzUntil
 		if until.After(ws.until) {
 			ws.until = until
@@ -449,6 +460,9 @@ func (g *Guest) Renew(ctx context.Context, streamID uint32, token []byte) (time.
 		}
 	} else {
 		apply()
+	}
+	if applyErr != nil {
+		return time.Time{}, applyErr
 	}
 	return ws.until, nil
 }

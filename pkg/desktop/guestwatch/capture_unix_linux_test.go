@@ -1607,3 +1607,496 @@ func TestCaptureUnixSiblingIsolation(t *testing.T) {
 		t.Fatalf("open streams = %d, want 0", g.OpenStreams())
 	}
 }
+
+// delayedTimerClock is a deterministic clock.Clock whose time can advance
+// without immediately running due timer callbacks (modeling delayed timer
+// dispatch or an expire callback waiting on Guest.mu).
+type delayedTimerClock struct {
+	mu       sync.Mutex
+	now      time.Time
+	armCount int
+	timers   []*delayedTimer
+}
+
+type delayedTimer struct {
+	c       *delayedTimerClock
+	at      time.Time
+	f       func()
+	stopped bool
+	fired   bool
+}
+
+func newDelayedTimerClock(t time.Time) *delayedTimerClock {
+	return &delayedTimerClock{now: t}
+}
+
+func (c *delayedTimerClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *delayedTimerClock) AfterFunc(d time.Duration, f func()) clock.Timer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.armCount++
+	tm := &delayedTimer{c: c, at: c.now.Add(d), f: f}
+	c.timers = append(c.timers, tm)
+	return tm
+}
+
+func (t *delayedTimer) Stop() bool {
+	t.c.mu.Lock()
+	defer t.c.mu.Unlock()
+	if t.stopped || t.fired {
+		return false
+	}
+	t.stopped = true
+	return true
+}
+
+func (c *delayedTimerClock) SetNow(t time.Time) {
+	c.mu.Lock()
+	c.now = t
+	c.mu.Unlock()
+}
+
+func (c *delayedTimerClock) ArmCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.armCount
+}
+
+// FireDue runs all unstopped timers whose deadline is <= now.
+func (c *delayedTimerClock) FireDue() {
+	for {
+		c.mu.Lock()
+		var due []*delayedTimer
+		for _, tm := range c.timers {
+			if !tm.stopped && !tm.fired && !tm.at.After(c.now) {
+				tm.fired = true
+				due = append(due, tm)
+			}
+		}
+		c.mu.Unlock()
+		if len(due) == 0 {
+			return
+		}
+		for _, tm := range due {
+			tm.f()
+		}
+	}
+}
+
+// commitHookSource wraps a CaptureSource so tests can deterministically advance
+// a delayedTimerClock after CredentialExpiry has returned and right before
+// lease.Commit acquires reg.mu.
+type commitHookSource struct {
+	inner        CaptureSource
+	beforeCommit func()
+}
+
+func (s *commitHookSource) Acquire(ctx context.Context) (io.ReadWriteCloser, CaptureLease, error) {
+	conn, lease, err := s.inner.Acquire(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return conn, &commitHookLease{CaptureLease: lease, beforeCommit: s.beforeCommit}, nil
+}
+
+type commitHookLease struct {
+	CaptureLease
+	beforeCommit func()
+}
+
+func (l *commitHookLease) Commit(fn func()) error {
+	if l.beforeCommit != nil {
+		l.beforeCommit()
+	}
+	return l.CaptureLease.Commit(fn)
+}
+
+func snapshotStreamDeadlines(t *testing.T, g *Guest, wel *conduitv1.Welcome, streamID uint32) (grantUntil, until time.Time, gateUntil int64) {
+	t.Helper()
+	k := streamKey{wel.GetSessionId(), wel.GetConnectionEpoch(), streamID}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ws := g.streams[k]
+	if ws == nil {
+		t.Fatal("expected stream to still be tracked before delayed timer fires")
+	}
+	return ws.grantUntil, ws.until, ws.gate.until.Load()
+}
+
+func mintRenewalAt(t *testing.T, signer *grant.Signer, open grant.Claims, streamID uint32, now, until time.Time) []byte {
+	t.Helper()
+	tok, err := grant.MintRenewal(signer, grant.RenewalClaims{
+		Issuer:     open.Issuer,
+		Subject:    open.Subject,
+		ProjectID:  open.ProjectID,
+		Target:     open.Target,
+		Stream:     open.Stream,
+		Via:        open.Via,
+		StreamID:   streamID,
+		OpenJTI:    open.JTI,
+		AuthzUntil: until,
+		NotBefore:  now,
+		Expiry:     now.Add(30 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("mint renewal: %v", err)
+	}
+	return tok
+}
+
+// R2 Scenario 1: Leased path (CaptureSource != nil) — fake clock advances to
+// or past ws.until AFTER credential sampling while waiting for leased Commit.
+// Renew must reject with ErrUntracked, leave deadlines/timer/gate unchanged,
+// and prevent stream revival or post-cutoff traffic.
+func TestCaptureUnixRenewCutoffLeasedDelayedTimer(t *testing.T) {
+	t.Parallel()
+	x := newWorld(t)
+	root := protectedTestRoot(t)
+	genDir := makeGenDir(t, root, "g1", 0o700)
+	sockPath := filepath.Join(genDir, "capture.sock")
+	child := spawnCaptureChild(t, sockPath, 0o600, 0xa1)
+
+	for _, tc := range []struct {
+		name  string
+		delta time.Duration
+	}{
+		{name: "EqualCutoff", delta: 0},
+		{name: "PastCutoff", delta: time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t0 := x.clk.Now()
+			dclk := newDelayedTimerClock(t0)
+
+			reg := NewCaptureRegistry()
+			if err := reg.Publish(1, child.endpoint()); err != nil {
+				t.Fatal(err)
+			}
+
+			var advanceOnCommit atomic.Bool
+			var oldCutoff time.Time
+			src := &commitHookSource{
+				inner: reg,
+				beforeCommit: func() {
+					if advanceOnCommit.Load() {
+						dclk.SetNow(oldCutoff.Add(tc.delta))
+					}
+				},
+			}
+
+			g := newCaptureGuest(x, reg, nil)
+			g.CaptureSource = src
+			g.Clock = dclk
+			g.Replay = grant.NewMemoryReplayCache(dclk.Now, 0)
+			g.CredentialExpiry = func() time.Time { return t0.Add(10 * time.Minute) }
+
+			wel, rs := x.connect(g)
+			v, ids, open := x.openRunning(wel, time.Minute)
+
+			grantBefore, untilBefore, gateBefore := snapshotStreamDeadlines(t, g, wel, ids.StreamID)
+			armsBefore := dclk.ArmCount()
+			oldCutoff = untilBefore
+
+			// Advance to 30s (still well before oldCutoff), then arm the commit-time
+			// cutoff jump so CredentialExpiry runs at t0+30s while Commit sees >= oldCutoff.
+			dclk.SetNow(t0.Add(30 * time.Second))
+			advanceOnCommit.Store(true)
+
+			tok := mintRenewalAt(t, x.signer, open, ids.StreamID, dclk.Now(), t0.Add(90*time.Second))
+			if err := rs.RefreshAuth(tok, ids.StreamID); err != nil {
+				t.Fatalf("RefreshAuth: %v", err)
+			}
+			r := x.waitRenewal()
+			if !errors.Is(r.err, ErrUntracked) || !r.until.IsZero() {
+				t.Fatalf("leased Renew at cutoff+%v = (zero=%v, err=%v), want (zero=true, ErrUntracked)", tc.delta, r.until.IsZero(), r.err)
+			}
+
+			// Verify deadlines, gate, and timer were not mutated.
+			grantAfter, untilAfter, gateAfter := snapshotStreamDeadlines(t, g, wel, ids.StreamID)
+			if !grantAfter.Equal(grantBefore) || !untilAfter.Equal(untilBefore) || gateAfter != gateBefore {
+				t.Fatalf("stream deadlines mutated on rejected renewal: grant=%v->%v until=%v->%v gate=%d->%d",
+					grantBefore, grantAfter, untilBefore, untilAfter, gateBefore, gateAfter)
+			}
+			if gotArms := dclk.ArmCount(); gotArms != armsBefore {
+				t.Fatalf("timer re-armed on rejected renewal: arms=%d, want %d", gotArms, armsBefore)
+			}
+
+			// Fire the delayed expiry timer and confirm the stream closes with 4401 authz_expired
+			// and no traffic is admitted after cutoff.
+			dclk.FireDue()
+			code, reason := closeCode(readClosed(t, v.st))
+			if code != conduit.CloseUnauthenticated || reason != ReasonExpired {
+				t.Fatalf("close after delayed timer = %d %q, want 4401 %s", code, reason, ReasonExpired)
+			}
+			if g.OpenStreams() != 0 {
+				t.Fatalf("open streams = %d, want 0", g.OpenStreams())
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := reg.Retire(ctx, 1); err != nil {
+				t.Fatalf("Retire: %v", err)
+			}
+		})
+	}
+}
+
+// R2 Scenario 2: Nil-lease path (CaptureSource == nil) — fake clock advances to
+// or past ws.until DURING CredentialExpiry sampling. Renew must reject with
+// ErrUntracked, leave deadlines/timer/gate unchanged, and prevent revival or
+// post-cutoff traffic.
+func TestCaptureUnixRenewCutoffNilLeaseDelayedTimer(t *testing.T) {
+	t.Parallel()
+	x := newWorld(t)
+
+	for _, tc := range []struct {
+		name  string
+		delta time.Duration
+	}{
+		{name: "EqualCutoff", delta: 0},
+		{name: "PastCutoff", delta: time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t0 := x.clk.Now()
+			dclk := newDelayedTimerClock(t0)
+
+			var advanceOnCred atomic.Bool
+			var oldCutoff time.Time
+			g := x.guest()
+			g.CaptureSource = nil
+			g.Clock = dclk
+			g.Replay = grant.NewMemoryReplayCache(dclk.Now, 0)
+			g.CredentialExpiry = func() time.Time {
+				if advanceOnCred.Load() {
+					dclk.SetNow(oldCutoff.Add(tc.delta))
+				}
+				return t0.Add(10 * time.Minute)
+			}
+
+			wel, rs := x.connect(g)
+			v, ids, open := x.openRunning(wel, time.Minute)
+
+			grantBefore, untilBefore, gateBefore := snapshotStreamDeadlines(t, g, wel, ids.StreamID)
+			armsBefore := dclk.ArmCount()
+			oldCutoff = untilBefore
+
+			dclk.SetNow(t0.Add(30 * time.Second))
+			recvBefore, _, _ := x.capture.snapshot()
+			advanceOnCred.Store(true)
+
+			tok := mintRenewalAt(t, x.signer, open, ids.StreamID, dclk.Now(), t0.Add(90*time.Second))
+			if err := rs.RefreshAuth(tok, ids.StreamID); err != nil {
+				t.Fatalf("RefreshAuth: %v", err)
+			}
+			r := x.waitRenewal()
+			if !errors.Is(r.err, ErrUntracked) || !r.until.IsZero() {
+				t.Fatalf("nil-lease Renew at cutoff+%v = (zero=%v, err=%v), want (zero=true, ErrUntracked)", tc.delta, r.until.IsZero(), r.err)
+			}
+
+			grantAfter, untilAfter, gateAfter := snapshotStreamDeadlines(t, g, wel, ids.StreamID)
+			if !grantAfter.Equal(grantBefore) || !untilAfter.Equal(untilBefore) || gateAfter != gateBefore {
+				t.Fatalf("stream deadlines mutated on rejected nil-lease renewal: grant=%v->%v until=%v->%v gate=%d->%d",
+					grantBefore, grantAfter, untilBefore, untilAfter, gateBefore, gateAfter)
+			}
+			if gotArms := dclk.ArmCount(); gotArms != armsBefore {
+				t.Fatalf("timer re-armed on rejected nil-lease renewal: arms=%d, want %d", gotArms, armsBefore)
+			}
+
+			// Fire delayed expiry timer and confirm zero post-cutoff traffic.
+			dclk.FireDue()
+			code, reason := closeCode(readClosed(t, v.st))
+			if code != conduit.CloseUnauthenticated || reason != ReasonExpired {
+				t.Fatalf("close after delayed timer = %d %q, want 4401 %s", code, reason, ReasonExpired)
+			}
+			_, _ = v.st.Write(fbUpdateRequest(true))
+			recvAfter, _, _ := x.capture.snapshot()
+			if !bytes.Equal(recvBefore, recvAfter) {
+				t.Fatalf("capture received %d bytes after cutoff", len(recvAfter)-len(recvBefore))
+			}
+			if g.OpenStreams() != 0 {
+				t.Fatalf("open streams = %d, want 0", g.OpenStreams())
+			}
+		})
+	}
+}
+
+// R2 Scenario 3: Separate proposed-cap failure (!applyNow.Before(until)) while
+// applyNow < ws.until, on both leased and nil-lease paths, for both == and >.
+func TestCaptureUnixRenewCutoffProposedCapFailure(t *testing.T) {
+	t.Parallel()
+	x := newWorld(t)
+	root := protectedTestRoot(t)
+	genDir := makeGenDir(t, root, "g1", 0o700)
+	sockPath := filepath.Join(genDir, "capture.sock")
+	child := spawnCaptureChild(t, sockPath, 0o600, 0xa3)
+
+	for _, tc := range []struct {
+		name   string
+		leased bool
+		delta  time.Duration
+	}{
+		{name: "LeasedEqualCap", leased: true, delta: 0},
+		{name: "LeasedPastCap", leased: true, delta: time.Second},
+		{name: "NilLeaseEqualCap", leased: false, delta: 0},
+		{name: "NilLeasePastCap", leased: false, delta: time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t0 := x.clk.Now()
+			dclk := newDelayedTimerClock(t0)
+
+			var reg *CaptureRegistry
+			var credExp atomic.Int64
+			credExp.Store(t0.Add(10 * time.Minute).UnixNano())
+
+			var advanceAfterCred atomic.Bool
+			proposedCap := t0.Add(40 * time.Second) // strictly < ws.until (t0+60s)
+
+			var g *Guest
+			if tc.leased {
+				reg = NewCaptureRegistry()
+				if err := reg.Publish(1, child.endpoint()); err != nil {
+					t.Fatal(err)
+				}
+				g = newCaptureGuest(x, reg, nil)
+				g.CaptureSource = &commitHookSource{
+					inner: reg,
+					beforeCommit: func() {
+						if advanceAfterCred.Load() {
+							dclk.SetNow(proposedCap.Add(tc.delta))
+						}
+					},
+				}
+				g.CredentialExpiry = func() time.Time { return time.Unix(0, credExp.Load()) }
+			} else {
+				g = x.guest()
+				g.CaptureSource = nil
+				g.CredentialExpiry = func() time.Time {
+					exp := time.Unix(0, credExp.Load())
+					if advanceAfterCred.Load() {
+						dclk.SetNow(proposedCap.Add(tc.delta))
+					}
+					return exp
+				}
+			}
+			g.Clock = dclk
+			g.Replay = grant.NewMemoryReplayCache(dclk.Now, 0)
+
+			wel, rs := x.connect(g)
+			_, ids, open := x.openRunning(wel, time.Minute)
+
+			grantBefore, untilBefore, gateBefore := snapshotStreamDeadlines(t, g, wel, ids.StreamID)
+			armsBefore := dclk.ArmCount()
+
+			// Tighten credential expiry to t0+40s while now is t0+30s (< proposedCap < ws.until).
+			// During commit, clock advances to proposedCap+delta (still < ws.until = t0+60s).
+			dclk.SetNow(t0.Add(30 * time.Second))
+			credExp.Store(proposedCap.UnixNano())
+			advanceAfterCred.Store(true)
+
+			tok := mintRenewalAt(t, x.signer, open, ids.StreamID, dclk.Now(), t0.Add(90*time.Second))
+			if err := rs.RefreshAuth(tok, ids.StreamID); err != nil {
+				t.Fatalf("RefreshAuth: %v", err)
+			}
+			r := x.waitRenewal()
+			if !errors.Is(r.err, ErrNoCredential) || !r.until.IsZero() {
+				t.Fatalf("Renew at proposedCap+%v = (zero=%v, err=%v), want (zero=true, ErrNoCredential)", tc.delta, r.until.IsZero(), r.err)
+			}
+
+			grantAfter, untilAfter, gateAfter := snapshotStreamDeadlines(t, g, wel, ids.StreamID)
+			if !grantAfter.Equal(grantBefore) || !untilAfter.Equal(untilBefore) || gateAfter != gateBefore {
+				t.Fatalf("stream deadlines mutated on proposed-cap rejection: grant=%v->%v until=%v->%v gate=%d->%d",
+					grantBefore, grantAfter, untilBefore, untilAfter, gateBefore, gateAfter)
+			}
+			if gotArms := dclk.ArmCount(); gotArms != armsBefore {
+				t.Fatalf("timer re-armed on proposed-cap rejection: arms=%d, want %d", gotArms, armsBefore)
+			}
+
+			if reg != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := reg.Retire(ctx, 1); err != nil {
+					t.Fatalf("Retire: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// R2 Scenario 4: Contrasting timely success on both leased and nil-lease paths
+// when applyNow < ws.until and applyNow < until.
+func TestCaptureUnixRenewCutoffTimelySuccess(t *testing.T) {
+	t.Parallel()
+	x := newWorld(t)
+	root := protectedTestRoot(t)
+	genDir := makeGenDir(t, root, "g1", 0o700)
+	sockPath := filepath.Join(genDir, "capture.sock")
+	child := spawnCaptureChild(t, sockPath, 0o600, 0xa4)
+
+	for _, tc := range []struct {
+		name   string
+		leased bool
+		marker byte
+	}{
+		{name: "Leased", leased: true, marker: 0xa4},
+		{name: "NilLease", leased: false, marker: 0x11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t0 := x.clk.Now()
+			dclk := newDelayedTimerClock(t0)
+
+			var reg *CaptureRegistry
+			var g *Guest
+			if tc.leased {
+				reg = NewCaptureRegistry()
+				if err := reg.Publish(1, child.endpoint()); err != nil {
+					t.Fatal(err)
+				}
+				g = newCaptureGuest(x, reg, nil)
+			} else {
+				g = x.guest()
+				g.CaptureSource = nil
+			}
+			g.Clock = dclk
+			g.Replay = grant.NewMemoryReplayCache(dclk.Now, 0)
+			g.CredentialExpiry = func() time.Time { return t0.Add(10 * time.Minute) }
+
+			wel, rs := x.connect(g)
+			v, ids, open := x.openRunning(wel, time.Minute)
+			armsBefore := dclk.ArmCount()
+
+			dclk.SetNow(t0.Add(30 * time.Second))
+			wantUntil := t0.Add(90 * time.Second)
+			tok := mintRenewalAt(t, x.signer, open, ids.StreamID, dclk.Now(), wantUntil)
+			if err := rs.RefreshAuth(tok, ids.StreamID); err != nil {
+				t.Fatalf("RefreshAuth: %v", err)
+			}
+			r := x.waitRenewal()
+			if r.err != nil || !r.until.Equal(wantUntil) {
+				t.Fatalf("timely Renew = (%v, %v), want (%v, nil)", r.until, r.err, wantUntil)
+			}
+			if gotArms := dclk.ArmCount(); gotArms != armsBefore+1 {
+				t.Fatalf("timer arm count after timely renewal = %d, want %d", gotArms, armsBefore+1)
+			}
+
+			// Advance past original 60s cutoff (still before renewed 90s cutoff) and confirm traffic continues.
+			dclk.SetNow(t0.Add(75 * time.Second))
+			dclk.FireDue()
+			v.write(fbUpdateRequest(true))
+			if m := v.frame(); m != tc.marker {
+				t.Fatalf("post-renewal frame marker = %x, want %x", m, tc.marker)
+			}
+
+			if reg != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := reg.Retire(ctx, 1); err != nil {
+					t.Fatalf("Retire: %v", err)
+				}
+			}
+		})
+	}
+}
