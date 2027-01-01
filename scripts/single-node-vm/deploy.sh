@@ -30,7 +30,7 @@
 #   ./deploy.sh [--version VERSION] [--config CONFIG_FILE] [--rebuild-images]
 #               [--update-policy POLICY]
 #   ./deploy.sh migrate-layout [--config CONFIG_FILE] [--update-policy POLICY]
-#   ./deploy.sh --delete
+#   ./deploy.sh --delete [--config CONFIG_FILE] [--yes]
 #
 # Binary layout on the VM: each release is installed to
 # /opt/scion/releases/<tag>/scion (owned by the scion user), /opt/scion/current
@@ -71,6 +71,7 @@
 #                       force_rebuild: true in the config file; either one
 #                       forces a rebuild.
 #   --delete            Tear down all resources created by a previous deploy.
+#   --yes, -y           Skip the confirmation prompt when used with --delete.
 #
 # Config file fields (all optional; see deploy-config.example.json):
 #   hub_name                     Resource name suffix (scion-hub-<hub_name>).
@@ -309,6 +310,7 @@ readonly NETWORK_CHECK_RETRY_SECS="${SCION_TEST_NETWORK_RETRY_SECS:-$NETWORK_CHE
 # ---------------------------------------------------------------------------
 VERSION=""
 DELETE_MODE=false
+DELETE_YES=false
 MIGRATE_LAYOUT_MODE=false
 CONFIG_FILE=""
 CLI_REBUILD_IMAGES=false
@@ -322,6 +324,7 @@ while [[ $# -gt 0 ]]; do
     --version) VERSION="$2"; shift 2 ;;
     --config) CONFIG_FILE="$2"; shift 2 ;;
     --delete) DELETE_MODE=true; shift ;;
+    --yes|-y) DELETE_YES=true; shift ;;
     --rebuild-images) CLI_REBUILD_IMAGES=true; shift ;;
     --help|-h)
       sed -n '/^# scripts\/single-node-vm/,/^[^#]/{ /^#/s/^# \?//p }' "${BASH_SOURCE[0]}"
@@ -410,6 +413,12 @@ config_prompt() {
 # template hard-codes ExecStart=/opt/scion/current/scion, and the hub reads
 # the same path from server.maintenance.install_root.
 readonly INSTALL_ROOT="/opt/scion"
+
+# Artifact Registry repository used for the Cloud Run IAP proxy image
+# (matches what `gcloud run deploy --source` auto-creates). Shared between
+# the create path (Phase 4) and teardown (--delete) so both target the
+# exact same repository and package.
+readonly PROXY_AR_REPO="cloud-run-source-deploy"
 
 # SHA-256 of empty input. A SHA256SUMS entry with this hash describes an
 # empty upload, so the install commands refuse it even though the (empty)
@@ -894,6 +903,7 @@ if [[ "$DELETE_MODE" == "true" ]]; then
     done
   fi
   echo "  Cloud Run service: ${PROXY_SERVICE} (region: ${REGION})"
+  echo "  Artifact Registry: ${PROXY_AR_REPO}/${PROXY_SERVICE} (location: ${REGION})"
   echo "  GCE VM:            ${INSTANCE_NAME} (zone: ${ZONE})"
   echo "  Cloud NAT:         ${NAT_NAME} (router: ${ROUTER_NAME})"
   echo "  Cloud Router:      ${ROUTER_NAME} (region: ${REGION})"
@@ -910,7 +920,9 @@ if [[ "$DELETE_MODE" == "true" ]]; then
     echo "  Internal IP:       ${HYBRID_INTERNAL_IP_TEARDOWN_NAME} (hybrid tier; deleted only after the VM is confirmed gone)"
   fi
   echo ""
-  if [[ -n "$CONFIG_FILE" && ! -t 0 ]]; then
+  if [[ "$DELETE_YES" == "true" ]]; then
+    info "Skipping teardown confirmation (--yes)."
+  elif [[ -n "$CONFIG_FILE" && ! -t 0 ]]; then
     info "Non-interactive mode: proceeding with teardown."
   else
     read -rp "Continue? [y/N]: " CONFIRM
@@ -923,6 +935,8 @@ if [[ "$DELETE_MODE" == "true" ]]; then
   K8S_TEARDOWN_OK=true
   PROXY_SERVICE_DELETED=false
   PROXY_SERVICE_NOT_FOUND=false
+  PROXY_IMAGE_PKG_DELETED=false
+  PROXY_IMAGE_PKG_NOT_FOUND=false
   VM_DELETED=false
   VM_NOT_FOUND=false
   VM_GONE=false
@@ -981,6 +995,23 @@ if [[ "$DELETE_MODE" == "true" ]]; then
       warn "Cloud Run service ${PROXY_SERVICE} could not be deleted: $(cat "${PROXY_SERVICE_DELETE_ERR}")"
     fi
     rm -f "${PROXY_SERVICE_DELETE_ERR}"
+
+    info "Deleting Artifact Registry proxy image package..."
+    PROXY_IMAGE_PKG_DELETE_ERR="$(mktemp)"
+    if gcloud artifacts packages delete "${PROXY_SERVICE}" \
+        --repository="${PROXY_AR_REPO}" \
+        --location="${REGION}" \
+        --project="${PROJECT_ID}" \
+        --quiet 2>"${PROXY_IMAGE_PKG_DELETE_ERR}"; then
+      echo "  Deleted: ${PROXY_AR_REPO}/${PROXY_SERVICE}"
+      PROXY_IMAGE_PKG_DELETED=true
+    elif _hybrid_gcloud_not_found "$(cat "${PROXY_IMAGE_PKG_DELETE_ERR}")"; then
+      warn "Artifact Registry package ${PROXY_AR_REPO}/${PROXY_SERVICE} not found or already deleted."
+      PROXY_IMAGE_PKG_NOT_FOUND=true
+    else
+      warn "Artifact Registry package ${PROXY_AR_REPO}/${PROXY_SERVICE} could not be deleted: $(cat "${PROXY_IMAGE_PKG_DELETE_ERR}")"
+    fi
+    rm -f "${PROXY_IMAGE_PKG_DELETE_ERR}"
 
     # The hybrid firewall rules and the static internal IP
     # reservation are only safe to delete once this VM is confirmed gone
@@ -1209,6 +1240,13 @@ if [[ "$DELETE_MODE" == "true" ]]; then
     echo "  Not found Cloud Run service: ${PROXY_SERVICE}"
   else
     echo "  Kept Cloud Run service:     ${PROXY_SERVICE}"
+  fi
+  if [[ "$PROXY_IMAGE_PKG_DELETED" == "true" ]]; then
+    echo "  Deleted AR package:         ${PROXY_AR_REPO}/${PROXY_SERVICE}"
+  elif [[ "${PROXY_IMAGE_PKG_NOT_FOUND:-false}" == "true" ]]; then
+    echo "  Not found AR package:       ${PROXY_AR_REPO}/${PROXY_SERVICE}"
+  else
+    echo "  Kept AR package:            ${PROXY_AR_REPO}/${PROXY_SERVICE}"
   fi
   if [[ "$VM_DELETED" == "true" ]]; then
     echo "  Deleted GCE VM:             ${INSTANCE_NAME}"
@@ -3621,7 +3659,7 @@ fi
 # that upload with HTTP 403. Docker is already available on the VM, so we
 # build from a checkout at /opt/scion-source and push there instead.
 PROXY_SERVICE="${INSTANCE_NAME}-iap-proxy"
-AR_REPO="cloud-run-source-deploy"
+AR_REPO="${PROXY_AR_REPO}"
 PROXY_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/${PROXY_SERVICE}:latest"
 
 # --- Ensure Artifact Registry repo exists ---

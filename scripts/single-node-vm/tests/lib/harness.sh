@@ -85,7 +85,8 @@ fresh_gcloud_state() {
     "${GCLOUD_STUB_STATE_DIR}/gke-node-firewall-rules" \
     "${GCLOUD_STUB_STATE_DIR}/instances" "${GCLOUD_STUB_STATE_DIR}/subnets" "${GCLOUD_STUB_STATE_DIR}/run-services" \
     "${GCLOUD_STUB_STATE_DIR}/addresses" "${GCLOUD_STUB_STATE_DIR}/nats" \
-    "${GCLOUD_STUB_STATE_DIR}/networks" "${GCLOUD_STUB_STATE_DIR}/service-accounts"
+    "${GCLOUD_STUB_STATE_DIR}/networks" "${GCLOUD_STUB_STATE_DIR}/service-accounts" \
+    "${GCLOUD_STUB_STATE_DIR}/ar-packages"
   export GCLOUD_STUB_STATE_DIR GCLOUD_STUB_LOG
   KUBECTL_STUB_STATE_DIR="$(mktemp -d)"
   KUBECTL_STUB_LOG="$(mktemp)"
@@ -621,6 +622,24 @@ set_run_service_describe_error() {
 set_run_service_delete_error() {
   mkdir -p "${GCLOUD_STUB_STATE_DIR}/run-services"
   printf '%s' "${2:-}" > "${GCLOUD_STUB_STATE_DIR}/run-services/$1.delete-error"
+}
+
+# seed_ar_package NAME [REPO [LOCATION]] — simulates a pre-existing
+# Artifact Registry package (defaults to cloud-run-source-deploy in
+# us-central1) so `artifacts packages delete` removes it and exits 0.
+seed_ar_package() {
+  local name="$1" repo="${2:-cloud-run-source-deploy}" location="${3:-us-central1}"
+  mkdir -p "${GCLOUD_STUB_STATE_DIR}/ar-packages"
+  touch "${GCLOUD_STUB_STATE_DIR}/ar-packages/${location}__${repo}__${name}.exists"
+}
+
+# set_ar_package_delete_error NAME [TEXT [REPO [LOCATION]]] — `artifacts
+# packages delete` for this package fails, printing TEXT (or a
+# PERMISSION_DENIED error) on stderr.
+set_ar_package_delete_error() {
+  local name="$1" text="${2:-}" repo="${3:-cloud-run-source-deploy}" location="${4:-us-central1}"
+  mkdir -p "${GCLOUD_STUB_STATE_DIR}/ar-packages"
+  printf '%s' "$text" > "${GCLOUD_STUB_STATE_DIR}/ar-packages/${location}__${repo}__${name}.delete-error"
 }
 
 # set_nat_delete_error NAME [TEXT] — `compute routers nats delete` for
