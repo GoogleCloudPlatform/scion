@@ -877,15 +877,17 @@ var publishAgentStatusNoLeaveWaitingAllowlist = map[string]string{
 	"user_deletion_reconciler.go:claimUserDeletionAgent":      "user deletion reconciler snapshot; design §5.2",
 }
 
-func TestPublishAgentStatus_CallSitesDeclarePriorActivity(t *testing.T) {
-	// pkgmove:scan-covers guardScanSubdirs
-	// Reason: PublishAgentStatus call sites in pkg/hub or moved area subpackages must declare prior activity.
-	entries, err := readGuardScanDirs(".")
-	require.NoError(t, err)
+type publishAgentStatusCallSite struct {
+	file         string
+	line         int
+	fnName       string
+	carriesPrior bool
+}
 
-	fset := token.NewFileSet()
-	seenAllowlisted := map[string]bool{}
-
+// collectPublishAgentStatusCallSites walks parsed Go file and returns every
+// PublishAgentStatus call site along with whether its context argument carries
+// prior activity via withPriorAgentActivity.
+func collectPublishAgentStatusCallSites(fset *token.FileSet, fileName string, file *ast.File) []publishAgentStatusCallSite {
 	cloneScope := func(m map[string]bool) map[string]bool {
 		out := make(map[string]bool, len(m))
 		for k, v := range m {
@@ -912,6 +914,271 @@ func TestPublishAgentStatus_CallSitesDeclarePriorActivity(t *testing.T) {
 		return false
 	}
 
+	var sites []publishAgentStatusCallSite
+
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+
+		type lexicalScope struct {
+			carries  map[string]bool
+			declared map[string]bool
+		}
+
+		newChildScope := func(parent *lexicalScope) *lexicalScope {
+			return &lexicalScope{
+				carries:  cloneScope(parent.carries),
+				declared: map[string]bool{},
+			}
+		}
+
+		var checkExpr func(expr ast.Expr, scope *lexicalScope, onClobber func(string))
+		var walkBlock func(block *ast.BlockStmt, parent *lexicalScope, onClobber func(string))
+		var walkStmt func(stmt ast.Stmt, scope *lexicalScope, onClobber func(string))
+
+		propagateClobber := func(scope *lexicalScope, name string, onClobber func(string)) {
+			delete(scope.carries, name)
+			if !scope.declared[name] && onClobber != nil {
+				onClobber(name)
+			}
+		}
+
+		checkExpr = func(expr ast.Expr, scope *lexicalScope, onClobber func(string)) {
+			if expr == nil {
+				return
+			}
+			ast.Inspect(expr, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.FuncLit:
+					litScope := newChildScope(scope)
+					if node.Type != nil && node.Type.Params != nil {
+						for _, field := range node.Type.Params.List {
+							for _, id := range field.Names {
+								litScope.declared[id.Name] = true
+								delete(litScope.carries, id.Name)
+							}
+						}
+					}
+					if node.Type != nil && node.Type.Results != nil {
+						for _, field := range node.Type.Results.List {
+							for _, id := range field.Names {
+								litScope.declared[id.Name] = true
+								delete(litScope.carries, id.Name)
+							}
+						}
+					}
+					litClobber := func(name string) {
+						propagateClobber(scope, name, onClobber)
+					}
+					for _, stmt := range node.Body.List {
+						walkStmt(stmt, litScope, litClobber)
+					}
+					return false
+				case *ast.CallExpr:
+					sel, ok := node.Fun.(*ast.SelectorExpr)
+					if !ok || sel.Sel.Name != "PublishAgentStatus" || len(node.Args) < 1 {
+						return true
+					}
+					pos := fset.Position(node.Pos())
+					sites = append(sites, publishAgentStatusCallSite{
+						file:         fileName,
+						line:         pos.Line,
+						fnName:       fn.Name.Name,
+						carriesPrior: exprCarriesPrior(node.Args[0], scope.carries),
+					})
+				}
+				return true
+			})
+		}
+
+		walkBlock = func(block *ast.BlockStmt, parent *lexicalScope, onClobber func(string)) {
+			if block == nil {
+				return
+			}
+			local := newChildScope(parent)
+			childClobber := func(name string) {
+				propagateClobber(parent, name, onClobber)
+			}
+			for _, stmt := range block.List {
+				walkStmt(stmt, local, childClobber)
+			}
+		}
+
+		walkStmt = func(stmt ast.Stmt, scope *lexicalScope, onClobber func(string)) {
+			if stmt == nil {
+				return
+			}
+			switch s := stmt.(type) {
+			case *ast.BlockStmt:
+				walkBlock(s, scope, onClobber)
+			case *ast.AssignStmt:
+				for _, rhs := range s.Rhs {
+					checkExpr(rhs, scope, onClobber)
+				}
+				for i, lhs := range s.Lhs {
+					id, ok := lhs.(*ast.Ident)
+					if !ok {
+						continue
+					}
+					if s.Tok == token.DEFINE {
+						scope.declared[id.Name] = true
+						if len(s.Rhs) == len(s.Lhs) && exprCarriesPrior(s.Rhs[i], scope.carries) {
+							scope.carries[id.Name] = true
+						} else {
+							delete(scope.carries, id.Name)
+						}
+					} else {
+						if len(s.Rhs) == len(s.Lhs) && exprCarriesPrior(s.Rhs[i], scope.carries) {
+							scope.carries[id.Name] = true
+						} else {
+							propagateClobber(scope, id.Name, onClobber)
+						}
+					}
+				}
+			case *ast.DeclStmt:
+				gd, ok := s.Decl.(*ast.GenDecl)
+				if !ok {
+					return
+				}
+				for _, spec := range gd.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for _, val := range vs.Values {
+						checkExpr(val, scope, onClobber)
+					}
+					for i, id := range vs.Names {
+						scope.declared[id.Name] = true
+						if len(vs.Values) == len(vs.Names) && exprCarriesPrior(vs.Values[i], scope.carries) {
+							scope.carries[id.Name] = true
+						} else {
+							delete(scope.carries, id.Name)
+						}
+					}
+				}
+			case *ast.ExprStmt:
+				checkExpr(s.X, scope, onClobber)
+			case *ast.GoStmt:
+				checkExpr(s.Call, scope, onClobber)
+			case *ast.DeferStmt:
+				checkExpr(s.Call, scope, onClobber)
+			case *ast.ReturnStmt:
+				for _, r := range s.Results {
+					checkExpr(r, scope, onClobber)
+				}
+			case *ast.SendStmt:
+				checkExpr(s.Chan, scope, onClobber)
+				checkExpr(s.Value, scope, onClobber)
+			case *ast.IfStmt:
+				ifScope := newChildScope(scope)
+				ifClobber := func(name string) {
+					propagateClobber(scope, name, onClobber)
+				}
+				walkStmt(s.Init, ifScope, ifClobber)
+				checkExpr(s.Cond, ifScope, ifClobber)
+				walkBlock(s.Body, ifScope, ifClobber)
+				walkStmt(s.Else, ifScope, ifClobber)
+			case *ast.ForStmt:
+				forScope := newChildScope(scope)
+				forClobber := func(name string) {
+					propagateClobber(scope, name, onClobber)
+				}
+				walkStmt(s.Init, forScope, forClobber)
+				checkExpr(s.Cond, forScope, forClobber)
+				walkStmt(s.Post, forScope, forClobber)
+				walkBlock(s.Body, forScope, forClobber)
+			case *ast.RangeStmt:
+				rangeScope := newChildScope(scope)
+				rangeClobber := func(name string) {
+					propagateClobber(scope, name, onClobber)
+				}
+				checkExpr(s.X, rangeScope, rangeClobber)
+				walkBlock(s.Body, rangeScope, rangeClobber)
+			case *ast.SwitchStmt:
+				swScope := newChildScope(scope)
+				swClobber := func(name string) {
+					propagateClobber(scope, name, onClobber)
+				}
+				walkStmt(s.Init, swScope, swClobber)
+				checkExpr(s.Tag, swScope, swClobber)
+				for _, clause := range s.Body.List {
+					cc, ok := clause.(*ast.CaseClause)
+					if !ok {
+						continue
+					}
+					for _, e := range cc.List {
+						checkExpr(e, swScope, swClobber)
+					}
+					caseScope := newChildScope(swScope)
+					caseClobber := func(name string) {
+						propagateClobber(swScope, name, swClobber)
+					}
+					for _, cs := range cc.Body {
+						walkStmt(cs, caseScope, caseClobber)
+					}
+				}
+			case *ast.TypeSwitchStmt:
+				swScope := newChildScope(scope)
+				swClobber := func(name string) {
+					propagateClobber(scope, name, onClobber)
+				}
+				walkStmt(s.Init, swScope, swClobber)
+				walkStmt(s.Assign, swScope, swClobber)
+				for _, clause := range s.Body.List {
+					cc, ok := clause.(*ast.CaseClause)
+					if !ok {
+						continue
+					}
+					caseScope := newChildScope(swScope)
+					caseClobber := func(name string) {
+						propagateClobber(swScope, name, swClobber)
+					}
+					for _, cs := range cc.Body {
+						walkStmt(cs, caseScope, caseClobber)
+					}
+				}
+			case *ast.SelectStmt:
+				for _, clause := range s.Body.List {
+					cc, ok := clause.(*ast.CommClause)
+					if !ok {
+						continue
+					}
+					caseScope := newChildScope(scope)
+					caseClobber := func(name string) {
+						propagateClobber(scope, name, onClobber)
+					}
+					walkStmt(cc.Comm, caseScope, caseClobber)
+					for _, cs := range cc.Body {
+						walkStmt(cs, caseScope, caseClobber)
+					}
+				}
+			case *ast.LabeledStmt:
+				walkStmt(s.Stmt, scope, onClobber)
+			}
+		}
+
+		rootScope := &lexicalScope{
+			carries:  map[string]bool{},
+			declared: map[string]bool{},
+		}
+		walkBlock(fn.Body, rootScope, nil)
+	}
+
+	return sites
+}
+
+func TestPublishAgentStatus_CallSitesDeclarePriorActivity(t *testing.T) {
+	// pkgmove:scan-covers guardScanSubdirs
+	// Reason: PublishAgentStatus call sites in pkg/hub or moved area subpackages must declare prior activity.
+	entries, err := readGuardScanDirs(".")
+	require.NoError(t, err)
+
+	fset := token.NewFileSet()
+	seenAllowlisted := map[string]bool{}
+
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -920,180 +1187,20 @@ func TestPublishAgentStatus_CallSitesDeclarePriorActivity(t *testing.T) {
 		file, err := parser.ParseFile(fset, filepath.Join(".", name), nil, 0)
 		require.NoError(t, err, "parse %s", name)
 
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
+		for _, site := range collectPublishAgentStatusCallSites(fset, name, file) {
+			key := site.file + ":" + site.fnName
+			if site.carriesPrior {
+				if _, inAllow := publishAgentStatusNoLeaveWaitingAllowlist[key]; inAllow {
+					t.Errorf("site %s is wired with withPriorAgentActivity and should be removed from publishAgentStatusNoLeaveWaitingAllowlist", key)
+				}
 				continue
 			}
-
-			var checkExpr func(expr ast.Expr, scope map[string]bool)
-			var walkBlock func(block *ast.BlockStmt, scope map[string]bool)
-			var walkStmt func(stmt ast.Stmt, scope map[string]bool)
-
-			checkExpr = func(expr ast.Expr, scope map[string]bool) {
-				if expr == nil {
-					return
-				}
-				ast.Inspect(expr, func(n ast.Node) bool {
-					switch node := n.(type) {
-					case *ast.FuncLit:
-						walkBlock(node.Body, cloneScope(scope))
-						return false
-					case *ast.CallExpr:
-						sel, ok := node.Fun.(*ast.SelectorExpr)
-						if !ok || sel.Sel.Name != "PublishAgentStatus" || len(node.Args) < 1 {
-							return true
-						}
-						key := name + ":" + fn.Name.Name
-						if exprCarriesPrior(node.Args[0], scope) {
-							if _, inAllow := publishAgentStatusNoLeaveWaitingAllowlist[key]; inAllow {
-								t.Errorf("site %s is wired with withPriorAgentActivity and should be removed from publishAgentStatusNoLeaveWaitingAllowlist", key)
-							}
-							return true
-						}
-						if _, ok := publishAgentStatusNoLeaveWaitingAllowlist[key]; !ok {
-							pos := fset.Position(node.Pos())
-							t.Errorf("%s:%d (%s): PublishAgentStatus call does not pass withPriorAgentActivity and is not in publishAgentStatusNoLeaveWaitingAllowlist",
-								name, pos.Line, fn.Name.Name)
-						} else {
-							seenAllowlisted[key] = true
-						}
-					}
-					return true
-				})
+			if _, ok := publishAgentStatusNoLeaveWaitingAllowlist[key]; !ok {
+				t.Errorf("%s:%d (%s): PublishAgentStatus call does not pass withPriorAgentActivity and is not in publishAgentStatusNoLeaveWaitingAllowlist",
+					site.file, site.line, site.fnName)
+			} else {
+				seenAllowlisted[key] = true
 			}
-
-			walkBlock = func(block *ast.BlockStmt, scope map[string]bool) {
-				if block == nil {
-					return
-				}
-				local := cloneScope(scope)
-				for _, stmt := range block.List {
-					walkStmt(stmt, local)
-				}
-			}
-
-			walkStmt = func(stmt ast.Stmt, scope map[string]bool) {
-				if stmt == nil {
-					return
-				}
-				switch s := stmt.(type) {
-				case *ast.BlockStmt:
-					walkBlock(s, scope)
-				case *ast.AssignStmt:
-					for _, rhs := range s.Rhs {
-						checkExpr(rhs, scope)
-					}
-					for i, lhs := range s.Lhs {
-						id, ok := lhs.(*ast.Ident)
-						if !ok {
-							continue
-						}
-						if len(s.Rhs) == len(s.Lhs) && exprCarriesPrior(s.Rhs[i], scope) {
-							scope[id.Name] = true
-						} else {
-							delete(scope, id.Name)
-						}
-					}
-				case *ast.DeclStmt:
-					gd, ok := s.Decl.(*ast.GenDecl)
-					if !ok {
-						return
-					}
-					for _, spec := range gd.Specs {
-						vs, ok := spec.(*ast.ValueSpec)
-						if !ok {
-							continue
-						}
-						for _, val := range vs.Values {
-							checkExpr(val, scope)
-						}
-						for i, id := range vs.Names {
-							if len(vs.Values) == len(vs.Names) && exprCarriesPrior(vs.Values[i], scope) {
-								scope[id.Name] = true
-							} else {
-								delete(scope, id.Name)
-							}
-						}
-					}
-				case *ast.ExprStmt:
-					checkExpr(s.X, scope)
-				case *ast.GoStmt:
-					checkExpr(s.Call, scope)
-				case *ast.DeferStmt:
-					checkExpr(s.Call, scope)
-				case *ast.ReturnStmt:
-					for _, r := range s.Results {
-						checkExpr(r, scope)
-					}
-				case *ast.SendStmt:
-					checkExpr(s.Chan, scope)
-					checkExpr(s.Value, scope)
-				case *ast.IfStmt:
-					ifScope := cloneScope(scope)
-					walkStmt(s.Init, ifScope)
-					checkExpr(s.Cond, ifScope)
-					walkBlock(s.Body, ifScope)
-					walkStmt(s.Else, ifScope)
-				case *ast.ForStmt:
-					forScope := cloneScope(scope)
-					walkStmt(s.Init, forScope)
-					checkExpr(s.Cond, forScope)
-					walkStmt(s.Post, forScope)
-					walkBlock(s.Body, forScope)
-				case *ast.RangeStmt:
-					rangeScope := cloneScope(scope)
-					checkExpr(s.X, rangeScope)
-					walkBlock(s.Body, rangeScope)
-				case *ast.SwitchStmt:
-					swScope := cloneScope(scope)
-					walkStmt(s.Init, swScope)
-					checkExpr(s.Tag, swScope)
-					for _, clause := range s.Body.List {
-						cc, ok := clause.(*ast.CaseClause)
-						if !ok {
-							continue
-						}
-						for _, e := range cc.List {
-							checkExpr(e, swScope)
-						}
-						caseScope := cloneScope(swScope)
-						for _, cs := range cc.Body {
-							walkStmt(cs, caseScope)
-						}
-					}
-				case *ast.TypeSwitchStmt:
-					swScope := cloneScope(scope)
-					walkStmt(s.Init, swScope)
-					walkStmt(s.Assign, swScope)
-					for _, clause := range s.Body.List {
-						cc, ok := clause.(*ast.CaseClause)
-						if !ok {
-							continue
-						}
-						caseScope := cloneScope(swScope)
-						for _, cs := range cc.Body {
-							walkStmt(cs, caseScope)
-						}
-					}
-				case *ast.SelectStmt:
-					for _, clause := range s.Body.List {
-						cc, ok := clause.(*ast.CommClause)
-						if !ok {
-							continue
-						}
-						caseScope := cloneScope(scope)
-						walkStmt(cc.Comm, caseScope)
-						for _, cs := range cc.Body {
-							walkStmt(cs, caseScope)
-						}
-					}
-				case *ast.LabeledStmt:
-					walkStmt(s.Stmt, scope)
-				}
-			}
-
-			walkBlock(fn.Body, map[string]bool{})
 		}
 	}
 
@@ -1101,5 +1208,457 @@ func TestPublishAgentStatus_CallSitesDeclarePriorActivity(t *testing.T) {
 		if !seenAllowlisted[key] {
 			t.Errorf("stale entry in publishAgentStatusNoLeaveWaitingAllowlist: %s no longer has an unwired PublishAgentStatus call", key)
 		}
+	}
+}
+
+func TestPublishAgentStatus_CallSiteGuardDetectsConditionalClobber(t *testing.T) {
+	tests := []struct {
+		name             string
+		src              string
+		wantCarriesPrior bool
+	}{
+		{
+			name: "if branch clobbers outer ctx",
+			src: `package p
+func f(cond bool) {
+	ctx := withPriorAgentActivity(base, prior)
+	if cond {
+		ctx = base
+	}
+	s.events.PublishAgentStatus(ctx, a)
+}`,
+			wantCarriesPrior: false,
+		},
+		{
+			name: "else branch clobbers outer ctx",
+			src: `package p
+func f(cond bool) {
+	ctx := withPriorAgentActivity(base, prior)
+	if cond {
+		_ = ctx
+	} else {
+		ctx = base
+	}
+	s.events.PublishAgentStatus(ctx, a)
+}`,
+			wantCarriesPrior: false,
+		},
+		{
+			name: "switch case clobbers outer ctx",
+			src: `package p
+func f(x int) {
+	ctx := withPriorAgentActivity(base, prior)
+	switch x {
+	case 1:
+		ctx = base
+	}
+	s.events.PublishAgentStatus(ctx, a)
+}`,
+			wantCarriesPrior: false,
+		},
+		{
+			name: "for body clobbers outer ctx",
+			src: `package p
+func f() {
+	ctx := withPriorAgentActivity(base, prior)
+	for i := 0; i < 2; i++ {
+		ctx = base
+	}
+	s.events.PublishAgentStatus(ctx, a)
+}`,
+			wantCarriesPrior: false,
+		},
+		{
+			name: "nested block clobbers outer ctx",
+			src: `package p
+func f() {
+	ctx := withPriorAgentActivity(base, prior)
+	{
+		ctx = base
+	}
+	s.events.PublishAgentStatus(ctx, a)
+}`,
+			wantCarriesPrior: false,
+		},
+		{
+			name: "shadowing short declaration in if does not clobber outer ctx",
+			src: `package p
+func f(cond bool) {
+	ctx := withPriorAgentActivity(base, prior)
+	if cond {
+		ctx := base
+		_ = ctx
+	}
+	s.events.PublishAgentStatus(ctx, a)
+}`,
+			wantCarriesPrior: true,
+		},
+		{
+			name: "conditional wrapper preserving prior activity stays valid",
+			src: `package p
+func f(cond bool) {
+	ctx := withPriorAgentActivity(base, prior)
+	if cond {
+		ctx = withSuppressIdleSuspendStopped(ctx)
+	}
+	s.events.PublishAgentStatus(ctx, a)
+}`,
+			wantCarriesPrior: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "sample.go", tc.src, 0)
+			require.NoError(t, err)
+			sites := collectPublishAgentStatusCallSites(fset, "sample.go", file)
+			require.Len(t, sites, 1)
+			assert.Equal(t, tc.wantCarriesPrior, sites[0].carriesPrior)
+		})
+	}
+}
+
+func TestPublishAgentStatus_ORsTrackedAndSuppliedPriorWaiting(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	setInboxDashboardExperiment(t, srv, true)
+
+	project := &store.Project{ID: tid("proj-or-wait"), Name: "ORWait", Slug: "or-wait"}
+	require.NoError(t, s.CreateProject(ctx, project))
+	ownerID := tid("owner-or-wait")
+	teammateID := tid("mate-or-wait")
+	createTestUserWithProjectRole(t, s, ownerID, "owner-or-wait@test.com", project.ID, store.ProjectRoleOwner)
+	createTestUserWithProjectRole(t, s, teammateID, "mate-or-wait@test.com", project.ID, store.ProjectRoleMember)
+
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	srv.SetEventPublisher(pub)
+	ownerCh, unsubOwner := pub.Subscribe("user." + ownerID + ".inbox")
+	t.Cleanup(unsubOwner)
+	teammateCh, unsubTeammate := pub.Subscribe("user." + teammateID + ".inbox")
+	t.Cleanup(unsubTeammate)
+
+	agent := &store.Agent{
+		ID: tid("agent-or-wait"), Slug: "agent-or-wait", Name: "agent-or-wait", ProjectID: project.ID,
+		OwnerID: ownerID, Phase: string(state.PhaseRunning), Activity: string(state.ActivityWaitingForInput),
+	}
+	// First publish records waiting_for_input in the local publisher's waitingAgents map.
+	pub.PublishAgentStatus(ctx, agent)
+	select {
+	case <-ownerCh:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for initial owner waiting hint")
+	}
+	select {
+	case <-teammateCh:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for initial teammate waiting hint")
+	}
+
+	// Subsequent leave-waiting publish supplies a stale non-waiting prior activity
+	// on ctx. Local tracking still knows the agent was waiting, so the leave-waiting
+	// hint must not be suppressed.
+	agent.Phase = string(state.PhaseStopped)
+	agent.Activity = ""
+	pub.PublishAgentStatus(withPriorAgentActivity(ctx, string(state.ActivityWorking)), agent)
+
+	select {
+	case evt := <-ownerCh:
+		var hint InboxHint
+		require.NoError(t, json.Unmarshal(evt.Data, &hint))
+		assert.Equal(t, InboxCategoryWaiting, hint.Category)
+		assert.Equal(t, agent.ID, hint.AgentID)
+		assert.Equal(t, "", hint.Activity)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for owner leave-waiting hint when tracked wasWaiting is true")
+	}
+	select {
+	case evt := <-teammateCh:
+		var hint InboxHint
+		require.NoError(t, json.Unmarshal(evt.Data, &hint))
+		assert.Equal(t, InboxCategoryWaiting, hint.Category)
+		assert.Empty(t, hint.AgentID)
+		assert.Empty(t, hint.Activity)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for teammate leave-waiting hint when tracked wasWaiting is true")
+	}
+}
+
+type midRPCStopHookDispatcher struct {
+	noopDispatcher
+	onStop func(ctx context.Context, agent *store.Agent) error
+}
+
+func (d *midRPCStopHookDispatcher) DispatchAgentStop(ctx context.Context, agent *store.Agent) error {
+	if d.onStop != nil {
+		return d.onStop(ctx, agent)
+	}
+	return nil
+}
+
+func TestStopSuspend_MidRPCWaitingTransitionEmitsHint(t *testing.T) {
+	setup := func(t *testing.T, slug, initialActivity string, mutateAgent func(*store.Agent)) (*Server, store.Store, *store.Agent, *midRPCStopHookDispatcher, <-chan Event, <-chan Event) {
+		t.Helper()
+		ctx := context.Background()
+		srv, s := testServer(t)
+		setInboxDashboardExperiment(t, srv, true)
+
+		project := &store.Project{ID: tid("proj-midrpc-" + slug), Name: "MidRPC-" + slug, Slug: "midrpc-" + slug}
+		require.NoError(t, s.CreateProject(ctx, project))
+		ownerID := tid("owner-midrpc-" + slug)
+		teammateID := tid("mate-midrpc-" + slug)
+		createTestUserWithProjectRole(t, s, ownerID, "owner-"+slug+"@test.com", project.ID, store.ProjectRoleOwner)
+		createTestUserWithProjectRole(t, s, teammateID, "mate-"+slug+"@test.com", project.ID, store.ProjectRoleMember)
+
+		broker := &store.RuntimeBroker{
+			ID:       tid("broker-midrpc-" + slug),
+			Name:     "broker-" + slug,
+			Slug:     "broker-" + slug,
+			Status:   store.BrokerStatusOnline,
+			Endpoint: "http://127.0.0.1:9999",
+		}
+		require.NoError(t, s.CreateRuntimeBroker(ctx, broker))
+		require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+			ProjectID:  project.ID,
+			BrokerID:   broker.ID,
+			BrokerName: broker.Name,
+			Status:     store.BrokerStatusOnline,
+		}))
+
+		agent := &store.Agent{
+			ID:              tid("agent-midrpc-" + slug),
+			Slug:            slug,
+			Name:            slug,
+			ProjectID:       project.ID,
+			OwnerID:         ownerID,
+			RuntimeBrokerID: broker.ID,
+			RunID:           "run-1",
+			Phase:           string(state.PhaseRunning),
+			Activity:        initialActivity,
+			ContainerStatus: "running",
+			LastSeen:        time.Now(),
+		}
+		if mutateAgent != nil {
+			mutateAgent(agent)
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+
+		// Fresh publisher: waitingAgents map has NO local record of waiting_for_input,
+		// proving that the caller passes the locked-row PriorActivity to PublishAgentStatus.
+		pub := NewChannelEventPublisher()
+		t.Cleanup(pub.Close)
+		srv.SetEventPublisher(pub)
+		ownerCh, unsubOwner := pub.Subscribe("user." + ownerID + ".inbox")
+		t.Cleanup(unsubOwner)
+		teammateCh, unsubTeammate := pub.Subscribe("user." + teammateID + ".inbox")
+		t.Cleanup(unsubTeammate)
+
+		disp := &midRPCStopHookDispatcher{
+			onStop: func(dctx context.Context, a *store.Agent) error {
+				return s.UpdateAgentStatus(dctx, a.ID, store.AgentStatusUpdate{
+					Activity: string(state.ActivityWaitingForInput),
+				})
+			},
+		}
+		srv.SetDispatcher(disp)
+		return srv, s, agent, disp, ownerCh, teammateCh
+	}
+
+	assertHints := func(t *testing.T, agentID string, ownerCh, teammateCh <-chan Event) {
+		t.Helper()
+		select {
+		case evt := <-ownerCh:
+			var hint InboxHint
+			require.NoError(t, json.Unmarshal(evt.Data, &hint))
+			assert.Equal(t, InboxCategoryWaiting, hint.Category)
+			assert.Equal(t, agentID, hint.AgentID)
+			assert.Equal(t, "", hint.Activity)
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for owner leave-waiting inbox hint after mid-RPC waiting transition")
+		}
+		select {
+		case evt := <-teammateCh:
+			var hint InboxHint
+			require.NoError(t, json.Unmarshal(evt.Data, &hint))
+			assert.Equal(t, InboxCategoryWaiting, hint.Category)
+			assert.Empty(t, hint.AgentID)
+			assert.Empty(t, hint.Activity)
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for teammate leave-waiting inbox hint after mid-RPC waiting transition")
+		}
+	}
+
+	t.Run("handleAgentLifecycle_stop", func(t *testing.T) {
+		srv, _, agent, _, ownerCh, teammateCh := setup(t, "lc-stop", string(state.ActivityThinking), nil)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/stop", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertHints(t, agent.ID, ownerCh, teammateCh)
+	})
+
+	t.Run("suspendAgent", func(t *testing.T) {
+		srv, _, agent, _, ownerCh, teammateCh := setup(t, "suspend", string(state.ActivityThinking), nil)
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/suspend", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assertHints(t, agent.ID, ownerCh, teammateCh)
+	})
+
+	t.Run("autoSuspendAgent", func(t *testing.T) {
+		srv, s, agent, disp, ownerCh, teammateCh := setup(t, "autosuspend", string(state.ActivityStalled), func(a *store.Agent) {
+			a.StalledFromActivity = string(state.ActivityWorking)
+		})
+		fresh, err := s.GetAgent(context.Background(), agent.ID)
+		require.NoError(t, err)
+		ok := srv.autoSuspendAgent(context.Background(), disp, fresh, state.SuspendReasonStalled)
+		require.True(t, ok, "autoSuspendAgent must succeed")
+		assertHints(t, agent.ID, ownerCh, teammateCh)
+	})
+
+	t.Run("handleManagedAgentLifecycle_stop", func(t *testing.T) {
+		ctx := context.Background()
+		managedBackendMu.Lock()
+		prevBackend := managedBackendInst
+		managedBackendInst = stubManagedAgentBackend{}
+		managedBackendMu.Unlock()
+		t.Cleanup(func() {
+			managedBackendMu.Lock()
+			managedBackendInst = prevBackend
+			managedBackendMu.Unlock()
+		})
+
+		var injected atomic.Bool
+		srv, s, _, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{
+				Store: inner,
+				Fault: f,
+				OnUpdateAgentStatus: func(uctx context.Context, id string, su store.AgentStatusUpdate) error {
+					if injected.CompareAndSwap(false, true) {
+						if err := inner.UpdateAgentStatus(uctx, id, store.AgentStatusUpdate{
+							Activity: string(state.ActivityWaitingForInput),
+						}); err != nil {
+							return err
+						}
+					}
+					return inner.UpdateAgentStatus(uctx, id, su)
+				},
+			}
+		})
+		setInboxDashboardExperiment(t, srv, true)
+
+		project := &store.Project{ID: tid("proj-midrpc-managed"), Name: "MidRPC-Managed", Slug: "midrpc-managed"}
+		require.NoError(t, s.CreateProject(ctx, project))
+		ownerID := tid("owner-midrpc-managed")
+		teammateID := tid("mate-midrpc-managed")
+		createTestUserWithProjectRole(t, s, ownerID, "owner-managed@test.com", project.ID, store.ProjectRoleOwner)
+		createTestUserWithProjectRole(t, s, teammateID, "mate-managed@test.com", project.ID, store.ProjectRoleMember)
+
+		agent := &store.Agent{
+			ID:        tid("agent-midrpc-managed"),
+			Slug:      "managed-stop",
+			Name:      "managed-stop",
+			ProjectID: project.ID,
+			OwnerID:   ownerID,
+			Runtime:   ManagedRuntimePrefix + "test",
+			Phase:     string(state.PhaseRunning),
+			Activity:  string(state.ActivityThinking),
+		}
+		require.NoError(t, s.CreateAgent(ctx, agent))
+
+		pub := NewChannelEventPublisher()
+		t.Cleanup(pub.Close)
+		srv.SetEventPublisher(pub)
+		ownerCh, unsubOwner := pub.Subscribe("user." + ownerID + ".inbox")
+		t.Cleanup(unsubOwner)
+		teammateCh, unsubTeammate := pub.Subscribe("user." + teammateID + ".inbox")
+		t.Cleanup(unsubTeammate)
+
+		fault.Arm()
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agent.ID+"/stop", nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, injected.Load(), "mid-stop waiting transition hook must have fired")
+		assertHints(t, agent.ID, ownerCh, teammateCh)
+	})
+}
+
+func TestBrokerHeartbeat_ABARaceStillEmitsLeaveWaitingHint(t *testing.T) {
+	f := newReconcileFixture(t)
+	setInboxDashboardExperiment(t, f.srv, true)
+	ownerID := tid("owner-hb-aba")
+	teammateID := tid("mate-hb-aba")
+	createTestUserWithProjectRole(t, f.s, ownerID, "owner-hb-aba@test.com", f.projectID, store.ProjectRoleOwner)
+	createTestUserWithProjectRole(t, f.s, teammateID, "mate-hb-aba@test.com", f.projectID, store.ProjectRoleMember)
+
+	var injected atomic.Bool
+	_, fault := installStoreFault(t, f.srv, func(inner store.Store, sw *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: sw,
+			OnUpdateAgentStatus: func(uctx context.Context, id string, su store.AgentStatusUpdate) error {
+				if injected.CompareAndSwap(false, true) {
+					// Writer 2 moves thinking -> waiting_for_input before the heartbeat's update locks the row.
+					if err := inner.UpdateAgentStatus(uctx, id, store.AgentStatusUpdate{
+						Activity: string(state.ActivityWaitingForInput),
+					}); err != nil {
+						return err
+					}
+					// Heartbeat writes waiting_for_input -> working.
+					if err := inner.UpdateAgentStatus(uctx, id, su); err != nil {
+						return err
+					}
+					// Writer 3 moves working -> thinking within the same second before
+					// handleBrokerHeartbeat's post-update GetAgent runs, returning the row
+					// to the exact visible state of the pre-read agent (ABA).
+					return inner.UpdateAgentStatus(uctx, id, store.AgentStatusUpdate{
+						Activity: string(state.ActivityThinking),
+					})
+				}
+				return inner.UpdateAgentStatus(uctx, id, su)
+			},
+		}
+	})
+
+	a := f.addAgent("hb-aba-1", string(state.PhaseRunning), string(state.ActivityThinking), func(a *store.Agent) {
+		a.OwnerID = ownerID
+		a.ContainerStatus = "running"
+		a.LastActivityEvent = time.Now()
+	})
+
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	f.srv.SetEventPublisher(pub)
+	ownerCh, unsubOwner := pub.Subscribe("user." + ownerID + ".inbox")
+	t.Cleanup(unsubOwner)
+	teammateCh, unsubTeammate := pub.Subscribe("user." + teammateID + ".inbox")
+	t.Cleanup(unsubTeammate)
+
+	fault.Arm()
+	f.send(brokerHeartbeatRequest{
+		Status:    store.BrokerStatusOnline,
+		Inventory: completeInventory(),
+		Projects: []brokerProjectHeartbeat{{ProjectID: f.projectID, Agents: []brokerAgentHeartbeat{{
+			Slug: a.Slug, Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking), ContainerStatus: "running", RuntimeTarget: "docker",
+		}}}},
+	})
+	require.True(t, injected.Load(), "ABA interleaving hook must have fired")
+
+	select {
+	case evt := <-ownerCh:
+		var hint InboxHint
+		require.NoError(t, json.Unmarshal(evt.Data, &hint))
+		assert.Equal(t, InboxCategoryWaiting, hint.Category)
+		assert.Equal(t, a.ID, hint.AgentID)
+		assert.Equal(t, string(state.ActivityThinking), hint.Activity)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for owner inbox hint on broker heartbeat ABA race")
+	}
+	select {
+	case evt := <-teammateCh:
+		var hint InboxHint
+		require.NoError(t, json.Unmarshal(evt.Data, &hint))
+		assert.Equal(t, InboxCategoryWaiting, hint.Category)
+		assert.Empty(t, hint.AgentID)
+		assert.Empty(t, hint.Activity)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for teammate inbox hint on broker heartbeat ABA race")
 	}
 }

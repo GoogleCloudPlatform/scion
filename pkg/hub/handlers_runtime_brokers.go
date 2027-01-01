@@ -1789,12 +1789,13 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 			// written phases, run ID, and whether the write halted the agent.
 			var statusResult store.AgentStatusResult
 			statusUpdate := store.AgentStatusUpdate{
-				ContainerStatus: agentHB.ContainerStatus,
-				Heartbeat:       true, // Ensures LastSeen is updated
-				Message:         agentHB.Message,
-				ReportSource:    store.StatusReportSourceRuntime,
-				ReportRunID:     agentHB.RunID,
-				Result:          &statusResult,
+				ContainerStatus:   agentHB.ContainerStatus,
+				Heartbeat:         true, // Ensures LastSeen is updated
+				Message:           agentHB.Message,
+				ReportSource:      store.StatusReportSourceRuntime,
+				ReportRunID:       agentHB.RunID,
+				Result:            &statusResult,
+				CapturePriorAgent: true,
 				// A reincarnation claimed after the read above must still
 				// win: the store re-checks Guard 0b on the row it locks, as
 				// for the agent's own status report (ptone/scion#5385).
@@ -2390,14 +2391,17 @@ func (s *Server) handleBrokerHeartbeat(w http.ResponseWriter, r *http.Request, i
 						s.clearNotReadyBackoff(updated.ID)
 						s.scheduleHeldMessageRedrive(updated.ID)
 					}
-					// Note: handleBrokerHeartbeat only writes Activity when
-					// agentHB.Activity != agent.Activity and guards non-terminal
-					// phases with IfPhase = agent.Phase, so any heartbeat that
-					// leaves waiting_for_input already differs from pre-read
-					// agent in Activity or Phase (agentStatusVisiblyChanged is
-					// true), and statusResult.PriorActivity carries the locked
-					// row's prior waiting_for_input activity to PublishAgentStatus.
-					if agentStatusVisiblyChanged(agent, updated) {
+					// Compare against the locked row's pre-write snapshot
+					// (statusResult.PriorAgent) rather than pre-read agent so
+					// an ABA interleave between pre-read, UpdateAgentStatus,
+					// and post-update GetAgent cannot hide a transition out of
+					// waiting_for_input (ptone/scion#12523).
+					prior := statusResult.PriorAgent
+					if prior == nil {
+						prior = agent
+					}
+					if agentStatusVisiblyChanged(prior, updated) ||
+						(statusResult.PriorActivity == string(state.ActivityWaitingForInput) && updated.Activity != string(state.ActivityWaitingForInput)) {
 						publishCtx := withPriorAgentActivity(ctx, statusResult.PriorActivity)
 						if shouldSuppressIdleSuspendStoppedNotification(statusResult, updated) {
 							publishCtx = withSuppressIdleSuspendStopped(publishCtx)

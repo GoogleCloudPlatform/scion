@@ -8106,6 +8106,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		}
 	}
 
+	var stopResult store.AgentStatusResult
 	statusUpdate := store.AgentStatusUpdate{
 		Phase:                 string(state.PhaseSuspended),
 		ContainerStatus:       "stopped",
@@ -8114,6 +8115,7 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 		RetainedMessage:       preStopMessage,
 		SuspendReason:         string(reason),
 		ClearSessionConfirmed: suspendOutcome.Mode != suspendModeNative,
+		Result:                &stopResult,
 	}
 	if claimedAutoSuspend {
 		statusUpdate.IfIdleSuspendCommit = &claimUntil
@@ -8172,7 +8174,11 @@ func (s *Server) autoSuspendAgent(ctx context.Context, dispatcher AgentDispatche
 	stalledClaimCleanupOnPanic = false
 	endAutoSuspend()
 	// Non-blocking in-memory publish; final step of auto-suspend.
-	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, preActionActivity), agent)
+	priorActivity := stopResult.PriorActivity
+	if stopResult.PriorPhase == "" {
+		priorActivity = preActionActivity
+	}
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, priorActivity), agent)
 	return true
 }
 
