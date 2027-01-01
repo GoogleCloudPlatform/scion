@@ -32,6 +32,17 @@ var hostCredentialContentChecks = map[shippedRequiredFile]func([]byte) bool{
 	{"COPILOT_CONFIG", "CopilotConfigFile", ".copilot/config.json"}: copilotConfigHoldsSignIn,
 }
 
+// hostCredentialHasContentCheck reports whether f has a content check
+// registered in hostCredentialContentChecks.
+func hostCredentialHasContentCheck(f HostCredentialFile) bool {
+	rel, ok := homeRelativeSuffix(f.TargetSuffix)
+	if !ok {
+		return false
+	}
+	_, ok = hostCredentialContentChecks[shippedRequiredFile{f.Name, f.Field, rel}]
+	return ok
+}
+
 // hostCredentialHoldsSignIn reports whether data, read from the host for the
 // required file f, holds sign-in data. It is true for every file without a
 // content check.

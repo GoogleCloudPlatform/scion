@@ -6118,6 +6118,8 @@ func authFileKind(name, target string) string {
 		return "opencode-auth"
 	case name == "CLAUDE_AUTH" || strings.HasSuffix(target, "/.claude/.credentials.json"):
 		return "claude-auth"
+	case name == "AGY_TOKEN" || strings.HasSuffix(target, "/.gemini/antigravity-cli/antigravity-oauth-token"):
+		return "antigravity-oauth"
 	default:
 		return ""
 	}

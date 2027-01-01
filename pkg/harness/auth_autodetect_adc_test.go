@@ -121,7 +121,8 @@ func TestAutoDetectAuthType_OtherFileEnvPairsUnchanged(t *testing.T) {
 		{"copilot", []string{"COPILOT_CONFIG"}, []string{"GH_TOKEN"}, false, "auth-file"},
 		{"opencode", []string{"OPENCODE_AUTH"}, []string{"ANTHROPIC_API_KEY"}, false, "auth-file"},
 		{"opencode", []string{"OPENCODE_AUTH"}, []string{"GOOGLE_CLOUD_PROJECT"}, false, "auth-file"},
-		// antigravity (default_type oauth-token): gcloud-adc keeps winning.
+		// antigravity (default_type oauth-token): gcloud-adc and AGY_TOKEN keep winning.
+		{"antigravity", []string{"AGY_TOKEN"}, []string{"GEMINI_API_KEY"}, false, "oauth-token"},
 		{"antigravity", []string{"gcloud-adc"}, []string{"GEMINI_API_KEY"}, false, "vertex-ai"},
 		{"antigravity", []string{"gcloud-adc"}, []string{"AGY_TOKEN"}, false, "vertex-ai"},
 	})

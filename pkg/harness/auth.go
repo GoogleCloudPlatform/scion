@@ -323,6 +323,8 @@ func setAuthConfigFieldByTargetSuffix(auth *api.AuthConfig, target string) {
 		setAuthConfigField(auth, "OpenCodeAuthFile", target)
 	case strings.HasSuffix(target, "/.claude/.credentials.json"):
 		setAuthConfigField(auth, "ClaudeAuthFile", target)
+	case strings.HasSuffix(target, "/.gemini/antigravity-cli/antigravity-oauth-token"):
+		setAuthConfigField(auth, "AntigravityAuthFile", target)
 	}
 }
 

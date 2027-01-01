@@ -601,6 +601,22 @@ func TestBuildBootstrapForSubstrate_CodexAuthFileAndSuppressedSecretFiles(t *tes
 		if v, exists := env["GEMINI_API_KEY"]; exists {
 			t.Errorf("env[GEMINI_API_KEY] = %q, want suppressed when AGY_TOKEN file secret is present", v)
 		}
+
+		// Fallback path (nil harness -> hasCompetingFallbackAuth).
+		envFallback := buildBootstrapEnvForSubstrate(RunConfig{
+			UnixUsername: "scion",
+			ResolvedSecrets: []api.ResolvedSecret{
+				{
+					Name:   "AGY_TOKEN",
+					Type:   "file",
+					Target: "~/.gemini/antigravity-cli/antigravity-oauth-token",
+					Value:  `{"token":"real"}`,
+				},
+			},
+		}, agySC)
+		if v, exists := envFallback["GEMINI_API_KEY"]; exists {
+			t.Errorf("fallback env[GEMINI_API_KEY] = %q, want suppressed when AGY_TOKEN file secret is present", v)
+		}
 	})
 
 	t.Run("claude gcloud-adc in ResolvedAuth.Files and staged env_secret_files suppress ANTHROPIC_API_KEY", func(t *testing.T) {
