@@ -830,6 +830,7 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 	// reservation (ptone/scion#2550).
 	newPhase := string(state.PhaseSuspended)
 	suspendReason := string(suspendReasonForCaller(ctx, agent.ID))
+	var stopResult store.AgentStatusResult
 	recorded, err := s.recordStopStatus(ctx, agent.ID, stopRunID, "suspend", store.AgentStatusUpdate{
 		Phase:                 newPhase,
 		ContainerStatus:       "stopped",
@@ -838,6 +839,7 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 		RetainedMessage:       preStopMessage,
 		SuspendReason:         suspendReason,
 		ClearSessionConfirmed: suspendOutcome.Mode != suspendModeNative,
+		Result:                &stopResult,
 	})
 	if err != nil {
 		// The container is stopped but the write failed. Revoke the
@@ -895,7 +897,11 @@ func (s *Server) suspendAgent(ctx context.Context, agent *store.Agent) error {
 	if isRealThirdPartyLifecycleTransition(preActionPhase, preActionSuspendReason, api.AgentActionSuspend) {
 		s.notifyThirdPartyLifecycleAction(ctx, agent, api.AgentActionSuspend, lifecycleStopReasonFromContext(ctx))
 	}
-	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, preActionActivity), agent)
+	priorActivity := stopResult.PriorActivity
+	if stopResult.PriorPhase == "" {
+		priorActivity = preActionActivity
+	}
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, priorActivity), agent)
 	return nil
 }
 
@@ -1823,6 +1829,8 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 			return
 		}
 	}
+	var statusResult store.AgentStatusResult
+	statusUpdate.Result = &statusResult
 	if action == api.AgentActionStop {
 		// Only while the row still holds the stopped run: a newer run keeps
 		// its state and reservation (ptone/scion#2550).
@@ -1920,7 +1928,11 @@ func (s *Server) handleAgentLifecycle(w http.ResponseWriter, r *http.Request, id
 		isRealThirdPartyLifecycleTransition(preActionPhase, preActionSuspendReason, api.AgentActionStop) {
 		s.notifyThirdPartyLifecycleAction(ctx, agent, api.AgentActionStop, lifecycleStopReasonFromContext(ctx))
 	}
-	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, preActionActivity), agent)
+	priorActivity := statusResult.PriorActivity
+	if statusResult.PriorPhase == "" {
+		priorActivity = preActionActivity
+	}
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, priorActivity), agent)
 
 	respAgent := *agent
 	respAgent.AppliedConfig, respAgent.PendingConfig = s.redactAgentConfigsForResponse(agent.AppliedConfig, agent.PendingConfig, canViewAgentEnv(ctx, s, agent))

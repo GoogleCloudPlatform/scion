@@ -480,8 +480,10 @@ func (s *Server) handleManagedAgentLifecycle(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	var statusResult store.AgentStatusResult
 	statusUpdate := store.AgentStatusUpdate{
-		Phase: newPhase,
+		Phase:  newPhase,
+		Result: &statusResult,
 	}
 	if action == api.AgentActionStop {
 		statusUpdate.Activity = ""
@@ -525,7 +527,11 @@ func (s *Server) handleManagedAgentLifecycle(w http.ResponseWriter, r *http.Requ
 		isRealThirdPartyLifecycleTransition(preActionPhase, preActionSuspendReason, api.AgentActionStop) {
 		s.notifyThirdPartyLifecycleAction(ctx, agent, api.AgentActionStop, lifecycleStopReasonFromContext(ctx))
 	}
-	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, preActionActivity), agent)
+	priorActivity := statusResult.PriorActivity
+	if statusResult.PriorPhase == "" {
+		priorActivity = preActionActivity
+	}
+	s.events.PublishAgentStatus(withPriorAgentActivity(ctx, priorActivity), agent)
 
 	respAgent := *agent
 	respAgent.AppliedConfig, respAgent.PendingConfig = s.redactAgentConfigsForResponse(agent.AppliedConfig, agent.PendingConfig, canViewAgentEnv(ctx, s, agent))

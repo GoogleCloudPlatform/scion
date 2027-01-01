@@ -575,11 +575,11 @@ type eventBuilder struct {
 	// conversation ID for PublishUserMessage / PublishChatMemberMessage.
 	conversationResolver atomic.Pointer[func(ctx context.Context, conversationID string) (kind, chatKey string)]
 	// waitingMu guards waitingAgents, which tracks agent IDs whose last
-	// published status had activity == waiting_for_input as a fallback when a
-	// caller does not supply the pre-transition activity via
-	// withPriorAgentActivity. When prior activity is supplied on ctx,
-	// PublishAgentStatus uses it directly so leave-waiting hints are stateless
-	// and safe across Hub restarts and multi-replica Hubs.
+	// published status had activity == waiting_for_input. PublishAgentStatus
+	// ORs this local state with any prior activity supplied via
+	// withPriorAgentActivity so leave-waiting hints are stateless across Hub
+	// restarts and multi-replica Hubs while never letting a stale pre-RPC
+	// prior activity suppress a locally observed waiting transition.
 	waitingMu     sync.Mutex
 	waitingAgents map[string]struct{}
 }
@@ -1323,10 +1323,7 @@ func (p *eventBuilder) PublishAgentStatus(ctx context.Context, agent *store.Agen
 	isWaiting := agent.Activity == string(state.ActivityWaitingForInput)
 	trackedWasWaiting := p.trackAgentWaiting(agent.ID, isWaiting)
 	priorActivity, hasPrior := priorAgentActivityFromContext(ctx)
-	wasWaiting := trackedWasWaiting
-	if hasPrior {
-		wasWaiting = priorActivity == string(state.ActivityWaitingForInput)
-	}
+	wasWaiting := trackedWasWaiting || (hasPrior && priorActivity == string(state.ActivityWaitingForInput))
 	if p.shouldEmitInboxHint() && (isWaiting || wasWaiting) {
 		ownerHint := InboxHint{
 			Category: InboxCategoryWaiting,
