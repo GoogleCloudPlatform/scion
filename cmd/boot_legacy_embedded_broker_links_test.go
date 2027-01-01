@@ -174,3 +174,66 @@ func TestRunLegacyEmbeddedBrokerLinksMigration_SkipsAmbiguousMultiTargetAndCloud
 	require.NoError(t, err)
 	assert.False(t, done)
 }
+
+func TestRunLegacyEmbeddedBrokerLinksMigration_RetiresOnlineLegacyBrokerEvenAfterMarker(t *testing.T) {
+	ctx := context.Background()
+	s := newLegacyLinkMigrationTestStore(t)
+
+	legacy := &store.RuntimeBroker{
+		ID:              uuid.New().String(),
+		Name:            "legacy-docker",
+		Slug:            "legacy-docker",
+		Status:          store.BrokerStatusOnline,
+		ConnectionState: "connected",
+		AutoProvide:     true,
+		Labels:          map[string]string{brokerownership.LabelBrokerRole: brokerownership.BrokerRoleEmbedded},
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, legacy))
+
+	flat := &store.RuntimeBroker{
+		ID:            uuid.New().String(),
+		Name:          "Local Docker",
+		Slug:          "local-docker",
+		Status:        store.BrokerStatusOnline,
+		AutoProvide:   true,
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "docker-1", Type: "docker", DisplayName: "Docker"},
+		Labels:        map[string]string{brokerownership.LabelBrokerRole: brokerownership.BrokerRoleEmbedded},
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, flat))
+
+	proj := &store.Project{
+		ID:   uuid.New().String(),
+		Name: "already-migrated-proj",
+		Slug: "already-migrated-proj",
+	}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   legacy.ID,
+		BrokerName: legacy.Name,
+		Status:     store.BrokerStatusOnline,
+		LinkedBy:   "auto-provide",
+	}))
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   flat.ID,
+		BrokerName: flat.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	// Simulate a Hub that ran link migration on an earlier release before
+	// legacy broker retirement existed.
+	require.NoError(t, MarkMigrationComplete(ctx, s, MigrationLegacyEmbeddedBrokerLinks, 0))
+
+	runLegacyEmbeddedBrokerLinksMigration(ctx, s, []string{flat.ID})
+
+	gotLegacy, err := s.GetRuntimeBroker(ctx, legacy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.BrokerStatusOffline, gotLegacy.Status)
+	assert.Equal(t, "disconnected", gotLegacy.ConnectionState)
+	assert.False(t, gotLegacy.AutoProvide)
+
+	gotLegacyProv, err := s.GetProjectProvider(ctx, proj.ID, legacy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.BrokerStatusOffline, gotLegacyProv.Status)
+}

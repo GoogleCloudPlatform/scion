@@ -954,6 +954,20 @@ gcloud compute ssh scion-hub-HUB_NAME \
 
 **Expected:** `default_gcp_identity_mode: passthrough`.
 
+**Upgrading an existing VM from the legacy co-located broker:** If the VM was
+deployed before `server.broker.instances` existed, do not add
+`server.broker.instances` while legacy agent containers are still present on
+Docker — `local-docker` preflight will refuse activation with
+`unresolved ownership`. First stop/delete any unlabeled legacy agent containers
+(or run `scion runtime-broker convert --host-mode colocated --plan` / `--apply --drain`
+before editing `settings.yaml`), then stop `scion-hub.service`, add
+`server.broker.instances` (`local-docker` / `runtime_target.type: docker`), and
+start `scion-hub.service`. On startup, the Hub migrates project provider links
+and retires the legacy embedded broker row (`offline`, `auto_provide: false`) so
+`POST /api/v1/agents` without `runtimeBrokerId` selects `Local Docker` without
+two-broker ambiguity. See `docs/deploy/single-node-vm.md` ("Migrating from a
+legacy co-located broker to a flat broker") for the full sequence.
+
 **To change it:** Admin > Server Config > Agent Defaults > General in the web
 UI, or `PUT /api/v1/admin/server-config` with
 `{"default_gcp_identity_mode": "block"}` (or `"assign"`, which also requires

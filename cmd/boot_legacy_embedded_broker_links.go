@@ -45,7 +45,16 @@ func runLegacyEmbeddedBrokerLinksMigration(ctx context.Context, s store.Store, a
 		slog.Error("Legacy embedded broker link migration: failed to check completion marker; will attempt migration",
 			"error", err)
 	} else if done {
-		slog.Debug("Legacy embedded broker link migration: already complete, skipping")
+		slog.Debug("Legacy embedded broker link migration: already complete, skipping link copy")
+		if rb, rp, rerr := brokerownership.RetireLegacyEmbeddedBrokers(ctx, s); rerr != nil {
+			slog.Warn("Legacy embedded broker retirement: failed to retire residual legacy embedded broker(s)",
+				"error", rerr)
+		} else if rb > 0 || rp > 0 {
+			slog.Info("Legacy embedded broker retirement: retired residual online legacy embedded broker(s)",
+				"retired_brokers", rb,
+				"retired_providers", rp,
+			)
+		}
 		return
 	}
 
@@ -91,13 +100,15 @@ func runLegacyEmbeddedBrokerLinksMigration(ctx context.Context, s store.Store, a
 		return
 	}
 
-	if res.Migrated > 0 || res.DefaultsUpdated > 0 {
+	if res.Migrated > 0 || res.DefaultsUpdated > 0 || res.RetiredBrokers > 0 || res.RetiredProviders > 0 {
 		slog.Info("Legacy embedded broker link migration: migrated project provider links to embedded flat Runtime Broker",
 			"target_broker_id", res.TargetBrokerID,
 			"legacy_broker_count", len(res.LegacyBrokerIDs),
 			"migrated_links", res.Migrated,
 			"already_linked", res.AlreadyLinked,
 			"defaults_updated", res.DefaultsUpdated,
+			"retired_brokers", res.RetiredBrokers,
+			"retired_providers", res.RetiredProviders,
 		)
 	} else {
 		slog.Debug("Legacy embedded broker link migration: no project provider links to migrate",

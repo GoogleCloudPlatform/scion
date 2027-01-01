@@ -1114,7 +1114,8 @@ func flatOwnershipPreflight(ctx context.Context, c brokerhost.Candidate) error {
 	if len(unresolved) > 0 {
 		sort.Strings(unresolved)
 		return fmt.Errorf("%d agent object(s) on this execution scope have unresolved ownership (no owner label, or labels too incomplete to reconstruct the record): %s; "+
-			"drain unresolved agents via 'scion agent reincarnate --broker <target>', or stop the legacy Runtime Broker and plan conversion with 'scion runtime-broker convert --plan', before activating this instance",
+			"before activating this flat instance, stop and remove these legacy agent container(s) (or delete/drain them via the legacy Runtime Broker, e.g. 'scion agent reincarnate --broker <target>'), "+
+			"or revert server.broker.instances and run 'scion runtime-broker convert --plan' to convert in order",
 			len(unresolved), formatUnresolvedList(unresolved, 10))
 	}
 	// Per-launch child objects carrying this instance's owner label are

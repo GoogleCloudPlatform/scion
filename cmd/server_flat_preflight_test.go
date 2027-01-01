@@ -66,6 +66,8 @@ func TestFlatOwnershipPreflight(t *testing.T) {
 	err := flatOwnershipPreflight(ctx, preflightCandidate(unlabeled))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "proj-1/old-agent [abcdef123456]")
+	assert.Contains(t, err.Error(), "stop and remove")
+	assert.Contains(t, err.Error(), "revert server.broker.instances")
 	assert.Contains(t, err.Error(), "scion agent reincarnate --broker")
 	assert.Contains(t, err.Error(), "scion runtime-broker convert --plan")
 
