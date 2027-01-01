@@ -394,8 +394,15 @@ func (s *GCSStorage) DeletePrefix(ctx context.Context, prefix string) error {
 			break
 		}
 		if err != nil {
-			errors = append(errors, fmt.Errorf("failed to list object: %w", err))
-			continue
+			// An ObjectIterator that failed returns the same error from every
+			// later Next call, so carrying on would loop forever and grow the
+			// error slice without bound (the hub ran out of memory on agent
+			// delete when listing returned 401/403). Stop at the first error.
+			listErr := gcperrors.WrapHubPermissionDenied("list objects", err)
+			if len(errors) > 0 {
+				return fmt.Errorf("failed to delete some objects: %v; then %w", errors, listErr)
+			}
+			return listErr
 		}
 
 		if err := s.bucket.Object(attrs.Name).Delete(ctx); err != nil && !isNotExist(err) {
