@@ -808,7 +808,14 @@ Key settings:
   output and scopes the diagnostics log queries. The deploy script sets
   it to the hub name you deploy with; when unset, the VM host name is
   used.
-- `admin_emails` — email(s) auto-promoted to super-admin on login.
+- `admin_emails` — human email(s) auto-promoted to super-admin on login.
+  Google service accounts (`*.gserviceaccount.com`) are excluded from
+  `admin_emails` promotion on purpose (provisioned with `default_user_role`,
+  typically `member`, even if listed). To grant an automation/service-account
+  principal admin access, let it make one authenticated request through IAP so
+  its user record is active, then promote it via **Admin > Users**,
+  `PATCH /api/v1/users/{id}`, or `scion admin promote --email <sa>` on the VM
+  (which creates a protected `admin-api` binding that survives restarts).
 - `broker.instances` — configures the co-located flat Runtime Broker instance
   (`key: local-docker`, `name: Local Docker`, `runtime_target.type: docker`)
   so the Hub records a `docker` runtime target on its embedded Runtime Broker

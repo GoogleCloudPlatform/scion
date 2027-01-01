@@ -2066,8 +2066,21 @@ func reconcileSuperAdminBindings(ctx context.Context, s store.Store, adminEmails
 
 	// Build a lowercase set of admin emails for O(1) lookup.
 	adminSet := make(map[string]bool, len(adminEmails))
+	ignoredServiceAccounts := 0
 	for _, e := range adminEmails {
-		adminSet[strings.ToLower(strings.TrimSpace(e))] = true
+		norm := strings.ToLower(strings.TrimSpace(e))
+		if norm == "" {
+			continue
+		}
+		if isGoogleServiceAccount(norm) {
+			ignoredServiceAccounts++
+		}
+		adminSet[norm] = true
+	}
+	if ignoredServiceAccounts > 0 {
+		slog.Warn("admin_emails contains Google service account entries that are ignored for admin promotion; "+
+			"promote automation principals via Admin > Users, PATCH /api/v1/users/{id}, or `scion admin promote` instead",
+			"ignored_service_account_count", ignoredServiceAccounts)
 	}
 
 	// ---- Effect guard (D11-fix3): two-pass classify-then-apply ----

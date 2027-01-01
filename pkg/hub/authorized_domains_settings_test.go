@@ -817,3 +817,121 @@ func TestResetAccessSection_DomainRestrictedEmptyDomains(t *testing.T) {
 		t.Fatal("access row deleted on refusal")
 	}
 }
+
+func assertServiceAccountAdminEmailRefusal(t *testing.T, rr *httptest.ResponseRecorder) {
+	t.Helper()
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Error struct {
+			Code    string         `json:"code"`
+			Message string         `json:"message"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %s: %v", rr.Body.String(), err)
+	}
+	if body.Error.Code != ErrCodeValidationError ||
+		body.Error.Details["field"] != "server.hub.admin_emails" {
+		t.Errorf("refusal = %+v", body.Error)
+	}
+	if !strings.Contains(body.Error.Message, "server.hub.admin_emails") {
+		t.Errorf("message %q does not name server.hub.admin_emails", body.Error.Message)
+	}
+	if !strings.Contains(body.Error.Message, "gserviceaccount.com") {
+		t.Errorf("message %q does not explain service account exclusion", body.Error.Message)
+	}
+}
+
+func TestHasServiceAccountAdminEmail(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		admins []string
+		want   bool
+	}{
+		{"nil list", nil, false},
+		{"empty list", []string{}, false},
+		{"human emails only", []string{"admin@example.com", "co-admin@example.org"}, false},
+		{"user-managed iam SA", []string{"sa@example.iam.gserviceaccount.com"}, true},
+		{"mixed case and whitespace SA", []string{"  Admin@Example.com ", " SA@Example.IAM.GServiceAccount.COM  "}, true},
+		{"appspot SA", []string{"my-proj@appspot.gserviceaccount.com"}, true},
+		{"developer SA", []string{"123456-compute@developer.gserviceaccount.com"}, true},
+		{"system SA", []string{"service@system.gserviceaccount.com"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasServiceAccountAdminEmail(tc.admins); got != tc.want {
+				t.Errorf("hasServiceAccountAdminEmail(%v) = %v, want %v", tc.admins, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPutServerConfigDB_ServiceAccountAdminEmails(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"single iam service account", `{"server":{"hub":{"admin_emails":["sa@example.iam.gserviceaccount.com"]}}}`},
+		{"mixed human and service account", `{"server":{"hub":{"admin_emails":["admin@example.com","sa@example.iam.gserviceaccount.com"]}}}`},
+		{"mixed case and padded service account", `{"server":{"hub":{"admin_emails":["  SA@Example.IAM.GServiceAccount.COM  "]}}}`},
+		{"compute default service account", `{"server":{"hub":{"admin_emails":["123456-compute@developer.gserviceaccount.com"]}}}`},
+	} {
+		t.Run("refused: "+tc.name, func(t *testing.T) {
+			srv, fakeStore, ops := newDomainsDBServer(t, nil, nil, nil)
+			rr := putServerConfigDB(t, srv, ops, tc.body)
+			assertServiceAccountAdminEmailRefusal(t, rr)
+			if !accessRowAbsent(t, fakeStore) {
+				t.Error("access row written on refusal")
+			}
+		})
+	}
+	t.Run("allowed: human admin_emails saves normally", func(t *testing.T) {
+		srv, _, ops := newDomainsDBServer(t, nil, nil, nil)
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"admin_emails":["admin@example.com"]}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+	})
+	t.Run("allowed: unrelated access update on legacy row with SA is not blocked", func(t *testing.T) {
+		srv, _, ops := newDomainsDBServer(t, nil, nil, nil)
+		saveAccess(t, ops, `{"admin_emails":["sa@example.iam.gserviceaccount.com"]}`)
+		applyOps(srv, ops)
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"user_access_mode":"open"}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+	})
+}
+
+func TestPutServerConfigFile_ServiceAccountAdminEmails(t *testing.T) {
+	t.Run("service account in admin_emails is refused, settings.yaml untouched", func(t *testing.T) {
+		srv, path := newDomainsFileServer(t, nil)
+		before, _ := os.ReadFile(path)
+		rr := putServerConfigFile(t, srv, `{"server":{"hub":{"admin_emails":["admin@example.com","sa@example.iam.gserviceaccount.com"]}}}`)
+		assertServiceAccountAdminEmailRefusal(t, rr)
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Errorf("settings.yaml changed on refusal:\n%s", after)
+		}
+	})
+	t.Run("human admin_emails saves normally", func(t *testing.T) {
+		srv, _ := newDomainsFileServer(t, nil)
+		rr := putServerConfigFile(t, srv, `{"server":{"hub":{"admin_emails":["admin@example.com"]}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+	})
+}
+
+func TestResetAccessSection_ServiceAccountAdminEmails(t *testing.T) {
+	bootK := newFileKoanf(t, map[string]any{"server.hub.admin_emails": []string{"sa@example.iam.gserviceaccount.com"}})
+	srv, fakeStore, ops := newDomainsDBServer(t, nil, bootK, nil)
+	saveAccess(t, ops, `{"admin_emails":["admin@example.com"]}`)
+	applyOps(srv, ops)
+	rr := resetAccessSection(srv)
+	assertServiceAccountAdminEmailRefusal(t, rr)
+	if accessRowAbsent(t, fakeStore) {
+		t.Fatal("access row deleted on refusal")
+	}
+}

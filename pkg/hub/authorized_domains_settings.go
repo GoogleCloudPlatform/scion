@@ -32,6 +32,16 @@ import (
 // authorizedDomainsKey is the koanf path of the sign-in domain list.
 const authorizedDomainsKey = "server.auth.authorized_domains"
 
+// adminEmailsKey is the koanf path of the hub admin email list.
+const adminEmailsKey = "server.hub.admin_emails"
+
+// serviceAccountAdminEmailsMessage is the message of the save-time refusal
+// when server.hub.admin_emails contains a Google service account address.
+// It names the field and no specific email or domain.
+const serviceAccountAdminEmailsMessage = "server.hub.admin_emails cannot include Google service accounts (*.gserviceaccount.com); " +
+	"service accounts are excluded from admin_emails promotion. To grant an automation principal admin access, " +
+	"let it sign in once and promote the user via Admin > Users, PATCH /api/v1/users/{id}, or `scion admin promote`."
+
 // authorizedDomainsPinnedReason is the skipped reason of a saved
 // authorized_domains on a node whose SCION_SERVER_* variable pins the list.
 const authorizedDomainsPinnedReason = "Saved; a deployment setting on this Hub pins this value."
@@ -237,6 +247,29 @@ func rejectDomainRestrictedEmptyDomains(w http.ResponseWriter, mode string, doma
 	return true
 }
 
+// hasServiceAccountAdminEmail reports whether any entry in admins is a Google
+// service account email (excluded from admin_emails promotion by
+// determineUserRoleForEmails and userMatchesAdminSet).
+func hasServiceAccountAdminEmail(admins []string) bool {
+	for _, e := range admins {
+		if isGoogleServiceAccount(strings.TrimSpace(e)) {
+			return true
+		}
+	}
+	return false
+}
+
+// rejectServiceAccountAdminEmails writes a 422 naming server.hub.admin_emails
+// and returns true when admins contains a Google service account address.
+func rejectServiceAccountAdminEmails(w http.ResponseWriter, admins []string) bool {
+	if !hasServiceAccountAdminEmail(admins) {
+		return false
+	}
+	writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, serviceAccountAdminEmailsMessage,
+		map[string]interface{}{"field": adminEmailsKey})
+	return true
+}
+
 // otherAdminLockoutWarning reports an advisory warning when the access lists a
 // save leaves in effect would refuse sign-in for one or more active human
 // administrators other than callerEmail (ptone/scion#6798). It names no emails
@@ -334,6 +367,9 @@ func (s *Server) rejectFileAccessLockout(w http.ResponseWriter, r *http.Request,
 	if caller := GetUserIdentityFromContext(r.Context()); caller != nil {
 		email = caller.Email()
 	}
+	if adminsSent && rejectServiceAccountAdminEmails(w, sentAdmins) {
+		return "", true
+	}
 	domains, admins := s.accessListsAfterFileSave(domainsSent, sentDomains, adminsSent, sentAdmins, false)
 	if (modeSent || domainsSent) && rejectDomainRestrictedEmptyDomains(w, mode, domains) {
 		return "", true
@@ -383,6 +419,9 @@ func (s *Server) rejectAccessResetLockout(ctx context.Context, w http.ResponseWr
 		email = caller.Email()
 	}
 	domains, admins := s.accessListsAfterDBSave(boot, false)
+	if rejectServiceAccountAdminEmails(w, admins) {
+		return true
+	}
 	if rejectDomainRestrictedEmptyDomains(w, boot.UserAccessMode, domains) {
 		return true
 	}
