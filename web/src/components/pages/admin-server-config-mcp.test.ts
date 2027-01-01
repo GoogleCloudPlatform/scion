@@ -94,14 +94,24 @@ describe('admin server config MCP section', () => {
     return el;
   }
 
-  it('hides the MCP section when hub.mcp_server is disabled', async () => {
+  it('shows disabled state and where to enable it when hub.mcp_server is disabled', async () => {
     setFeatureFlag(MCP_SERVER_FLAG, false);
     setFeatureFlag(MCP_OAUTH_FLAG, false);
     const el = await mount({ enabled: true, public_url: 'https://mcp.example.com' });
-    expect(el.shadowRoot!.querySelector('[data-section-id="hub.mcp"]')).toBeNull();
+    const section = el.shadowRoot!.querySelector('[data-section-id="hub.mcp"]');
+    expect(section).not.toBeNull();
+    const summary = section!.querySelector('[data-mcp-status-summary]');
+    expect(summary).not.toBeNull();
+    expect(summary!.textContent).toContain('MCP Server: Disabled');
+    expect(summary!.textContent).toContain('hub.mcp_server');
+    const expLink = summary!.querySelector('a[href="/admin/operations-settings"]');
+    expect(expLink).not.toBeNull();
+    // Listener edit controls stay hidden while the experiment is disabled.
+    expect(section!.querySelector('[data-mcp-field="enabled"]')).toBeNull();
+    expect(section!.querySelector('[data-mcp-oauth-static-clients]')).toBeNull();
   });
 
-  it('shows MCP listener settings when hub.mcp_server is on and gates static clients on hub.mcp_oauth', async () => {
+  it('shows MCP listener settings and clear enabled badges when hub.mcp_server is on and gates static clients on hub.mcp_oauth', async () => {
     setFeatureFlag(MCP_SERVER_FLAG, true);
     setFeatureFlag(MCP_OAUTH_FLAG, false);
     const el = await mount({
@@ -114,6 +124,10 @@ describe('admin server config MCP section', () => {
 
     const section = el.shadowRoot!.querySelector('[data-section-id="hub.mcp"]');
     expect(section).not.toBeNull();
+    const summary = section!.querySelector('[data-mcp-status-summary]');
+    expect(summary!.textContent).toContain('MCP Server: Enabled');
+    expect(summary!.textContent).toContain('Embedded listener: Enabled');
+    expect(summary!.textContent).toContain('OAuth 2.1: Disabled');
     expect(section!.querySelector('[data-mcp-oauth-static-clients]')).toBeNull();
 
     // Layer-0 host/port render as read-only values on hosted hubs (no editable sl-input).
@@ -122,10 +136,11 @@ describe('admin server config MCP section', () => {
     expect(section!.textContent).toContain('127.0.0.1');
     expect(section!.textContent).toContain('9821');
 
-    // Enabling hub.mcp_oauth reveals the static clients sub-section.
+    // Enabling hub.mcp_oauth reveals the static clients sub-section and updates the badge.
     setFeatureFlag(MCP_OAUTH_FLAG, true);
     await el.updateComplete;
     expect(section!.querySelector('[data-mcp-oauth-static-clients]')).not.toBeNull();
+    expect(summary!.textContent).toContain('OAuth 2.1: Enabled');
   });
 
   it('edits listener fields and static clients and builds the expected PUT payload without hub_endpoint', async () => {

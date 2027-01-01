@@ -75,18 +75,20 @@ func (b *syncLogBuffer) Records(t *testing.T) []map[string]any {
 }
 
 type minimalDeps struct {
-	exps          map[string]bool
-	mcpPublicURL  string
-	mcpPath       string
-	webPublicURL  string
-	staticClients []config.MCPOAuthStaticClientConfig
-	caller        principal.UserIdentity
-	callerErr     error
-	now           time.Time
+	exps               map[string]bool
+	mcpPublicURL       string
+	mcpListenerEnabled bool
+	mcpPath            string
+	webPublicURL       string
+	staticClients      []config.MCPOAuthStaticClientConfig
+	caller             principal.UserIdentity
+	callerErr          error
+	now                time.Time
 }
 
 func (d *minimalDeps) Store() store.Store                                 { return nil }
 func (d *minimalDeps) ExperimentEnabled(name string) bool                 { return d.exps[name] }
+func (d *minimalDeps) MCPListenerEnabled() bool                           { return d.mcpListenerEnabled }
 func (d *minimalDeps) MCPPublicURL() string                               { return d.mcpPublicURL }
 func (d *minimalDeps) MCPPath() string                                    { return d.mcpPath }
 func (d *minimalDeps) WebPublicURL() string                               { return d.webPublicURL }

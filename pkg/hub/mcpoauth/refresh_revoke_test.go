@@ -72,9 +72,10 @@ func (f *threadSafeFakeDeps) ExperimentEnabled(name string) bool {
 	defer f.mu.Unlock()
 	return f.exps[name]
 }
-func (f *threadSafeFakeDeps) MCPPublicURL() string { return f.mcpPublicURL }
-func (f *threadSafeFakeDeps) MCPPath() string      { return f.mcpPath }
-func (f *threadSafeFakeDeps) WebPublicURL() string { return f.webPublicURL }
+func (f *threadSafeFakeDeps) MCPListenerEnabled() bool { return true }
+func (f *threadSafeFakeDeps) MCPPublicURL() string     { return f.mcpPublicURL }
+func (f *threadSafeFakeDeps) MCPPath() string          { return f.mcpPath }
+func (f *threadSafeFakeDeps) WebPublicURL() string     { return f.webPublicURL }
 func (f *threadSafeFakeDeps) StaticClients() []config.MCPOAuthStaticClientConfig {
 	return f.staticClients
 }

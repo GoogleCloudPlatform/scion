@@ -60,7 +60,6 @@ import {
   MCP_CLIENT_AUTH_FLAG,
   artifactBuildPacksEnabled,
   isFeatureEnabled,
-  mcpOAuthEnabled,
   userPresenceEnabled,
   voiceModeEnabled,
 } from '../utils/feature-flags.js';
@@ -1357,9 +1356,6 @@ function resolveRoute(path: string): RouteConfig {
         return NOT_FOUND_ROUTE;
       }
       if (route.tag === 'scion-page-agent-mcp-auth' && !isFeatureEnabled(MCP_CLIENT_AUTH_FLAG)) {
-        return NOT_FOUND_ROUTE;
-      }
-      if (route.tag === 'scion-page-profile-connected-apps' && !mcpOAuthEnabled()) {
         return NOT_FOUND_ROUTE;
       }
       if (route.tag === 'scion-page-voice' && !voiceModeEnabled()) {

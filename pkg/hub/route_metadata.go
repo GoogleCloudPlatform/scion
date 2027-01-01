@@ -294,6 +294,10 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/users/me/oauth-grants/{id}", RouteID: "mcp-oauth.grants.revoke",
 		Classification: RouteAuthenticated,
 	},
+	"/api/v1/mcp/connection-info": {
+		Pattern: "/api/v1/mcp/connection-info", RouteID: "mcp.connection-info",
+		Classification: RouteAuthenticated,
+	},
 	"/api/v1/users/me/identities": {
 		Pattern: "/api/v1/users/me/identities", RouteID: "users.me.identities.list",
 		Classification: RouteAuthenticated,

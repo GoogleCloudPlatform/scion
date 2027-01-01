@@ -826,9 +826,11 @@ type ServerConfig struct {
 	// server-layer experiment inject their own registry here (ptone/scion#2217).
 	Experiments *experiments.Registry
 
-	// MCPPublicURL, MCPPath, and MCPOAuthStaticClients configure the Hub-as-AS
-	// MCP OAuth 2.1 endpoints (server.mcp.public_url, server.mcp.path,
+	// MCPEnabled, MCPPublicURL, MCPPath, and MCPOAuthStaticClients configure the
+	// MCP server listener state and Hub-as-AS MCP OAuth 2.1 endpoints
+	// (server.mcp.enabled, server.mcp.public_url, server.mcp.path,
 	// server.mcp.oauth.static_clients).
+	MCPEnabled            bool
 	MCPPublicURL          string
 	MCPPath               string
 	MCPOAuthStaticClients []config.MCPOAuthStaticClientConfig
@@ -10501,6 +10503,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/oauth/consent/{id}", s.guarded("/api/v1/oauth/consent/{id}", s.handleMCPOAuthConsent))
 	s.mux.HandleFunc("/api/v1/users/me/oauth-grants", s.guarded("/api/v1/users/me/oauth-grants", s.handleUserMeOAuthGrants))
 	s.mux.HandleFunc("/api/v1/users/me/oauth-grants/{id}", s.guarded("/api/v1/users/me/oauth-grants/{id}", s.handleUserMeOAuthGrantByID))
+	s.mux.HandleFunc("/api/v1/mcp/connection-info", s.guarded("/api/v1/mcp/connection-info", func(w http.ResponseWriter, r *http.Request) {
+		s.mcpOAuthArea().HandleConnectionInfo(w, r)
+	}))
 
 	// Multi-identity profile endpoints (gated by hub.multi_identity experiment).
 	s.mux.HandleFunc("/api/v1/users/me/identities", s.guarded("/api/v1/users/me/identities", s.handleUserMeIdentities))

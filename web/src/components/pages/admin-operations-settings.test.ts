@@ -781,7 +781,13 @@ describe('scion-page-admin-operations-settings', () => {
     const generalHeadings = Array.from(generalPanel.querySelectorAll('.section-title')).map((h) =>
       h.textContent?.trim()
     );
-    expect(generalHeadings).toEqual(['General', 'Hub API Server', 'Message Broker', 'Native Chat']);
+    expect(generalHeadings).toEqual([
+      'General',
+      'Hub API Server',
+      'Message Broker',
+      'Native Chat',
+      'MCP Server',
+    ]);
 
     const agentDefaultsPanel = root.querySelector('sl-tab-panel[name="agent-defaults"]')!;
     const agentDefaultsText = agentDefaultsPanel.textContent ?? '';

@@ -3686,6 +3686,7 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 		ProjectBundles:                cfg.Hub.ProjectBundles,
 		DatabaseMaxOpenConns:          cfg.Database.MaxOpenConns,
 		PerfTrace:                     cfg.Hub.PerfTrace,
+		MCPEnabled:                    cfg.MCP.Enabled,
 		MCPPublicURL:                  cfg.MCP.PublicURL,
 		MCPPath:                       cfg.MCP.Path,
 		MCPOAuthStaticClients:         cfg.MCP.OAuth.StaticClients,
