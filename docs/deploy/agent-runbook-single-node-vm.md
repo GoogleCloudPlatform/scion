@@ -67,6 +67,22 @@ it's noted here because it affects what the deployed VM looks like.
 > `gcloud compute ssh scion@...` or run `deploy.sh` from a local user named
 > `scion` without an OS Login / distinct SSH identity; `deploy.sh` warns if
 > `scion` is detected in `google-sudoers`.
+>
+> **Note for agent containers (`USER` / `LOGNAME` and script defaults):** In
+> minimal or non-login agent containers, `USER` and `LOGNAME` may be unset (or
+> set to `scion`, matching `id -un`). `deploy.sh` does **not** read `USER` or
+> `LOGNAME` to derive deployment defaults — it reads `project_id` from
+> `gcloud config get-value project`, `admin_email` from the active `gcloud`
+> account (`gcloud auth list --filter=status:ACTIVE --format='value(account)'`),
+> defaults `region` to `us-central1`, and defaults `hub_name` to `my-hub`
+> interactively (while requiring `hub_name` in non-interactive `--config` mode).
+> However, `deploy.sh` invokes `gcloud compute ssh INSTANCE` without an explicit
+> `user@` prefix: when OS Login is disabled, `gcloud` picks the metadata-SSH
+> username from `LOGNAME`, then `USER`, then the UID's `/etc/passwd` entry. If
+> running without OS Login from an agent container, export a distinct non-`scion`
+> username (e.g., `export USER=operator LOGNAME=operator`) before running
+> `deploy.sh` or `gcloud compute ssh` so `gcloud` neither fails on an unmapped
+> UID nor connects as `scion`.
 
 ---
 
@@ -158,10 +174,19 @@ mistaken for a `gcloud` failure.
 ### 2.4 Billing
 
 ```bash
-gcloud billing projects describe PROJECT_ID --format='value(billingEnabled)'
+gcloud billing projects describe PROJECT_ID --format='value(billingEnabled)' --quiet
 ```
 
 **Expected:** `True`
+
+**Cloud Billing API prerequisite & `--quiet`:** This preflight check calls the
+Cloud Billing API (`cloudbilling.googleapis.com`), which is not in the §2.3
+deployment API list because `deploy.sh` itself does not require it. Always pass
+`--quiet` on non-interactive `gcloud` calls here so `gcloud` does not hang
+waiting on an interactive prompt to enable `cloudbilling.googleapis.com`. If the
+command fails because the Cloud Billing API is disabled, either enable it
+(`gcloud services enable cloudbilling.googleapis.com --project=PROJECT_ID --quiet`)
+or ask the user to confirm billing is enabled in the GCP Console.
 
 **If `False` or empty:** Tell the user that billing must be enabled on the
 project before deployment can proceed. Direct them to the GCP Console billing
@@ -261,7 +286,8 @@ Write the file to `/tmp/scion-deploy-config.json`.
   "chat_plugins": [CHAT_PLUGINS],
   "container_images": {
     "source": "SOURCE",
-    "registry": "REGISTRY"
+    "registry": "REGISTRY",
+    "force_rebuild": FORCE_REBUILD
   },
   "admin_email": "ADMIN_EMAIL",
   "update_policy": "UPDATE_POLICY",
@@ -270,7 +296,10 @@ Write the file to `/tmp/scion-deploy-config.json`.
   "gke_target": {
     "name": "GKE_NAME",
     "location": "GKE_LOCATION",
-    "project": "GKE_PROJECT"
+    "project": "GKE_PROJECT",
+    "namespace": "GKE_NAMESPACE",
+    "pvc_name": "GKE_PVC_NAME",
+    "shared_dir_image_size_gb": GKE_SHARED_DIR_IMAGE_SIZE_GB
   }
 }
 ```
@@ -287,6 +316,7 @@ Replace each placeholder with the gathered value:
 | `CHAT_PLUGINS` | Question 10 answers as quoted, comma-separated strings, e.g., `"telegram", "slack"`. Use `[]` for none. |
 | `SOURCE` | Question 6 answer (`build` or `registry`) |
 | `REGISTRY` | Question 6 registry path if source is `registry`, otherwise `""` |
+| `FORCE_REBUILD` | Bare JSON boolean (`false` by default; `true` to force rebuilding local images even when the VM's version marker matches) |
 | `ADMIN_EMAIL` | Question 7 answer |
 | `UPDATE_POLICY` | Question 8 answer |
 | `RELEASE_CHANNEL` | Question 9 answer if the user explicitly chose a channel, otherwise `""` (defaults to nightly) |
@@ -294,6 +324,9 @@ Replace each placeholder with the gathered value:
 | `GKE_NAME` | Question 12 answer, or `""` if the hybrid tier was declined (omit the whole `gke_target` block in that case) |
 | `GKE_LOCATION` | Question 12 answer |
 | `GKE_PROJECT` | Question 12 answer, or `""` to default to `PROJECT_ID` |
+| `GKE_NAMESPACE` | Question 12 Kubernetes namespace, or `""` to default to `scion-hub-<hub_name>` |
+| `GKE_PVC_NAME` | Question 12 PersistentVolumeClaim name, or `""` to default to `scion-hub-<hub_name>-shared` |
+| `GKE_SHARED_DIR_IMAGE_SIZE_GB` | Positive integer GB size for the VM's NFS backing image (`20` by default) |
 
 Write the file (substituting the gathered values into the template above,
 in place of `# (insert populated JSON here)`):
@@ -319,7 +352,7 @@ Show the user the generated config and ask them to confirm before proceeding.
 ## Hybrid Tier (Optional): GKE Attach and NFS Firewall Rules
 
 Most of this section applies only if the user answered yes to Question
-11. Otherwise, read "Some behaviour applies whether or not the tier is on"
+12. Otherwise, read "Some behaviour applies whether or not the tier is on"
 and "Teardown (`--delete`)" below, which also apply with the tier off.
 
 ### What it does
@@ -1072,6 +1105,56 @@ gcloud iap web add-iam-policy-binding \
 
 **If the user gets a generic error page:** IAP may still be propagating. Wait
 60 seconds and retry.
+
+#### IAP CLI/API auth for a service account
+
+When an agent or automation script needs to call the deployed Hub API (or run
+the `scion` CLI) through IAP as a service account that holds
+`roles/iap.httpsResourceAccessor` on the proxy service, mint an OIDC ID token
+with `--include-email` and the project's **IAP OAuth client ID** as the
+audience (not the Cloud Run URL and not `auth.proxy.iap.audience`):
+
+```bash
+CLIENT_ID="$(gcloud iap settings get --project=PROJECT_ID \
+  --resource-type=iap_web --format='value(accessSettings.oauthSettings.clientId)' --quiet)"
+
+# When the active gcloud account is already the service account:
+TOKEN="$(gcloud auth print-identity-token \
+  --audiences="$CLIENT_ID" \
+  --include-email)"
+
+# When impersonating a service account from another identity:
+# TOKEN="$(gcloud auth print-identity-token \
+#   --impersonate-service-account=SA_EMAIL \
+#   --audiences="$CLIENT_ID" \
+#   --include-email)"
+```
+
+`--include-email` is required because IAP validates the `email` claim on
+service-account ID tokens and rejects tokens without it. For `scion` CLI
+access combining an IAP transport token (`Proxy-Authorization`) with a user
+access token (`SCION_HUB_TOKEN`), see
+[CLI access (via IAP)](single-node-vm.md#cli-access-via-iap).
+
+#### Verifying Runtime Broker state from an agent
+
+`scion hub brokers` is **unavailable in agent mode** (`SCION_CLI_MODE=agent`
+returns `command "scion hub brokers" is not available in agent mode`). To
+verify the co-located Runtime Broker state from an agent, use either:
+
+- **Hub API through IAP** (using the IAP ID token minted above — note that
+  Hub agent tokens are refused with `403`, so use a user/IAP principal or a
+  UAT in `Authorization: Bearer` alongside `Proxy-Authorization: Bearer $TOKEN`):
+  ```bash
+  curl -s -H "Authorization: Bearer $TOKEN" \
+    "https://scion-hub-HUB_NAME-iap-proxy-HASH-REGION.a.run.app/api/v1/runtime-brokers" | jq .
+  ```
+- **SQLite over SSH** (no IAP OAuth client ID required; same pattern as §6.3a):
+  ```bash
+  gcloud compute ssh scion-hub-HUB_NAME \
+    --zone=ZONE --project=PROJECT_ID \
+    --command="sudo -u scion sqlite3 /home/scion/.scion/hub.db \"SELECT id, name, status, connection_state, runtimes FROM runtime_brokers\""
+  ```
 
 ### 6.6 Hybrid tier: user access checks
 
