@@ -339,3 +339,94 @@ func TestMigrateLegacyEmbeddedLinks_ExcludesCloudRunFlatTargetToPreventSilentPro
 	require.NoError(t, err)
 	assert.Equal(t, legacy.ID, gotProj.DefaultRuntimeBrokerID)
 }
+
+func TestMigrateLegacyEmbeddedLinks_RetiresOnlineLegacyEmbeddedBroker(t *testing.T) {
+	h := newHarness(t)
+
+	hubID := "hub-instance-1"
+	legacy := h.createBroker(&store.RuntimeBroker{
+		Name:            "legacy-colocated",
+		Status:          store.BrokerStatusOnline,
+		ConnectionState: "connected",
+		AutoProvide:     true,
+		ConnectedHubID:  &hubID,
+		Labels:          map[string]string{brokerownership.LabelBrokerRole: brokerownership.BrokerRoleEmbedded},
+	})
+	remote := h.createBroker(&store.RuntimeBroker{
+		Name:            "remote-online",
+		Status:          store.BrokerStatusOnline,
+		ConnectionState: "connected",
+		AutoProvide:     true,
+		CreatedBy:       "user-admin",
+		Labels:          map[string]string{brokerownership.LabelBrokerRole: "remote"},
+	})
+	flat := h.createBroker(&store.RuntimeBroker{
+		Name:          "Local Docker",
+		Status:        store.BrokerStatusOnline,
+		AutoProvide:   true,
+		LastHeartbeat: time.Now().UTC().Truncate(time.Second),
+		RuntimeTarget: &api.RuntimeTargetDescriptor{ID: "docker-target-1", Type: "docker", DisplayName: "Docker"},
+		Labels:        map[string]string{brokerownership.LabelBrokerRole: brokerownership.BrokerRoleEmbedded},
+	})
+
+	// Single-node project with no explicit DefaultRuntimeBrokerID (relies on
+	// single-broker auto-selection) and an online provider row for legacy.
+	proj := h.createProject("single-node-proj", "")
+	require.NoError(t, h.store.AddProjectProvider(h.ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   legacy.ID,
+		BrokerName: legacy.Name,
+		Status:     store.BrokerStatusOnline,
+		LinkedBy:   "auto-provide",
+	}))
+	require.NoError(t, h.store.AddProjectProvider(h.ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   remote.ID,
+		BrokerName: remote.Name,
+		Status:     store.BrokerStatusOnline,
+		LinkedBy:   "user-admin",
+	}))
+
+	res, err := brokerownership.MigrateLegacyEmbeddedLinks(h.ctx, h.store, flat.ID)
+	require.NoError(t, err)
+	assert.Equal(t, brokerownership.FlatLinkSkipNone, res.SkippedReason)
+	assert.Equal(t, 1, res.Migrated)
+	assert.Equal(t, 1, res.RetiredBrokers)
+	assert.Equal(t, 1, res.RetiredProviders)
+
+	// Legacy embedded broker is retired: offline, disconnected, AutoProvide off,
+	// affinity cleared, and its project provider row marked offline.
+	gotLegacy, err := h.store.GetRuntimeBroker(h.ctx, legacy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.BrokerStatusOffline, gotLegacy.Status)
+	assert.Equal(t, "disconnected", gotLegacy.ConnectionState)
+	assert.False(t, gotLegacy.AutoProvide)
+	assert.Nil(t, gotLegacy.ConnectedHubID)
+
+	gotLegacyProv, err := h.store.GetProjectProvider(h.ctx, proj.ID, legacy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.BrokerStatusOffline, gotLegacyProv.Status)
+
+	// Flat embedded broker is linked online.
+	gotFlatProv, err := h.store.GetProjectProvider(h.ctx, proj.ID, flat.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.BrokerStatusOnline, gotFlatProv.Status)
+
+	// Remote/user-owned broker is untouched.
+	gotRemote, err := h.store.GetRuntimeBroker(h.ctx, remote.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.BrokerStatusOnline, gotRemote.Status)
+	assert.True(t, gotRemote.AutoProvide)
+	gotRemoteProv, err := h.store.GetProjectProvider(h.ctx, proj.ID, remote.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.BrokerStatusOnline, gotRemoteProv.Status)
+
+	// Repeat run is idempotent with zero additional retirement writes.
+	res2, err := brokerownership.MigrateLegacyEmbeddedLinks(h.ctx, h.store, flat.ID)
+	require.NoError(t, err)
+	assert.Equal(t, brokerownership.FlatLinkSkipNone, res2.SkippedReason)
+	assert.Equal(t, 0, res2.Migrated)
+	assert.Equal(t, 1, res2.AlreadyLinked)
+	assert.Equal(t, 0, res2.RetiredBrokers)
+	assert.Equal(t, 0, res2.RetiredProviders)
+}

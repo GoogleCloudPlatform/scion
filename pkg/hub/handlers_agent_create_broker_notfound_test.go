@@ -26,6 +26,10 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
+	"github.com/GoogleCloudPlatform/scion/pkg/brokerownership"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -980,4 +984,71 @@ func TestCreateProjectAgent_AmbiguousBrokerPrefix_Returns409NoAgentRow(t *testin
 
 	_, err := s.GetAgentBySlug(ctx, project.ID, "ambiguous-prefix-agent")
 	assert.True(t, errors.Is(err, store.ErrNotFound), "no agent row may be created, got %v", err)
+}
+
+// Regression test: migrating a single-node Hub from a legacy co-located broker
+// to a flat co-located broker must retire the legacy broker row and its online
+// provider link so POST /api/v1/agents without runtimeBrokerId does not fail
+// with 422 "Multiple runtime brokers available".
+func TestCreateAgent_AfterLegacyToFlatEmbeddedMigration_NoTwoBrokerAmbiguity(t *testing.T) {
+	disp := &createAgentDispatcher{createPhase: string(state.PhaseRunning)}
+	srv, s, _ := setupCreateAgentServer(t, disp)
+	ctx := context.Background()
+
+	legacy := &store.RuntimeBroker{
+		ID:              tid("legacy-colocated-broker"),
+		Name:            "Hosted Broker",
+		Slug:            "hosted-broker",
+		Status:          store.BrokerStatusOnline,
+		ConnectionState: "connected",
+		AutoProvide:     true,
+		Labels:          map[string]string{brokerownership.LabelBrokerRole: brokerownership.BrokerRoleEmbedded},
+	}
+	require.NoError(t, s.CreateRuntimeBroker(ctx, legacy))
+
+	flat, err := srv.RegisterEmbeddedFlatRuntimeBroker(ctx,
+		&brokeridentity.Identity{
+			RuntimeBrokerID: tid("flat-colocated-broker"),
+			RuntimeTarget:   api.RuntimeTargetDescriptor{ID: "docker-local-1", Type: "docker", DisplayName: "Docker"},
+		},
+		config.V1RuntimeBrokerInstanceConfig{
+			Key:           "local-docker",
+			Name:          "Local Docker",
+			RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "docker"},
+		},
+		EmbeddedFlatRegistrationOptions{AutoProvide: true},
+	)
+	require.NoError(t, err)
+
+	// Existing project with no explicit DefaultRuntimeBrokerID, linked to the
+	// legacy co-located broker while its record was still online.
+	project := &store.Project{
+		ID:   tid("single-node-migrated-proj"),
+		Name: "Single Node Migrated",
+		Slug: "single-node-migrated",
+	}
+	require.NoError(t, s.CreateProject(ctx, project))
+	require.NoError(t, s.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  project.ID,
+		BrokerID:   legacy.ID,
+		BrokerName: legacy.Name,
+		Status:     store.BrokerStatusOnline,
+		LinkedBy:   "auto-provide",
+	}))
+
+	_, err = brokerownership.MigrateLegacyEmbeddedLinks(ctx, s, flat.ID)
+	require.NoError(t, err)
+
+	// Default agent creation (no runtimeBrokerId) must succeed and select the
+	// flat co-located broker rather than failing with 422 "Multiple runtime brokers".
+	rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+		Name:      "post-migration-agent",
+		ProjectID: project.ID,
+		Task:      "verify default broker selection",
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	created, err := s.GetAgentBySlug(ctx, project.ID, "post-migration-agent")
+	require.NoError(t, err)
+	assert.Equal(t, flat.ID, created.RuntimeBrokerID)
 }

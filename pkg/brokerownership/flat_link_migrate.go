@@ -44,6 +44,8 @@ type FlatLinkMigrationResult struct {
 	Migrated           int
 	AlreadyLinked      int
 	DefaultsUpdated    int
+	RetiredBrokers     int
+	RetiredProviders   int
 	MigratedProjectIDs []string
 	SkippedReason      FlatLinkSkipReason
 }
@@ -197,9 +199,86 @@ func MigrateLegacyEmbeddedLinks(ctx context.Context, s store.Store, targetBroker
 				res.DefaultsUpdated++
 			}
 		}
+
+		retiredBroker, retiredProvs, err := retireLegacyEmbeddedBroker(ctx, s, &legacy, providers)
+		if err != nil {
+			return nil, err
+		}
+		if retiredBroker {
+			res.RetiredBrokers++
+		}
+		res.RetiredProviders += retiredProvs
 	}
 
 	return res, nil
+}
+
+// RetireLegacyEmbeddedBrokers marks every Hub-managed legacy (non-flat)
+// embedded Runtime Broker row offline, clears its connection affinity and
+// AutoProvide flag, and marks its project provider rows offline. It is
+// idempotent and performs no writes when all legacy embedded brokers are
+// already retired.
+func RetireLegacyEmbeddedBrokers(ctx context.Context, s store.Store) (retiredBrokers int, retiredProviders int, err error) {
+	if s == nil {
+		return 0, 0, errors.New("retire legacy embedded brokers: nil store")
+	}
+	legacyBrokers, err := listLegacyEmbeddedBrokers(ctx, s, "")
+	if err != nil {
+		return 0, 0, err
+	}
+	sort.Slice(legacyBrokers, func(i, j int) bool {
+		return legacyBrokers[i].ID < legacyBrokers[j].ID
+	})
+	for i := range legacyBrokers {
+		legacy := &legacyBrokers[i]
+		providers, err := s.GetBrokerProjects(ctx, legacy.ID)
+		if err != nil {
+			return retiredBrokers, retiredProviders, fmt.Errorf("retire legacy embedded brokers: listing projects for legacy broker %s: %w", legacy.ID, err)
+		}
+		rb, rp, err := retireLegacyEmbeddedBroker(ctx, s, legacy, providers)
+		if err != nil {
+			return retiredBrokers, retiredProviders, err
+		}
+		if rb {
+			retiredBrokers++
+		}
+		retiredProviders += rp
+	}
+	return retiredBrokers, retiredProviders, nil
+}
+
+func retireLegacyEmbeddedBroker(ctx context.Context, s store.Store, legacy *store.RuntimeBroker, providers []store.ProjectProvider) (retiredBroker bool, retiredProviders int, err error) {
+	for _, prov := range providers {
+		if prov.Status == store.BrokerStatusOffline {
+			continue
+		}
+		if err := s.UpdateProviderStatus(ctx, prov.ProjectID, legacy.ID, store.BrokerStatusOffline); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			return false, retiredProviders, fmt.Errorf("retire legacy embedded broker %s: marking provider (%s, %s) offline: %w", legacy.ID, prov.ProjectID, legacy.ID, err)
+		}
+		retiredProviders++
+	}
+	needsBrokerUpdate := legacy.Status != store.BrokerStatusOffline ||
+		legacy.ConnectionState != "disconnected" ||
+		legacy.AutoProvide ||
+		legacy.ConnectedHubID != nil ||
+		legacy.ConnectedSessionID != nil ||
+		legacy.ConnectedAt != nil
+	if !needsBrokerUpdate {
+		return false, retiredProviders, nil
+	}
+	legacy.Status = store.BrokerStatusOffline
+	legacy.ConnectionState = "disconnected"
+	legacy.AutoProvide = false
+	legacy.ConnectedHubID = nil
+	legacy.ConnectedSessionID = nil
+	legacy.ConnectedAt = nil
+	if err := s.UpdateRuntimeBroker(ctx, legacy); err != nil {
+		return false, retiredProviders, fmt.Errorf("retire legacy embedded broker %s: updating broker row: %w", legacy.ID, err)
+	}
+	return true, retiredProviders, nil
 }
 
 func listLegacyEmbeddedBrokers(ctx context.Context, s store.Store, excludeID string) ([]store.RuntimeBroker, error) {

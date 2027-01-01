@@ -736,6 +736,46 @@ the starter-hub sudoers rules (`/etc/sudoers.d/scion-rebuild-server`) and a
 maintenance repository path keep updating through the `sudo-install`
 strategy, with no change on the host.
 
+### Migrating from a legacy co-located broker to a flat broker
+
+Single-node VMs deployed before `server.broker.instances` was written to
+`settings.yaml` run the legacy co-located Runtime Broker. To move an existing
+VM to the flat `local-docker` co-located broker without hitting an
+`unresolved ownership` preflight error or two-broker ambiguity:
+
+1. **Drain or remove legacy agent containers first (before editing `settings.yaml`).**
+   Flat broker startup refuses to activate `local-docker` if any unlabeled
+   legacy agent containers (`scion.agent=true` without
+   `scion.runtime_broker_id`) remain on Docker. While the legacy Hub is still
+   running, delete or drain existing agents (or stop and remove the legacy
+   agent containers with `docker rm -f <id>`). If you want to preserve and
+   adopt existing agents in place instead of recreating them, leave
+   `server.broker.instances` unset and run
+   `scion runtime-broker convert --plan` followed by
+   `scion runtime-broker convert --apply --drain --host-mode colocated`
+   (Pass 1 with `scion-hub` running, stop `scion-hub`, Pass 2 with
+   `scion-hub` stopped, start `scion-hub`, Pass 3 cleanup).
+2. **Stop the Hub, add `server.broker.instances`, and start the Hub** (manual
+   container-removal path only — skip this step if `convert --apply` already
+   wrote `server.broker.instances` in Pass 2):
+   ```bash
+   sudo systemctl stop scion-hub
+   # Add under server: in /home/scion/.scion/settings.yaml:
+   #   broker:
+   #     instances:
+   #       - key: local-docker
+   #         name: Local Docker
+   #         runtime_target:
+   #           type: docker
+   sudo systemctl start scion-hub
+   ```
+3. **Verify handover.** On first boot with `local-docker` active, the Hub
+   automatically migrates existing project provider links and defaults to
+   `Local Docker` and retires the legacy embedded broker row (`status: offline`,
+   `auto_provide: false`, provider links marked `offline`). Confirm `/healthz`
+   is healthy and that creating an agent without `--broker` / `runtimeBrokerId`
+   succeeds against `Local Docker`.
+
 ## Configuration
 
 ### settings.yaml
