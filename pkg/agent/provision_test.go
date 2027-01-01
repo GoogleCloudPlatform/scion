@@ -2299,7 +2299,7 @@ func TestGetAgent_ResumeWithoutTemplateChainResolvesModelAlias(t *testing.T) {
 		t.Fatal("GetAgent returned the unresolved model alias \"large\" — " +
 			"resume must resolve it before returning, even without a local template chain")
 	}
-	const wantModel = "claude-opus-5-5" // harnesses/claude/config.yaml model_aliases.large
+	const wantModel = "claude-opus-5-6" // harnesses/claude/config.yaml model_aliases.large
 	if cfg.Model != wantModel {
 		t.Errorf("expected model alias resolved to built-in default %q, got %q", wantModel, cfg.Model)
 	}
