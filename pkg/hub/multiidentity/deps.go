@@ -280,7 +280,7 @@ type Deps interface {
 	// test identities) and writes the appropriate HTTP error on failure.
 	RequireSessionCaller(w http.ResponseWriter, r *http.Request) (principal.UserIdentity, bool)
 
-	// RequireAdminRead enforces Hub admin user.read authorization.
+	// RequireAdminRead enforces Hub admin user.update authorization.
 	RequireAdminRead(w http.ResponseWriter, r *http.Request) (principal.UserIdentity, bool)
 
 	// RequireAdminUnlink enforces Hub admin user.update authorization,

@@ -58,7 +58,7 @@ var hubUsersIdentitiesCmd = &cobra.Command{
 	Short: "List a user's linked external identities",
 	Long: `List the external identities linked to a Hub user profile.
 
-Requires Hub admin user.read permission and the hub.multi_identity experiment.
+Requires Hub admin user.update permission and the hub.multi_identity experiment.
 
 Examples:
   scion hub users identities alice@example.com
@@ -104,7 +104,7 @@ var hubUsersMergesCmd = &cobra.Command{
 	Short: "List completed duplicate-user merge audit records",
 	Long: `List completed duplicate-user merge audit records on the Hub.
 
-Requires Hub admin user.read permission and the hub.multi_identity experiment.
+Requires Hub admin user.update permission and the hub.multi_identity experiment.
 
 Examples:
   scion hub users merges
