@@ -208,10 +208,38 @@ func (r *CaptureRegistry) watchChildExit(gen *captureGen) {
 	}
 }
 
+// SourceFor returns an immutable CaptureSource pinned to genID. Any Acquire
+// call when genID == 0, no generation is active, the active generation's ID
+// differs from genID, the generation is not active, or its child has exited
+// fails closed immediately with ErrCaptureUnavailable and zero dials to any
+// successor generation.
+func (r *CaptureRegistry) SourceFor(genID uint64) CaptureSource {
+	return &pinnedCaptureSource{reg: r, genID: genID}
+}
+
+type pinnedCaptureSource struct {
+	reg   *CaptureRegistry
+	genID uint64
+}
+
+func (s *pinnedCaptureSource) Acquire(ctx context.Context) (io.ReadWriteCloser, CaptureLease, error) {
+	return s.reg.acquire(ctx, s.genID, true)
+}
+
 // Acquire implements CaptureSource. It snapshots the active generation and
 // registers pending work before dialing, then validates and dials the Unix
 // capture endpoint outside all locks.
 func (r *CaptureRegistry) Acquire(ctx context.Context) (io.ReadWriteCloser, CaptureLease, error) {
+	return r.acquire(ctx, 0, false)
+}
+
+func (r *CaptureRegistry) acquire(ctx context.Context, pinnedGenID uint64, pinned bool) (io.ReadWriteCloser, CaptureLease, error) {
+	if r == nil {
+		return nil, nil, ErrCaptureUnavailable
+	}
+	if pinned && pinnedGenID == 0 {
+		return nil, nil, ErrCaptureUnavailable
+	}
 	if !captureUnixSupported() {
 		return nil, nil, ErrCaptureUnsupported
 	}
@@ -222,7 +250,12 @@ func (r *CaptureRegistry) Acquire(ctx context.Context) (io.ReadWriteCloser, Capt
 		r.mu.Unlock()
 		return nil, nil, ErrCaptureUnavailable
 	}
-	if gen.state != genActive || gen.childExited() {
+	if pinned {
+		if gen.id != pinnedGenID || gen.state != genActive || gen.childExited() {
+			r.mu.Unlock()
+			return nil, nil, ErrCaptureUnavailable
+		}
+	} else if gen.state != genActive || gen.childExited() {
 		r.mu.Unlock()
 		return nil, nil, ErrCaptureRetired
 	}
@@ -248,6 +281,9 @@ func (r *CaptureRegistry) Acquire(ctx context.Context) (io.ReadWriteCloser, Capt
 	if gen.childExited() {
 		_ = conn.Close()
 		r.releasePending(gen, leaseID)
+		if pinned {
+			return nil, nil, ErrCaptureUnavailable
+		}
 		return nil, nil, ErrCaptureRetired
 	}
 	if afterPeer != nil {
