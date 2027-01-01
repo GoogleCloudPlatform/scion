@@ -280,10 +280,19 @@ var projectSettingsClearForms = map[string]projectSettingClear{
 	"systemOneEvaluation":                clearEmptyString,
 	"systemOneEvaluationInstances":       clearEmptyArray,
 	"systemOneEvaluationDefaultInstance": clearEmptyString,
+	// API rate limiting overrides (ptone/scion#302, ptone/scion#13349):
+	// tri-state limits where 0 is Unlimited and null clears to inherit.
+	"apiRateLimitRequestsPerMinute": clearNull,
+	"apiRateLimitBurst":             clearNull,
 }
 
 // projectSettingsUnlimited lists the count limits where 0 means Unlimited.
-var projectSettingsUnlimited = map[string]bool{"defaultMaxTurns": true, "defaultMaxModelCalls": true}
+var projectSettingsUnlimited = map[string]bool{
+	"defaultMaxTurns":               true,
+	"defaultMaxModelCalls":          true,
+	"apiRateLimitRequestsPerMinute": true,
+	"apiRateLimitBurst":             true,
+}
 
 // projectSettingsNotStored are keys the Hub refuses at the project layer:
 // they come from the server and Runtime Broker settings.
