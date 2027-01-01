@@ -151,14 +151,17 @@ func resolveInstallSource(source string) (localPath string, cleanup func(), err 
 
 // normalizeHarnessConfigSourceURL normalizes a user-provided source URL.
 // It prepends https:// for bare hostnames (e.g. "github.com/org/repo/..." or
-// "gitlab.com/group/project/...").
+// "gitlab.com/group/project/..."). A hostname never starts with ".", so
+// "./dir", "../dir" and ".scion/dir" stay local paths, as does a path with a
+// "github.com" directory further down.
 func normalizeHarnessConfigSourceURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if strings.HasPrefix(s, "file://") {
 		return s
 	}
 	if !strings.HasPrefix(s, ":") && !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
-		if strings.Contains(s, "github.com") || strings.Contains(s, "/") && strings.Contains(strings.SplitN(s, "/", 2)[0], ".") {
+		host, _, hasPath := strings.Cut(s, "/")
+		if strings.HasPrefix(s, "github.com") || hasPath && strings.Contains(host, ".") && !strings.HasPrefix(host, ".") {
 			s = "https://" + s
 		}
 	}

@@ -115,6 +115,31 @@ func TestNormalizeHarnessConfigSourceURL(t *testing.T) {
 			raw:  "/absolute/path/to/dir",
 			want: "/absolute/path/to/dir",
 		},
+		{
+			name: "bare host other than github.com",
+			raw:  "gitlab.com/group/project/-/tree/main/configs",
+			want: "https://gitlab.com/group/project/-/tree/main/configs",
+		},
+		{
+			name: "path relative to the current directory not changed",
+			raw:  "./path/to/bundle",
+			want: "./path/to/bundle",
+		},
+		{
+			name: "path relative to the parent directory not changed",
+			raw:  "../path/to/bundle",
+			want: "../path/to/bundle",
+		},
+		{
+			name: "path in a hidden directory not changed",
+			raw:  ".scion/harness-configs/claude",
+			want: ".scion/harness-configs/claude",
+		},
+		{
+			name: "local path with a github.com directory not changed",
+			raw:  "/home/me/go/src/github.com/org/repo/harnesses/codex",
+			want: "/home/me/go/src/github.com/org/repo/harnesses/codex",
+		},
 	}
 
 	for _, tt := range tests {
@@ -155,6 +180,18 @@ func TestResolveInstallSource_LocalPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, cleanup)
 	assert.Equal(t, srcDir, localPath)
+}
+
+func TestResolveInstallSource_RelativePath(t *testing.T) {
+	tmpDir := t.TempDir()
+	createTestHarnessConfig(t, filepath.Join(tmpDir, "my-config"))
+	t.Chdir(tmpDir)
+
+	localPath, cleanup, err := resolveInstallSource("./my-config")
+	require.NoError(t, err)
+	assert.Nil(t, cleanup)
+	assert.True(t, filepath.IsAbs(localPath), localPath)
+	assert.FileExists(t, filepath.Join(localPath, "config.yaml"))
 }
 
 func TestResolveInstallSource_NotFound(t *testing.T) {
