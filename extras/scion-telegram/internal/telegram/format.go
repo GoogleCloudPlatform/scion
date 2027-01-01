@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 )
 
@@ -129,26 +130,25 @@ var stateEmoji = map[string]string{
 	"offline":           "📡",
 }
 
-// stateLabel maps agent states to human-readable labels.
-var stateLabel = map[string]string{
-	"created":         "Created",
-	"provisioning":    "Provisioning",
-	"cloning":         "Cloning",
-	"starting":        "Starting",
-	"initializing":    "Starting",
-	"running":         "Running",
-	"stopping":        "Stopping",
-	"stopped":         "Stopped",
-	"suspended":       "Suspended",
-	"error":           "Error",
-	"idle":            "Idle",
-	"thinking":        "Thinking",
-	"executing":       "Executing",
-	"blocked":         "Blocked",
-	"completed":       "Completed",
-	"quota_exhausted": "Quota exhausted",
-	"stalled":         "Stalled",
-	"offline":         "Offline",
+// stateLabel maps every agent state and activity in stateEmoji to a
+// human-readable label derived from state.Activity.DisplayLabel().
+var stateLabel = buildStateLabels()
+
+func buildStateLabels() map[string]string {
+	labels := make(map[string]string, len(stateEmoji))
+	for status := range stateEmoji {
+		raw := strings.ReplaceAll(state.Activity(status).DisplayLabel(), "_", " ")
+		if raw == "" {
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(raw)
+		if r != utf8.RuneError {
+			labels[status] = strings.ToUpper(string(r)) + raw[size:]
+		} else {
+			labels[status] = raw
+		}
+	}
+	return labels
 }
 
 // FormatStateChangeCard converts a state-change StructuredMessage into an
