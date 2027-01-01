@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
@@ -95,7 +96,7 @@ func TestCaptureSlogHelpers_RestoreStdlibLogWriter(t *testing.T) {
 
 	helpers := []struct {
 		name string
-		fn   func(*testing.T) *bytes.Buffer
+		fn   func(*testing.T) *hubtestutil.SyncBuffer
 	}{
 		{"CaptureSlog", hubtestutil.CaptureSlog},
 		{"CaptureSlogDefault", hubtestutil.CaptureSlogDefault},
@@ -108,7 +109,7 @@ func TestCaptureSlogHelpers_RestoreStdlibLogWriter(t *testing.T) {
 			log.SetOutput(&outer)
 			log.SetFlags(log.LstdFlags)
 
-			var inner *bytes.Buffer
+			var inner *hubtestutil.SyncBuffer
 			t.Run("capture", func(t *testing.T) {
 				inner = tc.fn(t)
 				slog.Info("inner-line")
@@ -127,6 +128,56 @@ func TestCaptureSlogHelpers_RestoreStdlibLogWriter(t *testing.T) {
 			}
 			if log.Flags() != log.LstdFlags {
 				t.Errorf("expected log.Flags()=%d after cleanup, got %d", log.LstdFlags, log.Flags())
+			}
+		})
+	}
+}
+
+func TestCaptureSlogHelpers_ConcurrentWriteAndRead(t *testing.T) {
+	helpers := []struct {
+		name string
+		fn   func(*testing.T) *hubtestutil.SyncBuffer
+	}{
+		{"CaptureSlog", hubtestutil.CaptureSlog},
+		{"CaptureSlogDefault", hubtestutil.CaptureSlogDefault},
+		{"InstallSentinelLogCapture", hubtestutil.InstallSentinelLogCapture},
+	}
+
+	for _, tc := range helpers {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := tc.fn(t)
+			var wg sync.WaitGroup
+			for w := 0; w < 4; w++ {
+				wg.Add(1)
+				go func(id int) {
+					defer wg.Done()
+					for i := 0; i < 50; i++ {
+						slog.Info("concurrent-log", "worker", id, "iter", i)
+					}
+				}(w)
+			}
+			for r := 0; r < 2; r++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for i := 0; i < 50; i++ {
+						_ = buf.String()
+						_ = buf.Len()
+						b := buf.Bytes()
+						if len(b) > 0 {
+							b[0] = 'X' // mutating returned copy must not race with writers
+						}
+					}
+				}()
+			}
+			wg.Wait()
+
+			if buf.Len() == 0 || !strings.Contains(buf.String(), "concurrent-log") {
+				t.Fatalf("expected captured output, got %q", buf.String())
+			}
+			buf.Reset()
+			if buf.Len() != 0 || buf.String() != "" {
+				t.Fatalf("expected empty buffer after Reset, got len=%d %q", buf.Len(), buf.String())
 			}
 		})
 	}

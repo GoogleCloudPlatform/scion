@@ -17,7 +17,6 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"regexp"
 	"strconv"
@@ -97,7 +96,7 @@ var keysRouteShapes = []keysRouteShape{
 // opposed to the one non-terminal "admission" record a successful dispatch
 // also logs. Fails the test if none is found, since a missing record is a
 // broken capture, not a passing "no leak" result.
-func lastOutcomeAuditRecord(t *testing.T, log *bytes.Buffer) map[string]string {
+func lastOutcomeAuditRecord(t *testing.T, log *syncBuffer) map[string]string {
 	t.Helper()
 	records := findAuditRecords(log)
 	for i := len(records) - 1; i >= 0; i-- {
@@ -177,7 +176,7 @@ type agentKeysEventSpy struct {
 
 // findAuditRecords returns the parsed fields of every "agent keys audit"
 // line in the captured log, in order.
-func findAuditRecords(log *bytes.Buffer) []map[string]string {
+func findAuditRecords(log *syncBuffer) []map[string]string {
 	var records []map[string]string
 	for _, line := range strings.Split(log.String(), "\n") {
 		if strings.Contains(line, `msg="agent keys audit"`) {

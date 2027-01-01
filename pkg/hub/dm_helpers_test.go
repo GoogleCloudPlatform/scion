@@ -15,7 +15,7 @@
 package hub
 
 import (
-	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -33,7 +33,7 @@ const serverConstructionLogLine = "Control channel manager initialized"
 // slog.Default() into a subsystem logger -- would make an absence
 // assertion on buf pass vacuously instead of catching the regression it
 // exists to guard against.
-func requireLogCaptureLive(t *testing.T, buf *bytes.Buffer, wantSubstring string) {
+func requireLogCaptureLive(t *testing.T, buf fmt.Stringer, wantSubstring string) {
 	t.Helper()
 	if !strings.Contains(buf.String(), wantSubstring) {
 		t.Fatalf("log capture positive control failed: buffer does not contain %q; "+

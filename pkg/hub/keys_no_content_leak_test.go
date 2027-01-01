@@ -15,7 +15,6 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -36,7 +35,7 @@ import (
 // check) fails here instead of silently passing on an empty error/log — a
 // "no leak" assertion alone cannot distinguish "reached the path cleanly"
 // from "never got there."
-func assertNoSentinelLeak(t *testing.T, err error, log *bytes.Buffer, wantOutcome agentkeys.Outcome) {
+func assertNoSentinelLeak(t *testing.T, err error, log *syncBuffer, wantOutcome agentkeys.Outcome) {
 	t.Helper()
 	if err == nil {
 		t.Fatal("expected an error (a nil error would make this leak check vacuous)")
@@ -58,7 +57,7 @@ func assertNoSentinelLeak(t *testing.T, err error, log *bytes.Buffer, wantOutcom
 // reach that call use this to prove the log capture is actually live and
 // scoped correctly, rather than trusting an empty buffer as proof of "no
 // leak" when it could equally mean "captured nothing at all."
-func assertReachedBrokerDo(t *testing.T, log *bytes.Buffer) {
+func assertReachedBrokerDo(t *testing.T, log *syncBuffer) {
 	t.Helper()
 	if !strings.Contains(log.String(), "Outgoing keys request to broker") {
 		t.Fatalf("expected the captured log to contain the pre-send debug line, proving the log capture is live; got:\n%s", log.String())
@@ -72,7 +71,7 @@ func assertReachedBrokerDo(t *testing.T, log *bytes.Buffer) {
 // path is caught here (and, if it ever echoed key content, by
 // assertNoSentinelLeak) rather than silently changing what "no leak" means
 // for this transport.
-func assertNoLogOutput(t *testing.T, log *bytes.Buffer) {
+func assertNoLogOutput(t *testing.T, log *syncBuffer) {
 	t.Helper()
 	if log.Len() != 0 {
 		t.Fatalf("expected no log output from the control-channel adapter, got:\n%s", log.String())

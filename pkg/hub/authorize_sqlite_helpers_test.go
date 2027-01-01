@@ -198,7 +198,7 @@ func assertKeysDenialOutcome(t *testing.T, label string, rec *httptest.ResponseR
 // record used the real one would pass assertKeysDenialOutcome but fail this
 // check. The caller must have installed log capture (installSentinelLogCapture)
 // before making the request that produced rec.
-func assertKeysDenialOutcomeAuditMatches(t *testing.T, label string, rec *httptest.ResponseRecorder, log *bytes.Buffer) {
+func assertKeysDenialOutcomeAuditMatches(t *testing.T, label string, rec *httptest.ResponseRecorder, log *syncBuffer) {
 	t.Helper()
 	env := decodeKeysError(t, rec.Body.Bytes())
 	opID, _ := env.Details["operation_id"].(string)
