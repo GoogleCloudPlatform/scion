@@ -437,6 +437,12 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
     await settle(el);
     expect(state.draft?.rev).toBe(1);
 
+    const overflowDropdown = el.shadowRoot!.querySelector<HTMLElement>(
+      '.g-sticky .g-review-actions sl-dropdown.review-actions-overflow'
+    )!;
+    expect(overflowDropdown).not.toBeNull();
+    expect(overflowDropdown.hasAttribute('hoist')).toBe(true);
+
     const overflowMenu = el.shadowRoot!.querySelector<HTMLElement>(
       '.g-sticky .g-review-actions .review-actions-overflow sl-menu'
     )!;
