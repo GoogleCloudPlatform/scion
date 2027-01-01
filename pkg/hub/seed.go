@@ -1999,7 +1999,7 @@ func userMatchesAdminSet(ctx context.Context, s store.Store, u *store.User, admi
 	if len(adminSet) == 0 || u == nil {
 		return false, nil
 	}
-	if !isGoogleServiceAccount(u.Email) && adminSet[strings.ToLower(u.Email)] {
+	if !isServiceAccountDomainEmail(u.Email) && adminSet[strings.ToLower(u.Email)] {
 		return true, nil
 	}
 	if s == nil {
@@ -2010,7 +2010,7 @@ func userMatchesAdminSet(ctx context.Context, s store.Store, u *store.User, admi
 		return false, err
 	}
 	for _, b := range bindings {
-		if b.Provider == "google" && b.EmailVerified && b.Email != "" && !isGoogleServiceAccount(b.Email) {
+		if b.Provider == "google" && b.EmailVerified && b.Email != "" && !isServiceAccountDomainEmail(b.Email) {
 			if adminSet[strings.ToLower(b.Email)] {
 				return true, nil
 			}
@@ -2066,8 +2066,21 @@ func reconcileSuperAdminBindings(ctx context.Context, s store.Store, adminEmails
 
 	// Build a lowercase set of admin emails for O(1) lookup.
 	adminSet := make(map[string]bool, len(adminEmails))
+	ignoredServiceAccounts := 0
 	for _, e := range adminEmails {
-		adminSet[strings.ToLower(strings.TrimSpace(e))] = true
+		norm := strings.ToLower(strings.TrimSpace(e))
+		if norm == "" {
+			continue
+		}
+		if isServiceAccountDomainEmail(norm) {
+			ignoredServiceAccounts++
+		}
+		adminSet[norm] = true
+	}
+	if ignoredServiceAccounts > 0 {
+		slog.Warn("admin_emails contains Google service account entries that are ignored for admin promotion; "+
+			"promote automation principals via Admin > Users, PATCH /api/v1/users/{id}, or `scion admin promote` instead",
+			"ignored_service_account_count", ignoredServiceAccounts)
 	}
 
 	// ---- Effect guard (D11-fix3): two-pass classify-then-apply ----

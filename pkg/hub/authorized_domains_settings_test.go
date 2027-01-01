@@ -817,3 +817,208 @@ func TestResetAccessSection_DomainRestrictedEmptyDomains(t *testing.T) {
 		t.Fatal("access row deleted on refusal")
 	}
 }
+
+func assertServiceAccountAdminEmailRefusal(t *testing.T, rr *httptest.ResponseRecorder) {
+	t.Helper()
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Error struct {
+			Code    string         `json:"code"`
+			Message string         `json:"message"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %s: %v", rr.Body.String(), err)
+	}
+	if body.Error.Code != ErrCodeValidationError ||
+		body.Error.Details["field"] != "server.hub.admin_emails" {
+		t.Errorf("refusal = %+v", body.Error)
+	}
+	if !strings.Contains(body.Error.Message, "server.hub.admin_emails") {
+		t.Errorf("message %q does not name server.hub.admin_emails", body.Error.Message)
+	}
+	if !strings.Contains(body.Error.Message, "gserviceaccount.com") {
+		t.Errorf("message %q does not explain service account exclusion", body.Error.Message)
+	}
+}
+
+func TestHasServiceAccountAdminEmail(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		admins []string
+		want   bool
+	}{
+		{"nil list", nil, false},
+		{"empty list", []string{}, false},
+		{"human emails only", []string{"admin@example.com", "co-admin@example.org"}, false},
+		{"user-managed iam SA", []string{"sa@example.iam.gserviceaccount.com"}, true},
+		{"mixed case and whitespace SA", []string{"  Admin@Example.com ", " SA@Example.IAM.GServiceAccount.COM  "}, true},
+		{"appspot SA", []string{"my-proj@appspot.gserviceaccount.com"}, true},
+		{"developer SA", []string{"123456-compute@developer.gserviceaccount.com"}, true},
+		{"system SA", []string{"service@system.gserviceaccount.com"}, true},
+		{"cloudbuild SA", []string{"123456@cloudbuild.gserviceaccount.com"}, true},
+		{"cloudservices SA", []string{"123456@cloudservices.gserviceaccount.com"}, true},
+		{"bare gserviceaccount.com", []string{"sa@gserviceaccount.com"}, true},
+		{"iam SA with trailing dot", []string{"sa@example.iam.gserviceaccount.com."}, true},
+		{"cloudbuild SA with mixed case whitespace and trailing dot", []string{"  SA@CloudBuild.GServiceAccount.COM.  "}, true},
+		{"bare domain with trailing dot", []string{"sa@gserviceaccount.com."}, true},
+		{"human lookalike suffix domain", []string{"admin@notgserviceaccount.com"}, false},
+		{"human lookalike prefix domain", []string{"admin@gserviceaccount.com.example.com"}, false},
+		{"human lookalike local part", []string{"sa.gserviceaccount.com@example.com"}, false},
+		{"human lookalike domain with trailing dot", []string{"admin@notgserviceaccount.com."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hasServiceAccountAdminEmail(tc.admins); got != tc.want {
+				t.Errorf("hasServiceAccountAdminEmail(%v) = %v, want %v", tc.admins, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPutServerConfigDB_ServiceAccountAdminEmails(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"single iam service account", `{"server":{"hub":{"admin_emails":["sa@example.iam.gserviceaccount.com"]}}}`},
+		{"mixed human and service account", `{"server":{"hub":{"admin_emails":["admin@example.com","sa@example.iam.gserviceaccount.com"]}}}`},
+		{"mixed case and padded service account", `{"server":{"hub":{"admin_emails":["  SA@Example.IAM.GServiceAccount.COM  "]}}}`},
+		{"compute default service account", `{"server":{"hub":{"admin_emails":["123456-compute@developer.gserviceaccount.com"]}}}`},
+		{"cloudbuild service account", `{"server":{"hub":{"admin_emails":["123456@cloudbuild.gserviceaccount.com"]}}}`},
+		{"cloudservices service account", `{"server":{"hub":{"admin_emails":["123456@cloudservices.gserviceaccount.com"]}}}`},
+		{"trailing-dot mixed-case service account", `{"server":{"hub":{"admin_emails":["  SA@Example.IAM.GServiceAccount.COM.  "]}}}`},
+	} {
+		t.Run("refused: "+tc.name, func(t *testing.T) {
+			srv, fakeStore, ops := newDomainsDBServer(t, nil, nil, nil)
+			rr := putServerConfigDB(t, srv, ops, tc.body)
+			assertServiceAccountAdminEmailRefusal(t, rr)
+			if !accessRowAbsent(t, fakeStore) {
+				t.Error("access row written on refusal")
+			}
+		})
+	}
+	t.Run("allowed: human admin_emails saves normally", func(t *testing.T) {
+		srv, _, ops := newDomainsDBServer(t, nil, nil, nil)
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"admin_emails":["admin@example.com"]}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+	})
+	t.Run("allowed: human lookalike domains are not excluded", func(t *testing.T) {
+		srv, _, ops := newDomainsDBServer(t, nil, nil, nil)
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"hub":{"admin_emails":["admin@notgserviceaccount.com","admin@gserviceaccount.com.example.com","sa.gserviceaccount.com@example.com"]}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+	})
+	t.Run("allowed: unrelated access update on legacy row with SA is not blocked", func(t *testing.T) {
+		srv, _, ops := newDomainsDBServer(t, nil, nil, nil)
+		saveAccess(t, ops, `{"admin_emails":["sa@example.iam.gserviceaccount.com"]}`)
+		applyOps(srv, ops)
+		rr := putServerConfigDB(t, srv, ops, `{"server":{"auth":{"user_access_mode":"open"}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+	})
+}
+
+func TestPutServerConfigFile_ServiceAccountAdminEmails(t *testing.T) {
+	t.Run("service account in admin_emails is refused, settings.yaml untouched", func(t *testing.T) {
+		srv, path := newDomainsFileServer(t, nil)
+		before, _ := os.ReadFile(path)
+		rr := putServerConfigFile(t, srv, `{"server":{"hub":{"admin_emails":["admin@example.com","sa@example.iam.gserviceaccount.com"]}}}`)
+		assertServiceAccountAdminEmailRefusal(t, rr)
+		if after, _ := os.ReadFile(path); string(after) != string(before) {
+			t.Errorf("settings.yaml changed on refusal:\n%s", after)
+		}
+	})
+	t.Run("human admin_emails saves normally", func(t *testing.T) {
+		srv, _ := newDomainsFileServer(t, nil)
+		rr := putServerConfigFile(t, srv, `{"server":{"hub":{"admin_emails":["admin@example.com"]}}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+	})
+}
+
+func TestResetAccessSection_ServiceAccountAdminEmails(t *testing.T) {
+	bootK := newFileKoanf(t, map[string]any{"server.hub.admin_emails": []string{"sa@example.iam.gserviceaccount.com"}})
+	srv, fakeStore, ops := newDomainsDBServer(t, nil, bootK, nil)
+	saveAccess(t, ops, `{"admin_emails":["admin@example.com"]}`)
+	applyOps(srv, ops)
+	rr := resetAccessSection(srv)
+	assertServiceAccountAdminEmailRefusal(t, rr)
+	if accessRowAbsent(t, fakeStore) {
+		t.Fatal("access row deleted on refusal")
+	}
+}
+
+func TestDetermineUserRole_ServiceAccountDomainVariants(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		email       string
+		adminEmails []string
+		wantRole    string
+	}{
+		{
+			name:        "cloudbuild subdomain excluded",
+			email:       "123456@cloudbuild.gserviceaccount.com",
+			adminEmails: []string{"123456@cloudbuild.gserviceaccount.com"},
+			wantRole:    "member",
+		},
+		{
+			name:        "cloudservices subdomain excluded",
+			email:       "123456@cloudservices.gserviceaccount.com",
+			adminEmails: []string{"123456@cloudservices.gserviceaccount.com"},
+			wantRole:    "member",
+		},
+		{
+			name:        "bare gserviceaccount.com excluded",
+			email:       "sa@gserviceaccount.com",
+			adminEmails: []string{"sa@gserviceaccount.com"},
+			wantRole:    "member",
+		},
+		{
+			name:        "trailing dot iam SA excluded",
+			email:       "sa@example.iam.gserviceaccount.com.",
+			adminEmails: []string{"sa@example.iam.gserviceaccount.com."},
+			wantRole:    "member",
+		},
+		{
+			name:        "mixed case whitespace trailing dot cloudbuild SA excluded",
+			email:       "  SA@CloudBuild.GServiceAccount.COM.  ",
+			adminEmails: []string{"  sa@cloudbuild.gserviceaccount.com.  "},
+			wantRole:    "member",
+		},
+		{
+			name:        "human lookalike suffix domain promoted",
+			email:       "admin@notgserviceaccount.com",
+			adminEmails: []string{"admin@notgserviceaccount.com"},
+			wantRole:    "admin",
+		},
+		{
+			name:        "human lookalike prefix domain promoted",
+			email:       "admin@gserviceaccount.com.example.com",
+			adminEmails: []string{"admin@gserviceaccount.com.example.com"},
+			wantRole:    "admin",
+		},
+		{
+			name:        "human lookalike local part promoted",
+			email:       "sa.gserviceaccount.com@example.com",
+			adminEmails: []string{"sa.gserviceaccount.com@example.com"},
+			wantRole:    "admin",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := determineUserRole(tc.email, tc.adminEmails, "", true, false, "member"); got != tc.wantRole {
+				t.Errorf("determineUserRole(%q) = %q, want %q", tc.email, got, tc.wantRole)
+			}
+			if got := determineUserRoleForEmails([]string{tc.email}, tc.adminEmails, "", true, false, "member"); got != tc.wantRole {
+				t.Errorf("determineUserRoleForEmails(%q) = %q, want %q", tc.email, got, tc.wantRole)
+			}
+		})
+	}
+}

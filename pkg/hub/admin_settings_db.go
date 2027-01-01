@@ -1747,6 +1747,12 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 				defaultUserRoleSent = true
 				newDefaultUserRole = merged.DefaultUserRole
 			}
+			if adminsSent {
+				_, admins := s.accessListsAfterDBSave(merged, false)
+				if rejectServiceAccountAdminEmails(w, admins) {
+					return
+				}
+			}
 			if modeSent || domainsSent {
 				domains, _ := s.accessListsAfterDBSave(merged, false)
 				if rejectDomainRestrictedEmptyDomains(w, merged.UserAccessMode, domains) {

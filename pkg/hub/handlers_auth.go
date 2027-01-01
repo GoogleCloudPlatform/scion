@@ -2202,7 +2202,7 @@ func determineUserRole(email string, adminEmails []string, currentRole string, d
 // role promotion.
 func determineUserRoleForEmails(emails []string, adminEmails []string, currentRole string, demotionSafe bool, isUIPromoted bool, defaultRole string) string {
 	for _, email := range emails {
-		if email == "" || isGoogleServiceAccount(email) {
+		if email == "" || isServiceAccountDomainEmail(email) {
 			continue
 		}
 		emailLower := strings.ToLower(email)
