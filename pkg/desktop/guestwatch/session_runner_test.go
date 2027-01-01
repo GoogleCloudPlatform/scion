@@ -3040,3 +3040,423 @@ func TestSessionRunner_SEC2_ParentContextCancelClosesSessionsAndBoundedJoin(t *t
 		}
 	})
 }
+
+// A1: Retry backoff pacing and cancellation on both dial-error and GoAway
+// paths, plus separate parent-context cancellation and Stop() during pending
+// backoff (zero fake-clock advance required for cancellation exit).
+func TestSessionRunner_RetryBackoffPacingAndCancellation(t *testing.T) {
+	const backoffDelay = 7 * time.Second
+	fixedBackoff := func() *conduit.Backoff {
+		return &conduit.Backoff{
+			Base: backoffDelay,
+			Max:  backoffDelay,
+			Rand: func(n int64) int64 { return n - 1 },
+		}
+	}
+
+	t.Run("DialErrorPacing", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-bo-de-1"), Expiry: now.Add(time.Hour)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-bo-de-2"), Expiry: now.Add(2 * time.Hour)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		var dialCount atomic.Int32
+		dial1Ch := make(chan struct{})
+		dial2Ch := make(chan struct{})
+
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				n := dialCount.Add(1)
+				if n == 1 {
+					close(dial1Ch)
+					return nil, nil, errors.New("dial failure 1")
+				}
+				if n == 2 {
+					close(dial2Ch)
+				}
+				return newSyntheticSession(), &conduitv1.Welcome{SessionId: "bo-de", ConnectionEpoch: int64(n)}, nil
+			},
+			Credentials:       cred,
+			Clock:             x.clk,
+			Backoff:           fixedBackoff(),
+			InitialCheckDelay: 5 * time.Minute,
+			MaxCheckInterval:  5 * time.Minute,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		defer func() { _ = runner.Stop(stopCtx) }()
+
+		relaytest.Wait(t, dial1Ch, "first failing dial")
+		expectedAt := x.clk.Now().Add(backoffDelay)
+		if !x.clk.WaitForTimer(5*time.Second, expectedAt) {
+			t.Fatal("backoff timer not armed at expected deadline")
+		}
+
+		// Advance short of backoff expiry -> zero early dial.
+		x.clk.Advance(backoffDelay - time.Second)
+		if got := dialCount.Load(); got != 1 {
+			t.Fatalf("early dial occurred before backoff expiry: dialCount=%d, want 1", got)
+		}
+
+		// Advance to exact expiry -> exactly one replacement dial.
+		x.clk.Advance(time.Second)
+		relaytest.Wait(t, dial2Ch, "replacement dial at backoff expiry")
+		if got := dialCount.Load(); got != 2 {
+			t.Fatalf("dialCount after backoff expiry = %d, want 2", got)
+		}
+	})
+
+	t.Run("GoAwayPacing", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-bo-ga-1"), Expiry: now.Add(time.Hour)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-bo-ga-2"), Expiry: now.Add(2 * time.Hour)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		var dialCount atomic.Int32
+		sess1 := newSyntheticSession()
+		dial1Ch := make(chan struct{})
+		dial2Ch := make(chan struct{})
+
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				n := dialCount.Add(1)
+				if n == 1 {
+					close(dial1Ch)
+					return sess1, &conduitv1.Welcome{SessionId: "bo-ga-1", ConnectionEpoch: 1}, nil
+				}
+				if n == 2 {
+					close(dial2Ch)
+				}
+				return newSyntheticSession(), &conduitv1.Welcome{SessionId: "bo-ga-2", ConnectionEpoch: int64(n)}, nil
+			},
+			Credentials:       cred,
+			Clock:             x.clk,
+			Backoff:           fixedBackoff(),
+			InitialCheckDelay: 5 * time.Minute,
+			MaxCheckInterval:  5 * time.Minute,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		defer func() { _ = runner.Stop(stopCtx) }()
+
+		relaytest.Wait(t, dial1Ch, "initial session dialed")
+		sess1.triggerGoAway()
+		expectedAt := x.clk.Now().Add(backoffDelay)
+		if !x.clk.WaitForTimer(5*time.Second, expectedAt) {
+			t.Fatal("GoAway backoff timer not armed at expected deadline")
+		}
+
+		// Advance short of backoff expiry -> zero early dial.
+		x.clk.Advance(backoffDelay - time.Second)
+		if got := dialCount.Load(); got != 1 {
+			t.Fatalf("early GoAway replacement before backoff expiry: dialCount=%d, want 1", got)
+		}
+
+		// Advance to exact expiry -> exactly one replacement dial.
+		x.clk.Advance(time.Second)
+		relaytest.Wait(t, dial2Ch, "GoAway replacement at backoff expiry")
+		if got := dialCount.Load(); got != 2 {
+			t.Fatalf("dialCount after GoAway backoff expiry = %d, want 2", got)
+		}
+	})
+
+	t.Run("ParentCancelDuringPendingBackoff", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-bo-pc-1"), Expiry: now.Add(time.Hour)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-bo-pc-2"), Expiry: now.Add(2 * time.Hour)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		var dialCount atomic.Int32
+		dial1Ch := make(chan struct{})
+
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				if dialCount.Add(1) == 1 {
+					close(dial1Ch)
+				}
+				return nil, nil, errors.New("dial failure")
+			},
+			Credentials:       cred,
+			Clock:             x.clk,
+			Backoff:           fixedBackoff(),
+			InitialCheckDelay: 5 * time.Minute,
+			MaxCheckInterval:  5 * time.Minute,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parentCtx, cancelParent := context.WithCancel(context.Background())
+		if err := runner.Start(parentCtx); err != nil {
+			t.Fatal(err)
+		}
+		relaytest.Wait(t, dial1Ch, "first failing dial")
+		if !x.clk.WaitForTimer(5*time.Second, x.clk.Now().Add(backoffDelay)) {
+			t.Fatal("backoff timer not armed")
+		}
+
+		// Cancel parentCtx with ZERO fake-clock advance -> exits cleanly.
+		cancelParent()
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelStop()
+		if err := runner.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop after parent cancel during pending backoff: %v", err)
+		}
+		if got := dialCount.Load(); got != 1 {
+			t.Fatalf("dialCount = %d, want 1", got)
+		}
+	})
+
+	t.Run("StopDuringPendingBackoff", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-bo-st-1"), Expiry: now.Add(time.Hour)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-bo-st-2"), Expiry: now.Add(2 * time.Hour)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		var dialCount atomic.Int32
+		dial1Ch := make(chan struct{})
+
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				if dialCount.Add(1) == 1 {
+					close(dial1Ch)
+				}
+				return nil, nil, errors.New("dial failure")
+			},
+			Credentials:       cred,
+			Clock:             x.clk,
+			Backoff:           fixedBackoff(),
+			InitialCheckDelay: 5 * time.Minute,
+			MaxCheckInterval:  5 * time.Minute,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		relaytest.Wait(t, dial1Ch, "first failing dial")
+		if !x.clk.WaitForTimer(5*time.Second, x.clk.Now().Add(backoffDelay)) {
+			t.Fatal("backoff timer not armed")
+		}
+
+		// Stop() directly with ZERO fake-clock advance -> exits cleanly.
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelStop()
+		if err := runner.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop during pending backoff: %v", err)
+		}
+		if !runner.IsSettled() {
+			t.Fatal("runner not settled after Stop during pending backoff")
+		}
+		if got := dialCount.Load(); got != 1 {
+			t.Fatalf("dialCount = %d, want 1", got)
+		}
+	})
+}
+
+// A2: Separate parent-context cancellation session closure (observed BEFORE
+// Stop) from Stop()'s own active draining-session closure while replacement
+// Dial is blocked despite cancellation.
+func TestSessionRunner_ParentCancelAndStopDrainingClosureSeparated(t *testing.T) {
+	t.Run("ParentCancelAloneClosesActiveAndDrainingBeforeStop", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-a2-pc-1"), Expiry: now.Add(time.Hour)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-a2-pc-2"), Expiry: now.Add(2 * time.Hour)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		sessCh := make(chan *syntheticSession, 4)
+
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				s := newSyntheticSession()
+				sessCh <- s
+				return s, &conduitv1.Welcome{SessionId: "a2-pc", ConnectionEpoch: 1}, nil
+			},
+			Credentials: cred,
+			Clock:       x.clk,
+			Backoff:     zeroJitterBackoff(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		parentCtx, cancelParent := context.WithCancel(context.Background())
+		if err := runner.Start(parentCtx); err != nil {
+			t.Fatal(err)
+		}
+		draining := relaytest.Wait(t, sessCh, "draining session")
+		draining.triggerGoAway()
+		active := relaytest.Wait(t, sessCh, "active session")
+
+		// Cancel parentCtx ONLY; observe BOTH active and draining Done closed
+		// BEFORE calling Stop().
+		cancelParent()
+		relaytest.Wait(t, draining.Done(), "draining session closed by parent cancel before Stop")
+		relaytest.Wait(t, active.Done(), "active session closed by parent cancel before Stop")
+
+		// Session closure alone does not establish IsSettled until Stop() starts join.
+		if runner.IsSettled() {
+			t.Fatal("runner reported IsSettled before Stop() was called")
+		}
+
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelStop()
+		if err := runner.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop after parent cancel: %v", err)
+		}
+		if !runner.IsSettled() {
+			t.Fatal("runner not settled after Stop")
+		}
+	})
+
+	t.Run("StopAloneWithBlockedReplacementDialClosesDrainingAndRetainsOwnership", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-a2-st-1"), Expiry: now.Add(time.Hour)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-a2-st-2"), Expiry: now.Add(2 * time.Hour)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		draining := newSyntheticSession()
+		var dialCount atomic.Int32
+		dial1Ch := make(chan struct{})
+		inDial2 := make(chan struct{})
+		releaseDial2 := make(chan struct{})
+
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				if dialCount.Add(1) == 1 {
+					close(dial1Ch)
+					return draining, &conduitv1.Welcome{SessionId: "a2-st", ConnectionEpoch: 1}, nil
+				}
+				close(inDial2)
+				<-releaseDial2 // deliberately ignore ctx cancellation to hold runLoop
+				return nil, nil, context.Canceled
+			},
+			Credentials: cred,
+			Clock:       x.clk,
+			Backoff:     zeroJitterBackoff(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		relaytest.Wait(t, dial1Ch, "draining session dialed")
+		draining.triggerGoAway()
+		relaytest.Wait(t, inDial2, "replacement Dial blocked at barrier")
+
+		// Bounded Stop times out because replacement Dial is still held, yet
+		// Stop's own close loop must have ALREADY closed the draining session.
+		expiredCtx, cancelExpired := context.WithCancel(context.Background())
+		cancelExpired()
+		if err := runner.Stop(expiredCtx); !errors.Is(err, ErrRunnerJoinTimeout) {
+			t.Fatalf("Stop with blocked Dial = %v, want ErrRunnerJoinTimeout", err)
+		}
+		select {
+		case <-draining.Done():
+		default:
+			t.Fatal("draining session was not closed by Stop before ErrRunnerJoinTimeout")
+		}
+		if !runner.IsUnsettled() || runner.IsSettled() {
+			t.Fatal("runner must retain unsettled ownership after ErrRunnerJoinTimeout")
+		}
+		if err := cred.RotateAfterJoin(context.Background(), runner); !errors.Is(err, ErrRunnerUnsettled) {
+			t.Fatalf("RotateAfterJoin while Dial blocked = %v, want ErrRunnerUnsettled", err)
+		}
+
+		// Unblock replacement Dial and verify clean join.
+		close(releaseDial2)
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelStop()
+		if err := runner.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop after unblocking Dial: %v", err)
+		}
+		if !runner.IsSettled() || runner.IsUnsettled() {
+			t.Fatal("runner must be settled after blocked Dial exits")
+		}
+	})
+}
