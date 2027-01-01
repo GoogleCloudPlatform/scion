@@ -137,6 +137,16 @@ export interface PaletteFixtureOverrides {
   attachmentsById?: Record<string, { mime: string; body: string }>;
   /** `GET /api/v1/projects/{projectId}/workspace/files/{filePath}?format=json` bodies, for the Documents preview. */
   workspaceFiles?: Record<string, Record<string, { content: string; size: number }>>;
+  /** `GET /api/v1/artifacts?mine=1` rows for the Documents group. */
+  artifacts?: Array<{
+    id: string;
+    title: string;
+    key?: string;
+    scopeRef: string;
+    updatedAt: string;
+    createdAt?: string;
+    scopeDeleted?: boolean;
+  }>;
 }
 
 /** A path-based Documents fixture: an existing text file at a known project/path. */
@@ -347,6 +357,9 @@ export async function setupApiMocks(
     }
     if (path === '/api/v1/chat/presence') {
       return route.fulfill({ json: {} });
+    }
+    if (path === '/api/v1/artifacts' && method === 'GET') {
+      return route.fulfill({ json: { artifacts: overrides.artifacts ?? [] } });
     }
     const attachmentMatch = path.match(/^\/api\/v1\/chat\/attachments\/([^/]+)$/);
     if (attachmentMatch) {

@@ -644,3 +644,156 @@ describe('rankCandidates: group tie-break order', () => {
     ]);
   });
 });
+
+describe('rankCandidates: rankPriority (artifact preference within equal match quality)', () => {
+  function docCandidate(
+    overrides: Partial<PaletteCandidate> & { id: string; label: string }
+  ): PaletteCandidate {
+    return {
+      group: 'documents',
+      secondaryLabel: '',
+      searchFields: [overrides.label],
+      activityMs: 0,
+      target: { kind: 'artifact', artifactId: overrides.id, scopeRef: 'p1' },
+      ...overrides,
+    };
+  }
+
+  it('outranks a path document at equal match quality (every tier), even when the path is more recent', () => {
+    for (const [query, label] of [
+      ['spec', 'spec'], // tier 0 (exact)
+      ['spec', 'spec-notes'], // tier 1 (prefix)
+      ['spec', 'my-spec-notes'], // tier 2 (substring)
+      ['spc', 'spec-notes'], // tier 3 (subsequence)
+    ] as const) {
+      const artifact = docCandidate({
+        id: 'art-1',
+        label,
+        activityMs: 1_000,
+        rankPriority: 1,
+      });
+      const path = docCandidate({
+        id: 'path-1',
+        label,
+        activityMs: 9_000_000,
+      });
+      const ranked = rankCandidates(query, [path, artifact]);
+      expect(ranked.map((r) => r.candidate.id)).toEqual(['art-1', 'path-1']);
+      expect(ranked[0].tier).toBe(ranked[1].tier);
+    }
+  });
+
+  it('never lets rankPriority cross a match-tier boundary (a better path match always beats a weaker artifact match)', () => {
+    const exactPath = docCandidate({ id: 'path-exact', label: 'spec', activityMs: 100 });
+    const prefixArtifact = docCandidate({
+      id: 'art-prefix',
+      label: 'spec-v2',
+      activityMs: 9_000_000,
+      rankPriority: 1,
+    });
+    const prefixPath = docCandidate({ id: 'path-prefix', label: 'spec-draft.md', activityMs: 100 });
+    const substringArtifact = docCandidate({
+      id: 'art-sub',
+      label: 'api-spec-notes',
+      activityMs: 9_000_000,
+      rankPriority: 1,
+    });
+    const substringPath = docCandidate({
+      id: 'path-sub',
+      label: 'old-spec.md',
+      activityMs: 100,
+    });
+    const subseqArtifact = docCandidate({
+      id: 'art-subseq',
+      label: 's-p-e-c',
+      activityMs: 9_000_000,
+      rankPriority: 1,
+    });
+
+    const ranked = rankCandidates('spec', [
+      subseqArtifact,
+      substringPath,
+      substringArtifact,
+      prefixPath,
+      prefixArtifact,
+      exactPath,
+    ]);
+    expect(ranked.map((r) => r.candidate.id)).toEqual([
+      'path-exact',
+      'art-prefix',
+      'path-prefix',
+      'art-sub',
+      'path-sub',
+      'art-subseq',
+    ]);
+    expect(ranked.map((r) => r.tier)).toEqual([0, 1, 1, 2, 2, 3]);
+  });
+
+  it('ranks a recently updated artifact above an older artifact with the same match, interleaved with paths', () => {
+    const T = 1_700_000_000_000;
+    const exactPath = docCandidate({ id: 'path-exact', label: 'spec', activityMs: T - 10_000_000 });
+    const newerArtifact = docCandidate({
+      id: 'art-new',
+      label: 'spec-v2',
+      activityMs: T - 1_000,
+      rankPriority: 1,
+    });
+    const olderArtifact = docCandidate({
+      id: 'art-old',
+      label: 'spec-v1',
+      activityMs: T - 500_000,
+      rankPriority: 1,
+    });
+    const prefixPath = docCandidate({
+      id: 'path-prefix',
+      label: 'spec-draft.md',
+      activityMs: T - 100,
+    });
+    const subArtifact = docCandidate({
+      id: 'art-sub',
+      label: 'api-spec',
+      activityMs: T,
+      rankPriority: 1,
+    });
+
+    const ranked = rankCandidates('spec', [
+      subArtifact,
+      olderArtifact,
+      prefixPath,
+      newerArtifact,
+      exactPath,
+    ]);
+    expect(ranked.map((r) => r.candidate.id)).toEqual([
+      'path-exact',
+      'art-new',
+      'art-old',
+      'path-prefix',
+      'art-sub',
+    ]);
+  });
+
+  it('on an empty query, interleaves artifacts and paths by recency and breaks timestamp ties in favor of artifacts', () => {
+    const newestPath = docCandidate({ id: 'path-newest', label: 'a.md', activityMs: 3000 });
+    const midArtifact = docCandidate({
+      id: 'art-mid',
+      label: 'Design',
+      activityMs: 2000,
+      rankPriority: 1,
+    });
+    const midPath = docCandidate({ id: 'path-mid', label: 'b.md', activityMs: 2000 });
+    const oldestArtifact = docCandidate({
+      id: 'art-old',
+      label: 'Old',
+      activityMs: 1000,
+      rankPriority: 1,
+    });
+
+    const ranked = rankCandidates('', [oldestArtifact, midPath, midArtifact, newestPath]);
+    expect(ranked.map((r) => r.candidate.id)).toEqual([
+      'path-newest',
+      'art-mid',
+      'path-mid',
+      'art-old',
+    ]);
+  });
+});

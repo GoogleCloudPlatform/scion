@@ -482,12 +482,17 @@ function compareByCodePoint(a: string, b: string): number {
 function compareRanked(
   a: RankedCandidate,
   b: RankedCandidate,
-  normalizedLabels: Map<string, string>
+  normalizedLabels: Map<string, string>,
+  hasQuery: boolean
 ): number {
   if (a.tier !== b.tier) return a.tier - b.tier;
+  const prioA = a.candidate.rankPriority ?? 0;
+  const prioB = b.candidate.rankPriority ?? 0;
+  if (hasQuery && prioA !== prioB) return prioB - prioA;
   if (a.candidate.activityMs !== b.candidate.activityMs) {
     return b.candidate.activityMs - a.candidate.activityMs;
   }
+  if (!hasQuery && prioA !== prioB) return prioB - prioA;
   const groupA = groupRank(a.candidate.group);
   const groupB = groupRank(b.candidate.group);
   if (groupA !== groupB) return groupA - groupB;
@@ -501,10 +506,15 @@ function compareRanked(
 /**
  * Rank candidates against a query: filter out non-matches, classify each
  * remaining candidate's best tier and highlight ranges, and sort by
- * (tier asc, activityMs desc, group order, normalized label asc, id asc).
+ * (tier asc, rankPriority desc when query is non-empty, activityMs desc,
+ * rankPriority desc when query is empty, group order, normalized label asc,
+ * id asc).
  *
  * An empty (or whitespace-only) query matches every candidate at tier 0, so
- * the result is effectively "most recent first" with the same stable ties.
+ * the result is effectively "most recent first" (with `rankPriority` only
+ * breaking equal-timestamp ties), keeping artifacts and recent files
+ * interleaved by recency. For a non-empty query, `rankPriority` breaks
+ * equal-tier ties without ever crossing a match-tier boundary.
  */
 export function rankCandidates<T extends PaletteCandidate>(
   query: string,
@@ -532,6 +542,7 @@ export function rankCandidates<T extends PaletteCandidate>(
     ranked.push({ candidate, tier: match.tier, highlightField, highlight });
     normalizedLabels.set(candidate.id, normalizeMatchText(candidate.label));
   }
-  ranked.sort((a, b) => compareRanked(a, b, normalizedLabels));
+  const hasQuery = q !== '';
+  ranked.sort((a, b) => compareRanked(a, b, normalizedLabels, hasQuery));
   return ranked;
 }

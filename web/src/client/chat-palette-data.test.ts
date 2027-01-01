@@ -44,16 +44,22 @@ import {
   fetchPaletteThreadsForSpace,
   buildThreadCandidates,
   buildDocumentCandidates,
+  fetchPaletteArtifacts,
+  buildArtifactDocumentCandidates,
   PaletteLoadError,
   ChatPaletteDataController,
   AGENT_DMS_CACHE_MS,
   PALETTE_DMS_MAX_AGE_MS,
+  PALETTE_ARTIFACTS_LIMIT,
+  PALETTE_ARTIFACTS_CACHE_MS,
+  ARTIFACT_DOCUMENT_RANK_PRIORITY,
   PEOPLE_SEARCH_MIN_CHARS,
   type PaletteAgentSource,
   type RawPaletteDm,
   type RawPaletteUser,
   type RawPaletteSpace,
   type RawPaletteThread,
+  type RawPaletteArtifact,
 } from './chat-palette-data.js';
 import type { PaletteTarget, RawPaletteAgent } from './palette-types.js';
 import type { RecentFile } from './chat-recent-files.js';
@@ -2370,5 +2376,212 @@ describe('buildDocumentCandidates', () => {
 
   it('returns an empty list for an empty snapshot', () => {
     expect(buildDocumentCandidates([])).toEqual([]);
+  });
+});
+
+// ===========================================================================
+// Documents group: Artifacts
+// ===========================================================================
+
+describe('fetchPaletteArtifacts', () => {
+  afterEach(() => {
+    apiFetchMock.mockReset();
+  });
+
+  it('fetches /api/v1/artifacts?mine=1&limit=100 with suppressAccessDeniedToast', async () => {
+    const rows: RawPaletteArtifact[] = [
+      {
+        id: 'art-1',
+        title: 'Release Plan',
+        scopeRef: 'p1',
+        updatedAt: '2026-09-29T10:00:00Z',
+      },
+    ];
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ artifacts: rows }));
+    const controller = new AbortController();
+
+    const result = await fetchPaletteArtifacts(controller.signal);
+    expect(result).toEqual(rows);
+    expect(apiFetchMock).toHaveBeenCalledWith(
+      `/api/v1/artifacts?mine=1&limit=${PALETTE_ARTIFACTS_LIMIT}`,
+      { suppressAccessDeniedToast: true, signal: controller.signal }
+    );
+  });
+
+  it('returns an empty list when the artifacts field is missing or non-array', async () => {
+    apiFetchMock.mockResolvedValueOnce(jsonResponse({ artifacts: null }));
+    expect(await fetchPaletteArtifacts()).toEqual([]);
+  });
+
+  it('throws PaletteLoadError on non-ok responses (404, 500, 503)', async () => {
+    for (const status of [404, 500, 503]) {
+      apiFetchMock.mockResolvedValueOnce(jsonResponse({}, status));
+      await expect(fetchPaletteArtifacts()).rejects.toThrow(PaletteLoadError);
+    }
+  });
+
+  it('throws PaletteLoadError on null, array, or primitive JSON bodies', async () => {
+    for (const body of [null, [1, 2], 42]) {
+      apiFetchMock.mockResolvedValueOnce(jsonResponse(body));
+      await expect(fetchPaletteArtifacts()).rejects.toBeInstanceOf(PaletteLoadError);
+    }
+  });
+
+  it('re-throws AbortError when aborted during body read', async () => {
+    const controller = new AbortController();
+    apiFetchMock.mockImplementationOnce(() => {
+      controller.abort();
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.reject(new DOMException('aborted', 'AbortError')),
+      } as unknown as Response);
+    });
+    await expect(fetchPaletteArtifacts(controller.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
+});
+
+describe('buildArtifactDocumentCandidates', () => {
+  function rawArtifact(overrides: Partial<RawPaletteArtifact> = {}): RawPaletteArtifact {
+    return {
+      id: 'art-1',
+      title: 'Architecture Spec',
+      key: 'arch-spec',
+      scopeRef: 'p1',
+      updatedAt: '2026-09-29T12:00:00Z',
+      createdAt: '2026-09-20T12:00:00Z',
+      ...overrides,
+    };
+  }
+
+  it('maps an artifact into a Documents candidate with project-prefixed Artifact secondary line, updatedAt activityMs, and artifact rankPriority', () => {
+    const [candidate] = buildArtifactDocumentCandidates([rawArtifact()], (id) =>
+      id === 'p1' ? 'Alpha' : undefined
+    );
+    expect(candidate).toEqual({
+      id: JSON.stringify(['artifact', 'art-1']),
+      group: 'documents',
+      label: 'Architecture Spec',
+      secondaryLabel: 'Alpha — Artifact',
+      searchFields: ['Architecture Spec', 'arch-spec', 'Alpha'],
+      activityMs: Date.parse('2026-09-29T12:00:00Z'),
+      rankPriority: ARTIFACT_DOCUMENT_RANK_PRIORITY,
+      target: {
+        kind: 'artifact',
+        artifactId: 'art-1',
+        scopeRef: 'p1',
+      },
+    });
+  });
+
+  it('uses plain "Artifact" secondary label when project name is unknown or scopeDeleted is true', () => {
+    const [unknown] = buildArtifactDocumentCandidates([rawArtifact({ scopeRef: 'p-unknown' })]);
+    expect(unknown.secondaryLabel).toBe('Artifact');
+
+    const [deleted] = buildArtifactDocumentCandidates(
+      [rawArtifact({ scopeDeleted: true })],
+      () => 'Alpha'
+    );
+    expect(deleted.secondaryLabel).toBe('Artifact');
+    expect(deleted.searchFields).not.toContain('Alpha');
+  });
+
+  it('falls back label from title to key to id, and activityMs from updatedAt to createdAt to 0', () => {
+    const [byKey] = buildArtifactDocumentCandidates([
+      rawArtifact({ title: '  ', key: 'my-key', updatedAt: '0001-01-01T00:00:00Z' }),
+    ]);
+    expect(byKey.label).toBe('my-key');
+    expect(byKey.searchFields).toEqual(['my-key']);
+    expect(byKey.activityMs).toBe(Date.parse('2026-09-20T12:00:00Z'));
+
+    const [byId] = buildArtifactDocumentCandidates([
+      { id: 'art-1', scopeRef: 'p1', createdAt: '0001-01-01T00:00:00Z' },
+    ]);
+    expect(byId.label).toBe('art-1');
+    expect(byId.activityMs).toBe(0);
+  });
+
+  it('skips rows missing id or scopeRef', () => {
+    const candidates = buildArtifactDocumentCandidates([
+      rawArtifact({ id: '' }),
+      rawArtifact({ scopeRef: '' }),
+      rawArtifact({ id: 'art-ok' }),
+    ]);
+    expect(candidates.map((c) => c.id)).toEqual([JSON.stringify(['artifact', 'art-ok'])]);
+  });
+});
+
+describe('ChatPaletteDataController.loadDocumentArtifacts', () => {
+  afterEach(() => {
+    apiFetchMock.mockReset();
+    vi.useRealTimers();
+  });
+
+  it('caches the fetched list for PALETTE_ARTIFACTS_CACHE_MS and re-fetches after expiry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-29T12:00:00Z'));
+    apiFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          artifacts: [
+            { id: 'a1', title: 'First', scopeRef: 'p1', updatedAt: '2026-09-29T11:00:00Z' },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          artifacts: [
+            { id: 'a2', title: 'Second', scopeRef: 'p1', updatedAt: '2026-09-29T12:01:00Z' },
+          ],
+        })
+      );
+
+    let projectName = 'Alpha';
+    const controller = new ChatPaletteDataController(
+      undefined,
+      () => undefined,
+      () => projectName
+    );
+    const first = await controller.loadDocumentArtifacts();
+    expect(first.map((c) => c.label)).toEqual(['First']);
+    expect(first[0].secondaryLabel).toBe('Alpha — Artifact');
+    expect(apiFetchMock).toHaveBeenCalledTimes(1);
+
+    // Within cache window: reuses cached rows without another network call,
+    // and reflects updated project names via deriveDocumentArtifactCandidates.
+    projectName = 'Alpha Renamed';
+    const cached = await controller.loadDocumentArtifacts();
+    expect(cached.map((c) => c.label)).toEqual(['First']);
+    expect(cached[0].secondaryLabel).toBe('Alpha Renamed — Artifact');
+    expect(apiFetchMock).toHaveBeenCalledTimes(1);
+    expect(controller.deriveDocumentArtifactCandidates()[0].secondaryLabel).toBe(
+      'Alpha Renamed — Artifact'
+    );
+
+    // Past cache window: fetches fresh rows.
+    vi.advanceTimersByTime(PALETTE_ARTIFACTS_CACHE_MS);
+    const refreshed = await controller.loadDocumentArtifacts();
+    expect(refreshed.map((c) => c.label)).toEqual(['Second']);
+    expect(apiFetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancel() aborts an in-flight artifact fetch with AbortError', async () => {
+    let seenSignal: AbortSignal | undefined;
+    apiFetchMock.mockImplementationOnce((_url, opts) => {
+      seenSignal = opts?.signal ?? undefined;
+      return new Promise((_resolve, reject) => {
+        seenSignal?.addEventListener('abort', () =>
+          reject(new DOMException('aborted', 'AbortError'))
+        );
+      });
+    });
+
+    const controller = new ChatPaletteDataController();
+    const pending = controller.loadDocumentArtifacts();
+    controller.cancel();
+    expect(seenSignal?.aborted).toBe(true);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 });

@@ -133,6 +133,7 @@ import {
 } from '../../client/chat-palette-data.js';
 import { chatRecentFiles } from '../../client/chat-recent-files.js';
 import type { RecentFile, RecentFilesSnapshot } from '../../client/chat-recent-files.js';
+import { artifactPagePath } from '../../client/artifacts.js';
 import {
   loadRecentUsers,
   peekUser,
@@ -1012,6 +1013,8 @@ export class ScionPageChat extends LitElement {
   private _slugToProjectId = new Map<string, string>();
   /** Map from project ID → project slug for URL generation. */
   private _projectIdToSlug = new Map<string, string>();
+  /** Map from project ID → project display name for palette artifact secondary labels. */
+  private _projectIdToName = new Map<string, string>();
   /** IDs of users currently typing (for the members sidebar overlay). */
   @state() private v2TypingUserIds: string[] = [];
   /** Map of userId → expiry timer for typing indicators at page level. */
@@ -1103,10 +1106,16 @@ export class ScionPageChat extends LitElement {
   private v2PaletteGroups: Partial<Record<PaletteGroup, GroupState>> = {
     agents: { status: 'loading', candidates: [] },
   };
-  /** Agents/DM data controller for the palette: pagination, DM join, cancellation. */
-  private _paletteDataController = new ChatPaletteDataController(agentStore, (projectId) =>
-    this._projectIdToSlug.get(projectId)
+  /** Agents/DM/Threads/Documents data controller for the palette: pagination, DM join, artifacts, cancellation. */
+  private _paletteDataController = new ChatPaletteDataController(
+    agentStore,
+    (projectId) => this._projectIdToSlug.get(projectId),
+    (projectId) => this._projectIdToName.get(projectId) || this._projectIdToSlug.get(projectId)
   );
+  /** Latest recent-files snapshot, merged with `_documentArtifactCandidates` into the Documents group. */
+  private _recentFilesRecords: readonly RecentFile[] = [];
+  /** Latest readable artifact candidates for the Documents group (empty until loaded or on silent degradation). */
+  private _documentArtifactCandidates: PaletteCandidate[] = [];
   /** Epoch ms a group last finished loading successfully — the basis for the 30s per-group cache. */
   private _paletteGroupCacheAt: Partial<Record<PaletteGroup, number>> = {};
   /** Groups invalidated by an SSE event since their last successful load — forces a refetch even inside the 30s cache window. */
@@ -2876,20 +2885,30 @@ export class ScionPageChat extends LitElement {
       }>;
     };
 
-    // Populate slug ↔ projectId maps for deep-link resolution
+    // Populate slug ↔ projectId and projectId → name maps
     if (detail.spaces) {
       let slugsChanged = false;
+      let namesChanged = false;
       for (const s of detail.spaces) {
         if (s.projectSlug) {
           this._slugToProjectId.set(s.projectSlug, s.projectId);
           slugsChanged ||= this._projectIdToSlug.get(s.projectId) !== s.projectSlug;
           this._projectIdToSlug.set(s.projectId, s.projectSlug);
         }
+        if (s.projectName) {
+          namesChanged ||= this._projectIdToName.get(s.projectId) !== s.projectName;
+          this._projectIdToName.set(s.projectId, s.projectName);
+        }
       }
       if (slugsChanged) {
         this._refreshPaletteAgentRows();
         // The maps are not reactive; an agent DM's project crumb reads them.
         this.requestUpdate();
+      }
+      if ((slugsChanged || namesChanged) && this._documentArtifactCandidates.length > 0) {
+        this._documentArtifactCandidates =
+          this._paletteDataController.deriveDocumentArtifactCandidates();
+        this._publishDocumentsGroup();
       }
       // Re-resolve the route now that slug data is available (handles deep-link on first load)
       this.parseV2Route();
@@ -6696,19 +6715,47 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
-   * Keep the Documents group in sync with `chatRecentFiles`. Unlike the other
-   * three groups, this is not a "load" in the fetch/cache/retry sense —
-   * `chatRecentFiles` is an already-live, identity-scoped index, so this
-   * subscription (registered once in `connectedCallback`, called once
-   * immediately for the initial snapshot and again on every subsequent
-   * change) is the group's only population path; `_loadPaletteGroupsOnOpen`
-   * below never touches it.
+   * Keep the Documents group in sync with `chatRecentFiles`, combined with
+   * any readable artifacts loaded lazily on palette open. Documents stays
+   * immediately `'ready'` with recent files so artifact loading never blocks
+   * the palette or other groups.
    */
   private _handleRecentFilesSnapshot(snapshot: RecentFilesSnapshot): void {
+    this._recentFilesRecords = snapshot.records;
+    this._publishDocumentsGroup();
+  }
+
+  private _publishDocumentsGroup(): void {
     this.v2PaletteGroups = {
       ...this.v2PaletteGroups,
-      documents: { status: 'ready', candidates: buildDocumentCandidates(snapshot.records) },
+      documents: {
+        status: 'ready',
+        candidates: [
+          ...buildDocumentCandidates(this._recentFilesRecords),
+          ...this._documentArtifactCandidates,
+        ],
+      },
     };
+  }
+
+  /**
+   * Lazily fetch readable artifacts for the Documents group on palette open.
+   * Never blocks other groups; loading, error (including disabled/unconfigured
+   * artifacts), and empty states degrade silently to the recent-files list.
+   */
+  private async _loadPaletteDocumentArtifacts(): Promise<void> {
+    try {
+      const candidates = await this._paletteDataController.loadDocumentArtifacts();
+      if (!this.v2PaletteOpen) return;
+      this._documentArtifactCandidates = candidates;
+      this._publishDocumentsGroup();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (this._documentArtifactCandidates.length > 0) {
+        this._documentArtifactCandidates = [];
+        this._publishDocumentsGroup();
+      }
+    }
   }
 
   /**
@@ -6755,6 +6802,7 @@ export class ScionPageChat extends LitElement {
     void this._loadPaletteAgents();
     if (!this._shouldUseCachedPaletteGroup('people')) void this._loadPalettePeople();
     if (!this._shouldUseCachedPaletteGroup('threads')) void this._loadPaletteThreads();
+    void this._loadPaletteDocumentArtifacts();
   }
 
   private _shouldUseCachedPaletteGroup(group: PaletteGroup): boolean {
@@ -7355,6 +7403,18 @@ export class ScionPageChat extends LitElement {
       // preview for a document the refresh already dropped.
       if (!stillPresent) return;
       this._pendingDocumentPreviewTarget = recentFileToPreviewTarget(target.file);
+      return;
+    }
+    if (target.kind === 'artifact') {
+      const stillPresent = (this.v2PaletteGroups.documents?.candidates ?? []).some(
+        (c) =>
+          c.target.kind === 'artifact' &&
+          c.target.artifactId === target.artifactId &&
+          c.target.scopeRef === target.scopeRef
+      );
+      if (!stillPresent) return;
+      this._paletteClosedBySelection = true;
+      navigateTo(artifactPagePath({ id: target.artifactId, scopeRef: target.scopeRef }));
       return;
     }
     const stillPresent = (this.v2PaletteGroups.threads?.candidates ?? []).some(

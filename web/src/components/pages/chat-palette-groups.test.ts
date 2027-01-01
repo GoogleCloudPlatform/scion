@@ -813,6 +813,86 @@ describe('_handlePaletteSelect: Document targets', () => {
     expect(el._pendingDocumentPreviewTarget).toBeNull();
   });
 
+  it('_handlePaletteSelect navigates to the artifact page when an artifact candidate is still present', () => {
+    const el = createPage();
+    vi.mocked(navigateTo).mockClear();
+    const artifactCandidate: PaletteCandidate = {
+      id: JSON.stringify(['artifact', 'art-1']),
+      group: 'documents',
+      label: 'Design Spec',
+      secondaryLabel: 'Alpha — Artifact',
+      searchFields: ['Design Spec', 'Alpha'],
+      activityMs: Date.parse('2026-09-29T12:00:00Z'),
+      rankPriority: 1,
+      target: { kind: 'artifact', artifactId: 'art-1', scopeRef: 'p1' },
+    };
+    el.v2PaletteGroups = { documents: { status: 'ready', candidates: [artifactCandidate] } };
+    el.v2PaletteOpen = true;
+
+    el._handlePaletteSelect(
+      new CustomEvent('palette-select', {
+        detail: { target: { kind: 'artifact', artifactId: 'art-1', scopeRef: 'p1' } },
+      })
+    );
+
+    expect(el.v2PaletteOpen).toBe(false);
+    expect(el._paletteClosedBySelection).toBe(true);
+    expect(el._pendingDocumentPreviewTarget).toBeNull();
+    expect(navigateTo).toHaveBeenCalledWith('/projects/p1/artifacts/art-1');
+  });
+
+  it('_handlePaletteSelect ignores a stale or mismatched artifact target', () => {
+    const el = createPage();
+    vi.mocked(navigateTo).mockClear();
+    el.v2PaletteGroups = { documents: { status: 'ready', candidates: [] } };
+
+    el._handlePaletteSelect(
+      new CustomEvent('palette-select', {
+        detail: { target: { kind: 'artifact', artifactId: 'gone', scopeRef: 'p1' } },
+      })
+    );
+
+    expect(navigateTo).not.toHaveBeenCalled();
+    expect(el._paletteClosedBySelection).toBe(false);
+  });
+
+  it('_loadPaletteDocumentArtifacts merges readable artifacts with recent files and degrades silently on error', async () => {
+    const el = createPage();
+    const file = documentFile();
+    el._handleRecentFilesSnapshot({ records: [file], persistent: true } as RecentFilesSnapshot);
+    el.v2PaletteOpen = true;
+
+    const controller = el._paletteDataController as ChatPaletteDataController;
+    const artifactRow: PaletteCandidate = {
+      id: JSON.stringify(['artifact', 'art-2']),
+      group: 'documents',
+      label: 'Release Notes',
+      secondaryLabel: 'Artifact',
+      searchFields: ['Release Notes'],
+      activityMs: Date.parse('2026-09-29T12:00:00Z'),
+      rankPriority: 1,
+      target: { kind: 'artifact', artifactId: 'art-2', scopeRef: 'p1' },
+    };
+    vi.spyOn(controller, 'loadDocumentArtifacts').mockResolvedValueOnce([artifactRow]);
+
+    await el._loadPaletteDocumentArtifacts();
+    expect(el.v2PaletteGroups.documents?.status).toBe('ready');
+    expect(el.v2PaletteGroups.documents?.candidates.map((c: PaletteCandidate) => c.id)).toEqual([
+      JSON.stringify(['document', file.key]),
+      JSON.stringify(['artifact', 'art-2']),
+    ]);
+
+    // Subsequent fetch error degrades silently: Documents stays 'ready' with recent files intact.
+    vi.spyOn(controller, 'loadDocumentArtifacts').mockRejectedValueOnce(
+      new PaletteLoadError('artifacts list request failed: 503')
+    );
+    await el._loadPaletteDocumentArtifacts();
+    expect(el.v2PaletteGroups.documents?.status).toBe('ready');
+    expect(el.v2PaletteGroups.documents?.candidates.map((c: PaletteCandidate) => c.id)).toEqual([
+      JSON.stringify(['document', file.key]),
+    ]);
+  });
+
   it('_handlePaletteAfterHide opens the preview from a pending document target and leaves the invoker captured for later', () => {
     const el = createPage();
     vi.spyOn(el, '_isOnChatRoute').mockReturnValue(true);

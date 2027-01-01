@@ -74,6 +74,16 @@ export interface PaletteDocumentTarget {
 }
 
 /**
+ * Selecting an artifact row in Documents navigates to the artifact's page
+ * via `artifactPagePath` + `navigateTo`.
+ */
+export interface PaletteArtifactTarget {
+  kind: 'artifact';
+  artifactId: string;
+  scopeRef: string;
+}
+
+/**
  * Selecting an agent row on a surface that acts on the agent itself rather
  * than on a conversation with it (the terminal view's "Jump to agent"
  * palette attaches to the agent's terminal).
@@ -86,14 +96,15 @@ export interface PaletteAgentTarget {
 
 /**
  * The navigable result of a palette selection: `dm` targets (chat's
- * Agents/People groups), `thread` targets (Threads group), `document`
- * targets (Documents group), or `agent` targets (agent rows on a non-chat
- * surface).
+ * Agents/People groups), `thread` targets (Threads group), `document` and
+ * `artifact` targets (Documents group), or `agent` targets (agent rows on a
+ * non-chat surface).
  */
 export type PaletteTarget =
   | PaletteDmTarget
   | PaletteThreadTarget
   | PaletteDocumentTarget
+  | PaletteArtifactTarget
   | PaletteAgentTarget;
 
 /**
@@ -129,6 +140,13 @@ export interface PaletteCandidate {
   badge?: string;
   /** Recency signal in epoch ms; 0 for "never" or an invalid/Go-zero timestamp. */
   activityMs: number;
+  /**
+   * Optional within-tier preference (higher wins; defaults to 0). Never
+   * overrides a better match tier, so a stronger match always beats a weaker
+   * one while equal-tier matches prefer higher-priority kinds (e.g. artifacts
+   * over path-based documents).
+   */
+  rankPriority?: number;
   target: PaletteTarget;
 }
 
@@ -214,6 +232,15 @@ export function threadCandidateId(projectId: string, threadId: string): string {
  */
 export function documentCandidateId(fileKey: string): string {
   return JSON.stringify(['document', fileKey]);
+}
+
+/**
+ * Build the stable candidate ID for an Artifact target in Documents: a
+ * JSON-encoded tuple, matching {@link documentCandidateId}'s shape and never
+ * colliding with a recent-file document ID.
+ */
+export function artifactCandidateId(artifactId: string): string {
+  return JSON.stringify(['artifact', artifactId]);
 }
 
 /**
