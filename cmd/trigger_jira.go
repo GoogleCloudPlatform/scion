@@ -105,11 +105,7 @@ func printTriggerJiraStatus(out *triggerJiraStatusOutput) {
 	fmt.Printf("  Triggers Enabled: %t\n", out.TriggersEnabled)
 
 	if out.Jira != nil {
-		readyLabel := "not ready"
-		if out.Jira.EffectiveReady && out.TriggersEnabled {
-			readyLabel = "ready"
-		}
-		fmt.Printf("  Readiness:        %s\n", readyLabel)
+		fmt.Printf("  Readiness:        %s\n", triggerJiraReadinessLabel(out))
 		if out.Jira.SiteURL != "" {
 			fmt.Printf("  Site URL:         %s\n", triggerTerminalText(out.Jira.SiteURL, false))
 		}
@@ -145,6 +141,38 @@ func printTriggerJiraStatus(out *triggerJiraStatusOutput) {
 			fmt.Printf("  - %s\n", triggerTerminalText(w, false))
 		}
 	}
+}
+
+func triggerJiraReadinessLabel(out *triggerJiraStatusOutput) string {
+	if out == nil || out.Jira == nil {
+		return "not ready"
+	}
+	if !out.Linked || !out.Jira.Linked {
+		return "not ready (not linked)"
+	}
+	if !out.TriggersEnabled {
+		return "not ready (triggers disabled)"
+	}
+	if !out.Jira.EffectiveReady {
+		return "not ready"
+	}
+	total := len(out.Jira.Bindings)
+	if total == 0 {
+		return "not ready (no Jira project bindings)"
+	}
+	okCount := 0
+	for _, b := range out.Jira.Bindings {
+		if b.State == "" || b.State == "ok" {
+			okCount++
+		}
+	}
+	if okCount == 0 {
+		return "not ready (no healthy Jira project bindings)"
+	}
+	if okCount < total {
+		return fmt.Sprintf("partial (%d/%d bindings ok)", okCount, total)
+	}
+	return "ready"
 }
 
 func runTriggerJiraSettings(cmd *cobra.Command, args []string) error {

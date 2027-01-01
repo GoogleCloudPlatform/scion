@@ -59,7 +59,7 @@ func TestFieldPaletteFixtureMatchesNormalizer(t *testing.T) {
 
 	// 2. Collect every attribute and list key actually emitted by Normalize across
 	// all golden fixtures in testdata/.
-	matches, err := filepath.Glob(filepath.Join("testdata", "*.payload.json"))
+	matches, err := filepath.Glob(filepath.Join("samples", "*.payload.json"))
 	require.NoError(t, err)
 	require.NotEmpty(t, matches)
 
