@@ -155,7 +155,7 @@ func zeroJitterBackoff() *conduit.Backoff {
 }
 
 func dialRelayNode(node *relaytest.Node, principal string) SessionDialFunc {
-	return func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error) {
+	return func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
 		return node.Dial(ctx, principal, hello, cfg)
 	}
 }
@@ -208,7 +208,7 @@ func TestOption1_Control1_UnusedPriorGenGrantRejectedZeroSuccessorDials(t *testi
 		captureSourceOverride: mreg.sourceFor(1),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Clock:                 x.clk,
 		Backoff:               zeroJitterBackoff(),
@@ -251,7 +251,7 @@ func TestOption1_Control1_UnusedPriorGenGrantRejectedZeroSuccessorDials(t *testi
 		captureSourceOverride: mreg.sourceFor(2),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              runner1,
 		Clock:                 x.clk,
@@ -388,7 +388,7 @@ func TestOption1_Control3_DelayedRenewalAcrossRotationRejected(t *testing.T) {
 		captureSourceOverride: mreg.sourceFor(1),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Clock:                 x.clk,
 		Backoff:               zeroJitterBackoff(),
@@ -432,7 +432,7 @@ func TestOption1_Control3_DelayedRenewalAcrossRotationRejected(t *testing.T) {
 		captureSourceOverride: mreg.sourceFor(2),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              runner1,
 		Clock:                 x.clk,
@@ -531,7 +531,7 @@ func TestOption1_Control5c_ConflictingOrLostRotationFailsClosed(t *testing.T) {
 					captureSourceOverride: mreg.sourceFor(1),
 					Guest:                 newPinnedGuest(x, cred),
 					Dial:                  dialRelayNode(x.node, "guest"),
-					Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+					Incarnation:           testInc,
 					Credentials:           cred,
 					Clock:                 x.clk,
 					Backoff:               zeroJitterBackoff(),
@@ -582,11 +582,11 @@ func TestOption1_Control5c_ConflictingOrLostRotationFailsClosed(t *testing.T) {
 					GenerationID:          2,
 					captureSourceOverride: mreg.sourceFor(2),
 					Guest:                 newPinnedGuest(x, cred),
-					Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error) {
+					Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
 						gen2Dials.Add(1)
-						return dialRelayNode(x.node, "guest")(ctx, cfg, hello)
+						return dialRelayNode(x.node, "guest")(ctx, cfg, hello, tok)
 					},
-					Hello:       func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+					Incarnation: testInc,
 					Credentials: cred,
 					Previous:    runner1,
 					Clock:       x.clk,
@@ -630,7 +630,7 @@ func TestOption1_Control5c_ConflictingOrLostRotationFailsClosed(t *testing.T) {
 			captureSourceOverride: mreg.sourceFor(1),
 			Guest:                 newPinnedGuest(x, cred),
 			Dial:                  dialRelayNode(x.node, "guest"),
-			Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation:           testInc,
 			Credentials:           cred,
 			Clock:                 x.clk,
 			Backoff:               zeroJitterBackoff(),
@@ -672,11 +672,11 @@ func TestOption1_Control5c_ConflictingOrLostRotationFailsClosed(t *testing.T) {
 			GenerationID:          2,
 			captureSourceOverride: mreg.sourceFor(2),
 			Guest:                 newPinnedGuest(x, cred),
-			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error) {
+			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
 				gen2Dials.Add(1)
-				return dialRelayNode(x.node, "guest")(ctx, cfg, hello)
+				return dialRelayNode(x.node, "guest")(ctx, cfg, hello, tok)
 			},
-			Hello:       func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation: testInc,
 			Credentials: cred,
 			Previous:    runner1,
 			Clock:       x.clk,
@@ -750,7 +750,7 @@ func TestOption1_Control5c_ConflictingOrLostRotationFailsClosed(t *testing.T) {
 					captureSourceOverride: mreg.sourceFor(1),
 					Guest:                 newPinnedGuest(x, cred),
 					Dial:                  dialRelayNode(x.node, "guest"),
-					Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+					Incarnation:           testInc,
 					Credentials:           cred,
 					Clock:                 x.clk,
 				})
@@ -849,9 +849,9 @@ func TestOption1_Control6f_RetryCapNeverResetByWelcomeElapsedTimeOrKeepalive(t *
 		GenerationID:          1,
 		captureSourceOverride: mreg.sourceFor(1),
 		Guest:                 newPinnedGuest(x, cred),
-		Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error) {
+		Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
 			dialCount.Add(1)
-			ls, w, derr := baseDial(ctx, cfg, hello)
+			ls, w, derr := baseDial(ctx, cfg, hello, tok)
 			if derr != nil {
 				return nil, nil, derr
 			}
@@ -862,7 +862,7 @@ func TestOption1_Control6f_RetryCapNeverResetByWelcomeElapsedTimeOrKeepalive(t *
 				},
 			}, w, nil
 		},
-		Hello:              func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:        testInc,
 		Credentials:        cred,
 		Clock:              x.clk,
 		Backoff:            zeroJitterBackoff(),
@@ -1017,8 +1017,8 @@ func TestOption1_Control7_StrictJoinBlockedSendLateEntryGoAwayOverlapMultiViewer
 			GenerationID:          1,
 			captureSourceOverride: mreg.sourceFor(1),
 			Guest:                 newPinnedGuest(x, cred),
-			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error) {
-				ls, w, derr := baseDial(ctx, cfg, hello)
+			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				ls, w, derr := baseDial(ctx, cfg, hello, tok)
 				if derr != nil {
 					return nil, nil, derr
 				}
@@ -1026,7 +1026,7 @@ func TestOption1_Control7_StrictJoinBlockedSendLateEntryGoAwayOverlapMultiViewer
 				wrappedCh <- bs
 				return bs, w, nil
 			},
-			Hello:             func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation:       testInc,
 			Credentials:       cred,
 			Clock:             x.clk,
 			Backoff:           zeroJitterBackoff(),
@@ -1077,7 +1077,7 @@ func TestOption1_Control7_StrictJoinBlockedSendLateEntryGoAwayOverlapMultiViewer
 			captureSourceOverride: mreg.sourceFor(1),
 			Guest:                 newPinnedGuest(x, cred),
 			Dial:                  dialRelayNode(x.node, "guest"),
-			Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation:           testInc,
 			Credentials:           cred,
 			Clock:                 x.clk,
 		})
@@ -1098,7 +1098,7 @@ func TestOption1_Control7_StrictJoinBlockedSendLateEntryGoAwayOverlapMultiViewer
 
 		// A late session handed to trySpawnSession after sealing is immediately
 		// closed and never admitted.
-		s, wel, derr := dialRelayNode(x.node, "guest")(context.Background(), conduit.Config{}, Hello(testAlloc, testInc))
+		s, wel, derr := dialRelayNode(x.node, "guest")(context.Background(), conduit.Config{}, Hello(testAlloc, testInc), nil)
 		if derr != nil {
 			t.Fatal(derr)
 		}
@@ -1134,7 +1134,7 @@ func TestOption1_Control7_StrictJoinBlockedSendLateEntryGoAwayOverlapMultiViewer
 			captureSourceOverride: mreg.sourceFor(1),
 			Guest:                 newPinnedGuest(x, cred),
 			Dial:                  dialRelayNode(x.node, "guest"),
-			Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation:           testInc,
 			Credentials:           cred,
 			Clock:                 x.clk,
 			Backoff:               zeroJitterBackoff(),
@@ -1210,7 +1210,7 @@ func TestOption1_Control7_StrictJoinBlockedSendLateEntryGoAwayOverlapMultiViewer
 			captureSourceOverride: mreg.sourceFor(1),
 			Guest:                 newPinnedGuest(x, cred),
 			Dial:                  dialRelayNode(x.node, "guest"),
-			Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation:           testInc,
 			Credentials:           cred,
 			Clock:                 x.clk,
 			Backoff:               zeroJitterBackoff(),
@@ -1257,7 +1257,7 @@ func TestOption1_Control7_StrictJoinBlockedSendLateEntryGoAwayOverlapMultiViewer
 			captureSourceOverride: mreg.sourceFor(2),
 			Guest:                 newPinnedGuest(x, cred),
 			Dial:                  dialRelayNode(x.node, "guest"),
-			Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation:           testInc,
 			Credentials:           cred,
 			Previous:              runner1,
 			Clock:                 x.clk,
@@ -1333,7 +1333,7 @@ func TestOption1_Control8_FreshDeliveryOnGen2FilteredRFB(t *testing.T) {
 		captureSourceOverride: mreg.sourceFor(1),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Clock:                 x.clk,
 		Backoff:               zeroJitterBackoff(),
@@ -1370,7 +1370,7 @@ func TestOption1_Control8_FreshDeliveryOnGen2FilteredRFB(t *testing.T) {
 		captureSourceOverride: mreg.sourceFor(2),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              runner1,
 		Clock:                 x.clk,
@@ -1424,7 +1424,7 @@ func TestSessionRunner_ConfigValidation(t *testing.T) {
 			captureSourceOverride: mreg.sourceFor(1),
 			Guest:                 newPinnedGuest(x, cred),
 			Dial:                  dialRelayNode(x.node, "guest"),
-			Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation:           testInc,
 			Credentials:           cred,
 			Clock:                 x.clk,
 		}
@@ -1436,10 +1436,11 @@ func TestSessionRunner_ConfigValidation(t *testing.T) {
 	}{
 		{"zero_gen_id", func(c *SessionRunnerConfig) { c.GenerationID = 0 }},
 		{"nil_guest", func(c *SessionRunnerConfig) { c.Guest = nil }},
-		{"nil_hello", func(c *SessionRunnerConfig) { c.Hello = nil }},
+		{"empty_incarnation", func(c *SessionRunnerConfig) { c.Incarnation = "" }},
+		{"empty_allocation", func(c *SessionRunnerConfig) { c.Guest.AllocationID = "" }},
 		{"nil_dial", func(c *SessionRunnerConfig) { c.Dial = nil; c.TransportDialer = nil }},
 		{"nil_source_and_registry", func(c *SessionRunnerConfig) { c.captureSourceOverride = nil; c.Registry = nil }},
-		{"nil_token_and_creds", func(c *SessionRunnerConfig) { c.LiveToken = nil; c.Credentials = nil }},
+		{"nil_credentials", func(c *SessionRunnerConfig) { c.Credentials = nil }},
 		{"neg_initial_delay", func(c *SessionRunnerConfig) { c.InitialCheckDelay = -time.Second }},
 		{"neg_max_interval", func(c *SessionRunnerConfig) { c.MaxCheckInterval = -time.Second }},
 		{"neg_max_retries", func(c *SessionRunnerConfig) { c.MaxRecoveryRetries = -1 }},
@@ -1517,7 +1518,7 @@ func TestSessionRunner_AtomicHandoffBeforeDuringAfterRotation(t *testing.T) {
 			captureSourceOverride: mreg.sourceFor(1),
 			Guest:                 newPinnedGuest(x, cred),
 			Dial:                  dialRelayNode(x.node, "guest"),
-			Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation:           testInc,
 			Credentials:           cred,
 			Clock:                 x.clk,
 			Backoff:               zeroJitterBackoff(),
@@ -1536,11 +1537,11 @@ func TestSessionRunner_AtomicHandoffBeforeDuringAfterRotation(t *testing.T) {
 			GenerationID:          2,
 			captureSourceOverride: mreg.sourceFor(2),
 			Guest:                 newPinnedGuest(x, cred),
-			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error) {
+			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
 				gen2Dials.Add(1)
-				return dialRelayNode(x.node, "guest")(ctx, cfg, hello)
+				return dialRelayNode(x.node, "guest")(ctx, cfg, hello, tok)
 			},
-			Hello:       func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation: testInc,
 			Credentials: cred,
 			Previous:    runner1,
 			Clock:       x.clk,
@@ -1617,7 +1618,7 @@ func TestSessionRunner_AtomicHandoffBeforeDuringAfterRotation(t *testing.T) {
 			captureSourceOverride: mreg.sourceFor(1),
 			Guest:                 newPinnedGuest(x, cred),
 			Dial:                  dialRelayNode(x.node, "guest"),
-			Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation:           testInc,
 			Credentials:           cred,
 			Clock:                 x.clk,
 		})
@@ -1633,11 +1634,11 @@ func TestSessionRunner_AtomicHandoffBeforeDuringAfterRotation(t *testing.T) {
 			GenerationID:          2,
 			captureSourceOverride: mreg.sourceFor(2),
 			Guest:                 newPinnedGuest(x, cred),
-			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error) {
+			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
 				gen2Dials.Add(1)
-				return dialRelayNode(x.node, "guest")(ctx, cfg, hello)
+				return dialRelayNode(x.node, "guest")(ctx, cfg, hello, tok)
 			},
-			Hello:       func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation: testInc,
 			Credentials: cred,
 			Previous:    runner1,
 			Clock:       x.clk,
@@ -1690,7 +1691,7 @@ func TestSessionRunner_AtomicHandoffPreconditionsAndFailedPreservesHandoff(t *te
 		captureSourceOverride: mreg.sourceFor(1),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Clock:                 x.clk,
 		Backoff:               zeroJitterBackoff(),
@@ -1709,13 +1710,23 @@ func TestSessionRunner_AtomicHandoffPreconditionsAndFailedPreservesHandoff(t *te
 	}
 
 	// Prepare a foreign settled runner from an unrelated chain.
+	foreignCred, err := NewCredentialCoordinatorWithClock(
+		WorkloadCredential{Token: []byte("foreign-tok-1"), Expiry: now.Add(10 * time.Minute)},
+		x.clk,
+		func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+			return WorkloadCredential{Token: []byte("foreign-tok-2"), Expiry: now.Add(20 * time.Minute)}, nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	foreign, err := NewSessionRunner(SessionRunnerConfig{
 		GenerationID:          1,
+		Incarnation:           testInc,
 		captureSourceOverride: mreg.sourceFor(1),
-		Guest:                 newPinnedGuest(x, cred),
+		Guest:                 newPinnedGuest(x, foreignCred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
-		LiveToken:             func() []byte { return []byte("foreign") },
+		Credentials:           foreignCred,
 		Clock:                 x.clk,
 	})
 	if err != nil {
@@ -1726,9 +1737,9 @@ func TestSessionRunner_AtomicHandoffPreconditionsAndFailedPreservesHandoff(t *te
 	}
 
 	var rejectedDials atomic.Int32
-	countingDial := func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error) {
+	countingDial := func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
 		rejectedDials.Add(1)
-		return dialRelayNode(x.node, "guest")(ctx, cfg, hello)
+		return dialRelayNode(x.node, "guest")(ctx, cfg, hello, tok)
 	}
 
 	// 1. Omitted (nil) predecessor after first start -> ErrCredentialHandoffRequired.
@@ -1737,7 +1748,7 @@ func TestSessionRunner_AtomicHandoffPreconditionsAndFailedPreservesHandoff(t *te
 		captureSourceOverride: mreg.sourceFor(2),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  countingDial,
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              nil,
 		Clock:                 x.clk,
@@ -1755,7 +1766,7 @@ func TestSessionRunner_AtomicHandoffPreconditionsAndFailedPreservesHandoff(t *te
 		captureSourceOverride: mreg.sourceFor(2),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  countingDial,
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              foreign,
 		Clock:                 x.clk,
@@ -1773,7 +1784,7 @@ func TestSessionRunner_AtomicHandoffPreconditionsAndFailedPreservesHandoff(t *te
 		captureSourceOverride: mreg.sourceFor(1),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  countingDial,
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              runner1,
 		Clock:                 x.clk,
@@ -1791,7 +1802,7 @@ func TestSessionRunner_AtomicHandoffPreconditionsAndFailedPreservesHandoff(t *te
 		captureSourceOverride: mreg.sourceFor(2),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  countingDial,
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              runner1,
 		Clock:                 x.clk,
@@ -1818,7 +1829,7 @@ func TestSessionRunner_AtomicHandoffPreconditionsAndFailedPreservesHandoff(t *te
 		captureSourceOverride: mreg.sourceFor(2),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              runner1,
 		Clock:                 x.clk,
@@ -1856,7 +1867,7 @@ func TestSessionRunner_AtomicHandoffPreconditionsAndFailedPreservesHandoff(t *te
 		captureSourceOverride: mreg.sourceFor(3),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  countingDial,
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              runner1,
 		Clock:                 x.clk,
@@ -1876,7 +1887,7 @@ func TestSessionRunner_AtomicHandoffPreconditionsAndFailedPreservesHandoff(t *te
 		captureSourceOverride: mreg.sourceFor(3),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              runner2,
 		Clock:                 x.clk,
@@ -1917,7 +1928,7 @@ func TestSessionRunner_AtomicHandoffTwoContenderRace(t *testing.T) {
 		captureSourceOverride: mreg.sourceFor(1),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Clock:                 x.clk,
 		Backoff:               zeroJitterBackoff(),
@@ -1941,11 +1952,11 @@ func TestSessionRunner_AtomicHandoffTwoContenderRace(t *testing.T) {
 			GenerationID:          2,
 			captureSourceOverride: mreg.sourceFor(2),
 			Guest:                 newPinnedGuest(x, cred),
-			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error) {
+			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
 				dials.Add(1)
-				return dialRelayNode(x.node, "guest")(ctx, cfg, hello)
+				return dialRelayNode(x.node, "guest")(ctx, cfg, hello, tok)
 			},
-			Hello:       func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+			Incarnation: testInc,
 			Credentials: cred,
 			Previous:    runner1,
 			Clock:       x.clk,
@@ -2030,7 +2041,7 @@ func TestSessionRunner_RotateAfterJoinRejectsRepeatStaleForeignAndNeverStarted(t
 		captureSourceOverride: mreg.sourceFor(1),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Clock:                 x.clk,
 	})
@@ -2053,7 +2064,7 @@ func TestSessionRunner_RotateAfterJoinRejectsRepeatStaleForeignAndNeverStarted(t
 		captureSourceOverride: mreg.sourceFor(1),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Clock:                 x.clk,
 		Backoff:               zeroJitterBackoff(),
@@ -2080,7 +2091,7 @@ func TestSessionRunner_RotateAfterJoinRejectsRepeatStaleForeignAndNeverStarted(t
 		captureSourceOverride: mreg.sourceFor(2),
 		Guest:                 newPinnedGuest(x, cred),
 		Dial:                  dialRelayNode(x.node, "guest"),
-		Hello:                 func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Incarnation:           testInc,
 		Credentials:           cred,
 		Previous:              runner1,
 		Clock:                 x.clk,
@@ -2104,4 +2115,928 @@ func TestSessionRunner_RotateAfterJoinRejectsRepeatStaleForeignAndNeverStarted(t
 	if calls.Load() != 1 {
 		t.Fatalf("refresh calls = %d, want 1", calls.Load())
 	}
+}
+
+// Item 1: Single-bind Guest enforcement — concurrent constructor contenders
+// synchronize before any mutable Guest access (exact 1 winner), failed
+// constructors leave Guest untouched, sequential reuse while live or after Stop
+// is rejected, and retirement + successor publication yields 0 dials via old Guest.
+func TestSessionRunner_SingleBindGuestEnforcement(t *testing.T) {
+	x := newWorld(t)
+	now := x.clk.Now()
+	cred, err := NewCredentialCoordinatorWithClock(
+		WorkloadCredential{Token: []byte("tok-sb-1"), Expiry: now.Add(10 * time.Minute)},
+		x.clk,
+		func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+			return WorkloadCredential{Token: []byte("tok-sb-2"), Expiry: now.Add(20 * time.Minute)}, nil
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mreg := newMemCaptureRegistry()
+	cap1 := newCaptureServer(t)
+	mreg.publish(1, cap1)
+
+	// 1. Failed constructors leave Guest unbound and untouched.
+	sharedGuest := newPinnedGuest(x, cred)
+	if _, err := NewSessionRunner(SessionRunnerConfig{
+		GenerationID:          0, // invalid
+		Incarnation:           testInc,
+		captureSourceOverride: mreg.sourceFor(1),
+		Guest:                 sharedGuest,
+		Dial:                  dialRelayNode(x.node, "guest"),
+		Credentials:           cred,
+		Clock:                 x.clk,
+	}); !errors.Is(err, ErrRunnerInvalidConfig) {
+		t.Fatalf("invalid genID constructor = %v, want ErrRunnerInvalidConfig", err)
+	}
+	if sharedGuest.CaptureSource != nil {
+		t.Fatal("failed constructor mutated Guest.CaptureSource")
+	}
+
+	// 2. Concurrent constructor contenders on the same Guest -> exact 1 winner.
+	const contenders = 4
+	ready := make(chan struct{}, contenders)
+	goGate := make(chan struct{})
+	type res struct {
+		r   *SessionRunner
+		err error
+	}
+	resCh := make(chan res, contenders)
+	for i := 0; i < contenders; i++ {
+		go func() {
+			ready <- struct{}{}
+			<-goGate
+			r, rerr := NewSessionRunner(SessionRunnerConfig{
+				GenerationID:          1,
+				Incarnation:           testInc,
+				captureSourceOverride: mreg.sourceFor(1),
+				Guest:                 sharedGuest,
+				Dial:                  dialRelayNode(x.node, "guest"),
+				Credentials:           cred,
+				Clock:                 x.clk,
+				Backoff:               zeroJitterBackoff(),
+			})
+			resCh <- res{r: r, err: rerr}
+		}()
+	}
+	for i := 0; i < contenders; i++ {
+		<-ready
+	}
+	close(goGate)
+
+	var winner *SessionRunner
+	var rejected int
+	for i := 0; i < contenders; i++ {
+		got := <-resCh
+		if got.err == nil {
+			if winner != nil {
+				t.Fatal("more than one concurrent constructor bound the same Guest")
+			}
+			winner = got.r
+		} else {
+			if !errors.Is(got.err, ErrGuestAlreadyBound) {
+				t.Fatalf("losing constructor err = %v, want ErrGuestAlreadyBound", got.err)
+			}
+			rejected++
+		}
+	}
+	if winner == nil || rejected != contenders-1 {
+		t.Fatalf("winner=%v rejected=%d, want 1 winner and %d rejected", winner != nil, rejected, contenders-1)
+	}
+
+	// 3. Sequential reuse while live -> ErrGuestAlreadyBound; failed constructor
+	// with invalid config leaves existing binding untouched.
+	if err := winner.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewSessionRunner(SessionRunnerConfig{
+		GenerationID:          2,
+		Incarnation:           testInc,
+		captureSourceOverride: mreg.sourceFor(2),
+		Guest:                 sharedGuest,
+		Dial:                  dialRelayNode(x.node, "guest"),
+		Credentials:           cred,
+		Clock:                 x.clk,
+	}); !errors.Is(err, ErrGuestAlreadyBound) {
+		t.Fatalf("reuse while live = %v, want ErrGuestAlreadyBound", err)
+	}
+
+	// 4. Stop does NOT reset binding; retiring gen-1 + publishing gen-2 yields
+	// 0 dials to gen-2 through the old Guest.
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	mreg.retire(1)
+	if err := winner.Stop(stopCtx); err != nil {
+		t.Fatal(err)
+	}
+	cap2 := newCaptureServer(t)
+	mreg.publish(2, cap2)
+
+	if _, err := NewSessionRunner(SessionRunnerConfig{
+		GenerationID:          2,
+		Incarnation:           testInc,
+		captureSourceOverride: mreg.sourceFor(2),
+		Guest:                 sharedGuest,
+		Dial:                  dialRelayNode(x.node, "guest"),
+		Credentials:           cred,
+		Previous:              winner,
+		Clock:                 x.clk,
+	}); !errors.Is(err, ErrGuestAlreadyBound) {
+		t.Fatalf("reuse after Stop = %v, want ErrGuestAlreadyBound", err)
+	}
+	if _, _, err := sharedGuest.CaptureSource.Acquire(context.Background()); !errors.Is(err, ErrCaptureUnavailable) {
+		t.Fatalf("old Guest.CaptureSource.Acquire after gen-2 publish = %v, want ErrCaptureUnavailable", err)
+	}
+	if cap2.dials.Load() != 0 {
+		t.Fatalf("gen-2 dialed %d times through old Guest, want 0", cap2.dials.Load())
+	}
+}
+
+// Item 2: Mandatory single Credentials authority, fresh runner-owned Hello per
+// dial, unified Guest.CredentialExpiry, and SEC-3 independent copy & strictly
+// future expiry checks on the agreed clock (with zero credential/token dumps).
+func TestSessionRunner_SingleCredentialsAuthorityFreshHelloAndSEC3(t *testing.T) {
+	t.Run("NilCredentialsRejectedEvenWithSettledPrevious", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-1"), Expiry: now.Add(10 * time.Minute)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-2"), Expiry: now.Add(20 * time.Minute)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		runner1, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial:                  dialRelayNode(x.node, "guest"),
+			Credentials:           cred,
+			Clock:                 x.clk,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner1.Stop(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          2,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(2),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial:                  dialRelayNode(x.node, "guest"),
+			Credentials:           nil,
+			Previous:              runner1,
+			Clock:                 x.clk,
+		}); !errors.Is(err, ErrRunnerInvalidConfig) {
+			t.Fatalf("nil Credentials with settled Previous = %v, want ErrRunnerInvalidConfig", err)
+		}
+	})
+
+	t.Run("FreshHelloRedialRefreshAuthAndGuestExpiryFollowRotatedCredential", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		exp1 := now.Add(10 * time.Minute)
+		exp2 := now.Add(25 * time.Minute)
+		tok1 := []byte("tok-chain-gen1")
+		tok2 := []byte("tok-chain-gen2")
+
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: tok1, Expiry: exp1},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: tok2, Expiry: exp2}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		cap1 := newCaptureServer(t)
+		mreg.publish(1, cap1)
+
+		var mu sync.Mutex
+		var dialTokens [][]byte
+		var dialHellos []*conduitv1.Hello
+		var refreshTokens [][]byte
+		refreshCh := make(chan struct{}, 8)
+		welCh := make(chan *conduitv1.Welcome, 8)
+		baseDial := dialRelayNode(x.node, "guest")
+
+		mkDial := func() SessionDialFunc {
+			return func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				mu.Lock()
+				dialTokens = append(dialTokens, append([]byte(nil), tok...))
+				dialHellos = append(dialHellos, hello)
+				mu.Unlock()
+				ls, w, derr := baseDial(ctx, cfg, hello, tok)
+				if derr != nil {
+					return nil, nil, derr
+				}
+				return &tokenCapturingSession{
+					LocalSession: ls,
+					onRefresh: func(c []byte) {
+						mu.Lock()
+						refreshTokens = append(refreshTokens, append([]byte(nil), c...))
+						mu.Unlock()
+						refreshCh <- struct{}{}
+					},
+				}, w, nil
+			}
+		}
+
+		// Gen-1: initial dial + Guest.CredentialExpiry reflects tok1/exp1.
+		g1 := newPinnedGuest(x, cred)
+		g1.CredentialExpiry = func() time.Time { return time.Time{} } // must be overwritten by constructor
+		runner1, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 g1,
+			Dial:                  mkDial(),
+			Credentials:           cred,
+			Clock:                 x.clk,
+			Backoff:               zeroJitterBackoff(),
+			OnSession: func(_ context.Context, _ conduit.LocalSession, w *conduitv1.Welcome) {
+				welCh <- w
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !g1.CredentialExpiry().Equal(exp1) {
+			t.Fatal("g1.CredentialExpiry did not match initial credential expiry")
+		}
+		if err := runner1.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		_ = relaytest.Wait(t, welCh, "gen-1 welcome")
+
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := runner1.Stop(stopCtx); err != nil {
+			t.Fatal(err)
+		}
+		if err := cred.RotateAfterJoin(context.Background(), runner1); err != nil {
+			t.Fatal(err)
+		}
+
+		// Gen-2: initial dial, redial, periodic RefreshAuth, and Guest.CredentialExpiry
+		// all reflect rotated tok2/exp2 with fresh Hello per dial.
+		g2 := newPinnedGuest(x, cred)
+		runner2, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          2,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(2),
+			Guest:                 g2,
+			Dial:                  mkDial(),
+			Credentials:           cred,
+			Previous:              runner1,
+			Clock:                 x.clk,
+			Backoff:               zeroJitterBackoff(),
+			InitialCheckDelay:     2 * time.Second,
+			OnSession: func(_ context.Context, _ conduit.LocalSession, w *conduitv1.Welcome) {
+				welCh <- w
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !g2.CredentialExpiry().Equal(exp2) {
+			t.Fatal("g2.CredentialExpiry did not match rotated credential expiry")
+		}
+		if err := runner2.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = runner2.Stop(stopCtx) }()
+		wel2a := relaytest.Wait(t, welCh, "gen-2 initial welcome")
+
+		// Trigger periodic RefreshAuth on gen-2.
+		if !x.clk.WaitForTimer(5*time.Second, x.clk.Now().Add(2*time.Second)) {
+			t.Fatal("gen-2 initial check timer not armed")
+		}
+		x.clk.Advance(2 * time.Second)
+		relaytest.Wait(t, refreshCh, "gen-2 periodic RefreshAuth")
+
+		// Force a redial on gen-2 and confirm fresh Hello + tok2.
+		rs2a, _, ok := x.node.Relay.Local(context.Background(), wel2a.GetSessionId())
+		if !ok {
+			t.Fatal("relay missing gen-2 session A")
+		}
+		if err := rs2a.CloseWithCode(conduit.CloseUnauthenticated, "redial"); err != nil {
+			t.Fatal(err)
+		}
+		_ = relaytest.Wait(t, welCh, "gen-2 redial welcome")
+
+		mu.Lock()
+		gotDialCount := len(dialTokens)
+		gen1Matches := gotDialCount >= 1 && bytes.Equal(dialTokens[0], tok1)
+		gen2InitMatches := gotDialCount >= 2 && bytes.Equal(dialTokens[1], tok2)
+		gen2RedialMatches := gotDialCount >= 3 && bytes.Equal(dialTokens[2], tok2)
+		freshHellos := len(dialHellos) >= 3 && dialHellos[0] != dialHellos[1] && dialHellos[1] != dialHellos[2]
+		helloValid := freshHellos && dialHellos[2].GetPrincipalId() == testAlloc &&
+			dialHellos[2].GetCapabilities().GetEndpointIncarnation() == testInc
+		refreshMatches := len(refreshTokens) >= 1 && bytes.Equal(refreshTokens[0], tok2)
+		mu.Unlock()
+
+		if !gen1Matches || !gen2InitMatches || !gen2RedialMatches {
+			t.Fatal("dial tokens did not reflect expected generation credentials")
+		}
+		if !freshHellos || !helloValid {
+			t.Fatal("runner did not construct fresh valid runner-owned Hello per dial")
+		}
+		if !refreshMatches {
+			t.Fatal("periodic RefreshAuth did not carry rotated credential")
+		}
+	})
+
+	t.Run("SEC3_MutatedInputUnchangedAndNonFutureExpiryRejected", func(t *testing.T) {
+		const secretOld = "sec3-old-secret-token-never-log"
+		const secretNew = "sec3-new-secret-token-never-log"
+
+		cases := []struct {
+			name string
+			fn   func(now time.Time) CredentialRefreshFunc
+		}{
+			{
+				name: "callback_mutates_input_and_returns_unchanged_token",
+				fn: func(now time.Time) CredentialRefreshFunc {
+					return func(_ context.Context, in []byte) (WorkloadCredential, error) {
+						orig := append([]byte(nil), in...)
+						if len(in) > 0 {
+							in[0] ^= 0xff // mutate caller-provided input slice in place
+						}
+						return WorkloadCredential{Token: orig, Expiry: now.Add(10 * time.Minute)}, nil
+					}
+				},
+			},
+			{
+				name: "expired_expiry_on_agreed_clock",
+				fn: func(now time.Time) CredentialRefreshFunc {
+					return func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+						return WorkloadCredential{Token: []byte(secretNew), Expiry: now.Add(-time.Second)}, nil
+					}
+				},
+			},
+			{
+				name: "equal_to_now_expiry_on_agreed_clock",
+				fn: func(now time.Time) CredentialRefreshFunc {
+					return func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+						return WorkloadCredential{Token: []byte(secretNew), Expiry: now}, nil
+					}
+				},
+			},
+		}
+
+		x := newWorld(t)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				now := x.clk.Now()
+				cred, err := NewCredentialCoordinatorWithClock(
+					WorkloadCredential{Token: []byte(secretOld), Expiry: now.Add(10 * time.Minute)},
+					x.clk,
+					tc.fn(now),
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mreg := newMemCaptureRegistry()
+				runner1, err := NewSessionRunner(SessionRunnerConfig{
+					GenerationID:          1,
+					Incarnation:           testInc,
+					captureSourceOverride: mreg.sourceFor(1),
+					Guest:                 newPinnedGuest(x, cred),
+					Dial:                  dialRelayNode(x.node, "guest"),
+					Credentials:           cred,
+					Clock:                 x.clk,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := runner1.Start(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := runner1.Stop(stopCtx); err != nil {
+					t.Fatal(err)
+				}
+
+				rotErr := cred.RotateAfterJoin(context.Background(), runner1)
+				if !errors.Is(rotErr, ErrCredentialRotationUnrecoverable) {
+					t.Fatal("expected ErrCredentialRotationUnrecoverable")
+				}
+				if strings.Contains(rotErr.Error(), secretOld) || strings.Contains(rotErr.Error(), secretNew) {
+					t.Fatal("rotation error leaked secret token material")
+				}
+				if !cred.Unrecoverable() || cred.LiveToken() != nil || !cred.Expiry().IsZero() {
+					t.Fatal("coordinator did not fail closed with wiped credential")
+				}
+			})
+		}
+	})
+}
+
+type tokenCapturingSession struct {
+	conduit.LocalSession
+	onRefresh func(cred []byte)
+}
+
+func (s *tokenCapturingSession) RefreshAuth(credential []byte, streamID uint32) error {
+	if streamID != 0 || len(credential) == 0 {
+		return s.LocalSession.RefreshAuth(credential, streamID)
+	}
+	select {
+	case <-s.Done():
+		return conduit.ErrSessionClosed
+	default:
+	}
+	if s.onRefresh != nil {
+		s.onRefresh(credential)
+	}
+	return nil
+}
+
+// Item 3: Independently kill both R2 surviving mutants — (1) owner theft via
+// Previous: nil while original owner is live & unrotated, and (2) dial-error
+// retry cap bounded at 1 initial + 5 retries (6 total dials).
+func TestSessionRunner_KillsR2Mutants_OwnerTheftAndDialErrorCap(t *testing.T) {
+	t.Run("OwnerTheftBlockedWhileOriginalLiveAndUnrotated", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-orig-1"), Expiry: now.Add(10 * time.Minute)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-orig-2"), Expiry: now.Add(20 * time.Minute)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		wel1Ch := make(chan *conduitv1.Welcome, 2)
+		runner1, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial:                  dialRelayNode(x.node, "guest"),
+			Credentials:           cred,
+			Clock:                 x.clk,
+			Backoff:               zeroJitterBackoff(),
+			OnSession: func(_ context.Context, _ conduit.LocalSession, w *conduitv1.Welcome) {
+				wel1Ch <- w
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner1.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		_ = relaytest.Wait(t, wel1Ch, "original owner welcome")
+
+		// Attempt owner theft with Previous: nil while runner1 is live and unrotated.
+		var thiefDials atomic.Int32
+		thief, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          2,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(2),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				thiefDials.Add(1)
+				return dialRelayNode(x.node, "guest")(ctx, cfg, hello, tok)
+			},
+			Credentials: cred,
+			Previous:    nil,
+			Clock:       x.clk,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := thief.Start(context.Background()); !errors.Is(err, ErrCredentialHandoffRequired) {
+			t.Fatalf("thief.Start while live owner unrotated = %v, want ErrCredentialHandoffRequired", err)
+		}
+		if thiefDials.Load() != 0 {
+			t.Fatalf("thief dialed %d times, want 0", thiefDials.Load())
+		}
+
+		// Original owner still holds ownership and can retire + rotate cleanly.
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := runner1.Stop(stopCtx); err != nil {
+			t.Fatal(err)
+		}
+		if err := cred.RotateAfterJoin(context.Background(), runner1); err != nil {
+			t.Fatalf("original owner RotateAfterJoin after blocked theft: %v", err)
+		}
+	})
+
+	t.Run("AlwaysFailingDialBoundedAt1InitialPlus5Retries", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-dialerr-1"), Expiry: now.Add(10 * time.Minute)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-dialerr-2"), Expiry: now.Add(20 * time.Minute)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		var dialAttempts atomic.Int32
+		var failNotifications atomic.Int32
+		failCh := make(chan error, 4)
+
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				dialAttempts.Add(1)
+				return nil, nil, errors.New("dial unreachable")
+			},
+			Credentials:        cred,
+			Clock:              x.clk,
+			Backoff:            zeroJitterBackoff(),
+			MaxRecoveryRetries: DefaultMaxRecoveryRetries,
+			OnFailure: func(err error) {
+				failNotifications.Add(1)
+				failCh <- err
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+
+		termErr := relaytest.Wait(t, failCh, "dial-error retry exhaustion")
+		if !errors.Is(termErr, ErrRunnerRetryExhausted) {
+			t.Fatalf("terminal error = %v, want ErrRunnerRetryExhausted", termErr)
+		}
+		if !errors.Is(runner.Err(), ErrRunnerRetryExhausted) {
+			t.Fatalf("runner.Err() = %v, want ErrRunnerRetryExhausted", runner.Err())
+		}
+		x.clk.Advance(10 * time.Minute)
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := runner.Stop(stopCtx); err != nil {
+			t.Fatalf("runner.Stop after dial exhaustion: %v", err)
+		}
+		if !runner.IsSettled() {
+			t.Fatal("runner not settled after Stop")
+		}
+		if got := dialAttempts.Load(); got != int32(DefaultMaxRecoveryRetries+1) {
+			t.Fatalf("dialAttempts = %d, want %d (1 initial + 5 retries)", got, DefaultMaxRecoveryRetries+1)
+		}
+		if got := failNotifications.Load(); got != 1 {
+			t.Fatalf("failNotifications = %d, want 1", got)
+		}
+	})
+}
+
+// syntheticSession is a deterministic LocalSession double for GoAway budget,
+// late draining Done, and parent-context cancellation tests.
+type syntheticSession struct {
+	conduit.LocalSession
+	goAwayCh  chan struct{}
+	goAwayOne sync.Once
+	doneCh    chan struct{}
+	doneOne   sync.Once
+	closed    atomic.Bool
+}
+
+func newSyntheticSession() *syntheticSession {
+	return &syntheticSession{
+		goAwayCh: make(chan struct{}),
+		doneCh:   make(chan struct{}),
+	}
+}
+
+func (s *syntheticSession) triggerGoAway()                  { s.goAwayOne.Do(func() { close(s.goAwayCh) }) }
+func (s *syntheticSession) finishDrain()                    { s.doneOne.Do(func() { close(s.doneCh) }) }
+func (s *syntheticSession) GoAwayReceived() <-chan struct{} { return s.goAwayCh }
+func (s *syntheticSession) Done() <-chan struct{}           { return s.doneCh }
+func (s *syntheticSession) Err() error                      { return conduit.ErrSessionClosed }
+func (s *syntheticSession) RefreshAuth(_ []byte, _ uint32) error {
+	select {
+	case <-s.doneCh:
+		return conduit.ErrSessionClosed
+	default:
+		return nil
+	}
+}
+func (s *syntheticSession) Close() error {
+	s.closed.Store(true)
+	s.finishDrain()
+	return nil
+}
+
+// Item 4: Planned GoAway drains share the same 5-replacement per-generation
+// budget (1 initial + 5 replacements), late Done on draining sessions never
+// double-charges, mixed dial failures + drains share the budget, and the 6th
+// required replacement terminates Watch and closes active + draining sessions.
+func TestSessionRunner_PlannedGoAwayBudgetAndNoDoubleCharge(t *testing.T) {
+	t.Run("FivePlannedGoAwaysWithLateDrainingDoneZeroDoubleCharge", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-ga-1"), Expiry: now.Add(24 * time.Hour)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-ga-2"), Expiry: now.Add(48 * time.Hour)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		var dialCount atomic.Int32
+		sessCh := make(chan *syntheticSession, 16)
+		failCh := make(chan error, 1)
+
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				dialCount.Add(1)
+				s := newSyntheticSession()
+				sessCh <- s
+				return s, &conduitv1.Welcome{SessionId: "syn", ConnectionEpoch: int64(dialCount.Load())}, nil
+			},
+			Credentials:        cred,
+			Clock:              x.clk,
+			Backoff:            zeroJitterBackoff(),
+			MaxRecoveryRetries: DefaultMaxRecoveryRetries,
+			OnFailure:          func(err error) { failCh <- err },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+
+		// Initial session + 5 planned GoAway replacements (6 total sessions).
+		sessions := make([]*syntheticSession, 0, DefaultMaxRecoveryRetries+1)
+		cur := relaytest.Wait(t, sessCh, "initial session")
+		sessions = append(sessions, cur)
+
+		for i := 0; i < DefaultMaxRecoveryRetries; i++ {
+			// Advance clock beyond BackoffResetLive to prove elapsed time never resets budget.
+			x.clk.Advance(90 * time.Second)
+			draining := cur
+			draining.triggerGoAway()
+			next := relaytest.Wait(t, sessCh, "replacement session after GoAway")
+			sessions = append(sessions, next)
+			// Close early draining sessions late (while keeping the last one still draining
+			// across exhaustion to verify terminal closure closes draining sessions too).
+			if i < DefaultMaxRecoveryRetries-1 {
+				draining.finishDrain()
+			}
+			cur = next
+		}
+
+		// 6th required replacement -> terminal exhaustion, closes active AND still-draining sessions.
+		cur.triggerGoAway()
+		termErr := relaytest.Wait(t, failCh, "6th GoAway exhaustion")
+		if !errors.Is(termErr, ErrRunnerRetryExhausted) {
+			t.Fatalf("terminal error = %v, want ErrRunnerRetryExhausted", termErr)
+		}
+
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := runner.Stop(stopCtx); err != nil {
+			t.Fatalf("runner.Stop: %v", err)
+		}
+		if got := dialCount.Load(); got != int32(DefaultMaxRecoveryRetries+1) {
+			t.Fatalf("dialCount = %d, want %d (zero double-charge on late Done)", got, DefaultMaxRecoveryRetries+1)
+		}
+		for i, s := range sessions {
+			select {
+			case <-s.Done():
+			default:
+				t.Fatalf("session %d was not closed on terminal exhaustion", i)
+			}
+		}
+	})
+
+	t.Run("MixedDialFailuresAndPlannedGoAwaysShareBudget", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-mix-1"), Expiry: now.Add(24 * time.Hour)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-mix-2"), Expiry: now.Add(48 * time.Hour)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		var dialCount atomic.Int32
+		sessCh := make(chan *syntheticSession, 16)
+		failCh := make(chan error, 1)
+
+		// Dial 1: fail (retry 1)
+		// Dial 2: succeed (sess A) -> GoAway (retry 2)
+		// Dial 3: fail (retry 3)
+		// Dial 4: succeed (sess B) -> GoAway (retry 4)
+		// Dial 5: succeed (sess C) -> GoAway (retry 5)
+		// Dial 6: succeed (sess D) -> GoAway (retry 6 > 5 -> exhausted!)
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				n := dialCount.Add(1)
+				if n == 1 || n == 3 {
+					return nil, nil, errors.New("transient dial error")
+				}
+				s := newSyntheticSession()
+				sessCh <- s
+				return s, &conduitv1.Welcome{SessionId: "mix", ConnectionEpoch: int64(n)}, nil
+			},
+			Credentials:        cred,
+			Clock:              x.clk,
+			Backoff:            zeroJitterBackoff(),
+			MaxRecoveryRetries: DefaultMaxRecoveryRetries,
+			OnFailure:          func(err error) { failCh <- err },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+
+		var live []*syntheticSession
+		for i := 0; i < 4; i++ {
+			s := relaytest.Wait(t, sessCh, "mixed session")
+			live = append(live, s)
+			s.triggerGoAway()
+		}
+
+		termErr := relaytest.Wait(t, failCh, "mixed budget exhaustion")
+		if !errors.Is(termErr, ErrRunnerRetryExhausted) {
+			t.Fatalf("terminal error = %v, want ErrRunnerRetryExhausted", termErr)
+		}
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := runner.Stop(stopCtx); err != nil {
+			t.Fatal(err)
+		}
+		if got := dialCount.Load(); got != int32(DefaultMaxRecoveryRetries+1) {
+			t.Fatalf("mixed dialCount = %d, want %d", got, DefaultMaxRecoveryRetries+1)
+		}
+		for i, s := range live {
+			select {
+			case <-s.Done():
+			default:
+				t.Fatalf("mixed session %d not closed on exhaustion", i)
+			}
+		}
+	})
+}
+
+// Item 5 (SEC-2): Parent-context cancellation seals the runner, closes both
+// active and draining sessions, rejects late dial completions, and joins
+// boundedly under concurrent Stop().
+func TestSessionRunner_SEC2_ParentContextCancelClosesSessionsAndBoundedJoin(t *testing.T) {
+	t.Run("ParentCancelClosesActiveAndDrainingWithConcurrentStop", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-sec2-1"), Expiry: now.Add(10 * time.Minute)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-sec2-2"), Expiry: now.Add(20 * time.Minute)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		sessCh := make(chan *syntheticSession, 4)
+
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				s := newSyntheticSession()
+				sessCh <- s
+				return s, &conduitv1.Welcome{SessionId: "sec2", ConnectionEpoch: 1}, nil
+			},
+			Credentials: cred,
+			Clock:       x.clk,
+			Backoff:     zeroJitterBackoff(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		parentCtx, cancelParent := context.WithCancel(context.Background())
+		if err := runner.Start(parentCtx); err != nil {
+			t.Fatal(err)
+		}
+		draining := relaytest.Wait(t, sessCh, "draining session")
+		draining.triggerGoAway()
+		active := relaytest.Wait(t, sessCh, "active replacement session")
+
+		// Cancel parentCtx concurrently with bounded Stop.
+		stopErrCh := make(chan error, 1)
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelStop()
+		go func() {
+			stopErrCh <- runner.Stop(stopCtx)
+		}()
+		cancelParent()
+
+		if err := <-stopErrCh; err != nil {
+			t.Fatalf("concurrent Stop during parent cancel: %v", err)
+		}
+		if !runner.IsSettled() {
+			t.Fatal("runner not settled after concurrent parent cancel and Stop")
+		}
+		relaytest.Wait(t, draining.Done(), "draining session closed on parent cancel")
+		relaytest.Wait(t, active.Done(), "active session closed on parent cancel")
+	})
+
+	t.Run("ParentCancelClosesLateDialWithoutSpawning", func(t *testing.T) {
+		x := newWorld(t)
+		now := x.clk.Now()
+		cred, err := NewCredentialCoordinatorWithClock(
+			WorkloadCredential{Token: []byte("tok-late-1"), Expiry: now.Add(10 * time.Minute)},
+			x.clk,
+			func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+				return WorkloadCredential{Token: []byte("tok-late-2"), Expiry: now.Add(20 * time.Minute)}, nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mreg := newMemCaptureRegistry()
+		inDial := make(chan struct{})
+		releaseDial := make(chan struct{})
+		lateSess := newSyntheticSession()
+		var spawned atomic.Bool
+
+		runner, err := NewSessionRunner(SessionRunnerConfig{
+			GenerationID:          1,
+			Incarnation:           testInc,
+			captureSourceOverride: mreg.sourceFor(1),
+			Guest:                 newPinnedGuest(x, cred),
+			Dial: func(_ context.Context, _ conduit.Config, _ *conduitv1.Hello, _ []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+				close(inDial)
+				<-releaseDial
+				return lateSess, &conduitv1.Welcome{SessionId: "late", ConnectionEpoch: 1}, nil
+			},
+			Credentials: cred,
+			Clock:       x.clk,
+			OnSession: func(_ context.Context, _ conduit.LocalSession, _ *conduitv1.Welcome) {
+				spawned.Store(true)
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		parentCtx, cancelParent := context.WithCancel(context.Background())
+		if err := runner.Start(parentCtx); err != nil {
+			t.Fatal(err)
+		}
+		relaytest.Wait(t, inDial, "entered dial")
+		cancelParent()
+		close(releaseDial)
+
+		relaytest.Wait(t, lateSess.Done(), "late dial session closed immediately")
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelStop()
+		if err := runner.Stop(stopCtx); err != nil {
+			t.Fatalf("Stop after late dial cancel: %v", err)
+		}
+		if spawned.Load() {
+			t.Fatal("OnSession spawned for late dial after parentCtx cancellation")
+		}
+	})
 }

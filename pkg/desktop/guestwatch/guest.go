@@ -61,6 +61,10 @@ var ErrUntracked = errors.New("guestwatch: renewal for a stream that is not open
 // workload credential.
 var ErrNoCredential = errors.New("guestwatch: guest credential expired")
 
+// ErrGuestAlreadyBound refuses binding a Guest that is already owned by a
+// SessionRunner.
+var ErrGuestAlreadyBound = errors.New("guestwatch: guest already bound to a session runner")
+
 // Guest serves the watch streams of one desktop guest session.
 type Guest struct {
 	// AllocationID and ProjectID are the guest's own identity (the desktop
@@ -99,8 +103,9 @@ type Guest struct {
 	// Logger receives diagnostics (default slog.Default()).
 	Logger *slog.Logger
 
-	mu      sync.Mutex
-	streams map[streamKey]*watchStream
+	mu          sync.Mutex
+	streams     map[streamKey]*watchStream
+	runnerBound atomic.Bool
 
 	// Unexported test hooks (nil in production) for deterministic barrier tests.
 	onBeforeAccept                 func()
@@ -125,6 +130,13 @@ type watchStream struct {
 	timer      clock.Timer
 	gate       *gate
 	lease      CaptureLease
+}
+
+// claimForRunner atomically claims g for exclusive single-bind ownership by
+// one SessionRunner before any runner-owned fields are written. Once claimed,
+// the binding is never reset. Standalone Guest use never calls this.
+func (g *Guest) claimForRunner() bool {
+	return g.runnerBound.CompareAndSwap(false, true)
 }
 
 func (g *Guest) clk() clock.Clock {

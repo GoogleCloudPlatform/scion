@@ -55,8 +55,10 @@ var (
 	ErrCredentialGenerationOrder       = errors.New("guestwatch: successor generation id must exceed current owner")
 )
 
-// SessionDialFunc establishes one Conduit LocalSession for the guest.
-type SessionDialFunc func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error)
+// SessionDialFunc establishes one Conduit LocalSession for the guest using the
+// fresh runner-owned Hello and the current workload token fetched from
+// CredentialCoordinator after ownership acquisition.
+type SessionDialFunc func(ctx context.Context, cfg conduit.Config, hello *conduitv1.Hello, token []byte) (conduit.LocalSession, *conduitv1.Welcome, error)
 
 // WorkloadCredential holds the guest's current workload token and its
 // Hub-reported expiry.
@@ -81,6 +83,8 @@ type CredentialRefreshFunc func(ctx context.Context, currentToken []byte) (Workl
 // CredentialCoordinator per workload credential chain across generation
 // transitions.
 type CredentialCoordinator struct {
+	clk clock.Clock
+
 	mu            sync.Mutex
 	cred          WorkloadCredential
 	owner         *SessionRunner
@@ -92,12 +96,22 @@ type CredentialCoordinator struct {
 }
 
 // NewCredentialCoordinator creates a coordinator seeded with an initial
-// workload credential and HTTP refresh callback.
+// workload credential and HTTP refresh callback using real time.
 func NewCredentialCoordinator(initial WorkloadCredential, refresh CredentialRefreshFunc) (*CredentialCoordinator, error) {
+	return NewCredentialCoordinatorWithClock(initial, nil, refresh)
+}
+
+// NewCredentialCoordinatorWithClock creates a coordinator using clk (nil =
+// clock.Real) to validate strictly future credential expiry on rotation.
+func NewCredentialCoordinatorWithClock(initial WorkloadCredential, clk clock.Clock, refresh CredentialRefreshFunc) (*CredentialCoordinator, error) {
 	if len(initial.Token) == 0 || initial.Expiry.IsZero() || refresh == nil {
 		return nil, ErrRunnerInvalidConfig
 	}
+	if clk == nil {
+		clk = clock.Real()
+	}
 	return &CredentialCoordinator{
+		clk: clk,
 		cred: WorkloadCredential{
 			Token:  append([]byte(nil), initial.Token...),
 			Expiry: initial.Expiry,
@@ -154,9 +168,10 @@ func (c *CredentialCoordinator) CanStartRunner() error {
 // (ErrCredentialRotationInProgress), retired is not the current owner
 // (ErrCredentialOwnerMismatch), or the current owner already rotated
 // (ErrCredentialAlreadyRotated). On any refresh error or
-// ambiguous/empty/unchanged/zero-expiry response, it fails closed permanently
-// without retrying the previous token or re-redeeming bootstrap state, wipes
-// the live credential, and returns ErrCredentialRotationUnrecoverable.
+// ambiguous/empty/unchanged/non-future-expiry response, it fails closed
+// permanently without retrying the previous token or re-redeeming bootstrap
+// state, wipes the live credential, and returns
+// ErrCredentialRotationUnrecoverable.
 func (c *CredentialCoordinator) RotateAfterJoin(ctx context.Context, retired *SessionRunner) error {
 	if retired == nil {
 		return ErrRunnerInvalidConfig
@@ -183,16 +198,20 @@ func (c *CredentialCoordinator) RotateAfterJoin(ctx context.Context, retired *Se
 		return ErrCredentialAlreadyRotated
 	}
 	c.rotating = true
-	curToken := append([]byte(nil), c.cred.Token...)
+	// Keep an independent copy for unchanged-token comparison so a callback
+	// mutating its input slice cannot defeat unchanged-token detection.
+	inputToken := append([]byte(nil), c.cred.Token...)
+	prevToken := append([]byte(nil), c.cred.Token...)
 	refreshFn := c.refresh
 	c.mu.Unlock()
 
-	next, err := refreshFn(ctx, curToken)
+	next, err := refreshFn(ctx, inputToken)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.rotating = false
-	if err != nil || len(next.Token) == 0 || bytes.Equal(next.Token, curToken) || next.Expiry.IsZero() {
+	now := c.clk.Now()
+	if err != nil || len(next.Token) == 0 || bytes.Equal(next.Token, prevToken) || !next.Expiry.After(now) {
 		c.unrecoverable = true
 		c.handoffReady = false
 		c.cred = WorkloadCredential{}
@@ -249,6 +268,9 @@ type SessionRunnerConfig struct {
 	// GenerationID is the strictly positive immutable capture generation this
 	// runner serves. Required.
 	GenerationID uint64
+	// Incarnation is the Hub-minted endpoint incarnation used to build a fresh
+	// runner-owned Hello on every dial. Required.
+	Incarnation string
 	// Registry is the CaptureRegistry from which NewSessionRunner derives the
 	// immutable generation-pinned CaptureSource via Registry.SourceFor(GenerationID)
 	// before any dial occurs. Required.
@@ -256,25 +278,23 @@ type SessionRunnerConfig struct {
 	// captureSourceOverride is an unexported test-only seam for unit tests on
 	// non-Linux platforms where CaptureRegistry.Publish is unsupported.
 	captureSourceOverride CaptureSource
-	// Guest is the fresh Guest instance for this generation. NewSessionRunner
-	// pins Guest.CaptureSource before any dial occurs. Required.
+	// Guest is the fresh, unpublished Guest instance for this generation.
+	// NewSessionRunner claims Guest exclusively (single-bind) before setting
+	// Guest.CaptureSource and Guest.CredentialExpiry. Required.
 	Guest *Guest
-	// Dial establishes a Conduit LocalSession. Required unless TransportDialer
-	// is set.
+	// Dial establishes a Conduit LocalSession using the fresh runner-owned
+	// Hello and current workload token. Required unless TransportDialer is set.
 	Dial SessionDialFunc
-	// TransportDialer, when set and Dial is nil, dials sessions via conduit.Dial.
-	TransportDialer transport.Dialer
-	// Hello builds the Conduit Hello for each dial attempt. Required.
-	Hello func() *conduitv1.Hello
+	// TransportDialer, when set and Dial is nil, builds a transport.Dialer for
+	// the freshly fetched workload token and dials via conduit.Dial.
+	TransportDialer func(token []byte) transport.Dialer
 	// ConduitConfig is the base Conduit configuration to which Guest.Configure
 	// is applied.
 	ConduitConfig conduit.Config
-	// LiveToken returns the current live workload token for periodic in-band
-	// RefreshAuth(liveToken, 0) checks. Required unless Credentials is set.
-	LiveToken func() []byte
-	// Credentials, when set, binds runner startup to bounded current-owner
-	// state and atomic single-use handoff in Start, and supplies LiveToken if
-	// LiveToken is nil.
+	// Credentials is the mandatory single credential authority for this managed
+	// chain. It supplies the workload token for every dial and periodic
+	// RefreshAuth, wires Guest.CredentialExpiry, and enforces bounded
+	// current-owner state and atomic single-use handoff in Start. Required.
 	Credentials *CredentialCoordinator
 	// Previous, when set, names the retiring owner runner that must be sealed,
 	// settled, and rotated via Credentials.RotateAfterJoin before Start claims
@@ -290,9 +310,10 @@ type SessionRunnerConfig struct {
 	// MaxCheckInterval is the interval between subsequent in-band RefreshAuth
 	// sends on an active session (0 = DefaultMaxCheckInterval; < 0 rejected).
 	MaxCheckInterval time.Duration
-	// MaxRecoveryRetries caps session closures/failures per generation before
-	// dialing stops and Watch traffic is refused (0 = DefaultMaxRecoveryRetries;
-	// < 0 rejected). Never reset by Welcome, elapsed time, or keepalive.
+	// MaxRecoveryRetries caps replacements/failures per generation (including
+	// planned GoAway drains and dial errors) before dialing stops and Watch
+	// traffic is refused (0 = DefaultMaxRecoveryRetries; < 0 rejected). Never
+	// reset by Welcome, elapsed time, or keepalive.
 	MaxRecoveryRetries int
 	// OnSession, if set, is invoked in a runner-tracked goroutine for each
 	// established session.
@@ -312,10 +333,10 @@ type SessionRunnerConfig struct {
 // workload credentials itself.
 type SessionRunner struct {
 	genID              uint64
+	allocationID       string
+	incarnation        string
 	dial               SessionDialFunc
-	hello              func() *conduitv1.Hello
 	conduitCfg         conduit.Config
-	liveToken          func() []byte
 	credentials        *CredentialCoordinator
 	clk                clock.Clock
 	backoff            *conduit.Backoff
@@ -342,13 +363,14 @@ type SessionRunner struct {
 	settledCh  chan struct{}
 }
 
-// NewSessionRunner validates static cfg fields, binds cfg.Guest to the
+// NewSessionRunner validates static cfg fields, claims cfg.Guest exclusively
+// (single-bind) before any mutable Guest access, binds cfg.Guest to the
 // immutable generation-pinned CaptureSource (derived from
-// cfg.Registry.SourceFor(cfg.GenerationID)) before any dial can occur, and
-// returns a ready SessionRunner. Lifecycle predecessor settlement and atomic
-// credential handoff are enforced decisively by Start.
+// cfg.Registry.SourceFor(cfg.GenerationID)) and cfg.Credentials.Expiry before
+// any dial can occur, and returns a ready SessionRunner. Lifecycle predecessor
+// settlement and atomic credential handoff are enforced decisively by Start.
 func NewSessionRunner(cfg SessionRunnerConfig) (*SessionRunner, error) {
-	if cfg.GenerationID == 0 || cfg.Guest == nil || cfg.Hello == nil {
+	if cfg.GenerationID == 0 || cfg.Guest == nil || cfg.Guest.AllocationID == "" || cfg.Incarnation == "" || cfg.Credentials == nil {
 		return nil, ErrRunnerInvalidConfig
 	}
 	if cfg.InitialCheckDelay < 0 || cfg.MaxCheckInterval < 0 || cfg.MaxRecoveryRetries < 0 {
@@ -370,8 +392,12 @@ func NewSessionRunner(cfg SessionRunnerConfig) (*SessionRunner, error) {
 		if cfg.TransportDialer == nil {
 			return nil, ErrRunnerInvalidConfig
 		}
-		td := cfg.TransportDialer
-		dialFn = func(ctx context.Context, c conduit.Config, h *conduitv1.Hello) (conduit.LocalSession, *conduitv1.Welcome, error) {
+		tdFactory := cfg.TransportDialer
+		dialFn = func(ctx context.Context, c conduit.Config, h *conduitv1.Hello, tok []byte) (conduit.LocalSession, *conduitv1.Welcome, error) {
+			td := tdFactory(tok)
+			if td == nil {
+				return nil, nil, ErrRunnerInvalidConfig
+			}
 			s, w, err := conduit.Dial(ctx, td, c, h)
 			if err != nil {
 				return nil, nil, err
@@ -383,14 +409,6 @@ func NewSessionRunner(cfg SessionRunnerConfig) (*SessionRunner, error) {
 			}
 			return ls, w, nil
 		}
-	}
-
-	liveToken := cfg.LiveToken
-	if liveToken == nil {
-		if cfg.Credentials == nil {
-			return nil, ErrRunnerInvalidConfig
-		}
-		liveToken = cfg.Credentials.LiveToken
 	}
 
 	clk := cfg.Clock
@@ -418,16 +436,24 @@ func NewSessionRunner(cfg SessionRunnerConfig) (*SessionRunner, error) {
 		logger = slog.Default()
 	}
 
-	// Pin Guest to this generation's CaptureSource strictly before any dial.
+	// Atomically claim Guest strictly after all static validation succeeds and
+	// before any mutable Guest field is written.
+	if !cfg.Guest.claimForRunner() {
+		return nil, ErrGuestAlreadyBound
+	}
+
+	// Pin Guest to this generation's CaptureSource and single Credentials
+	// authority strictly before any dial.
 	cfg.Guest.CaptureSource = source
+	cfg.Guest.CredentialExpiry = cfg.Credentials.Expiry
 	conduitCfg := cfg.Guest.Configure(cfg.ConduitConfig)
 
 	return &SessionRunner{
 		genID:              cfg.GenerationID,
+		allocationID:       cfg.Guest.AllocationID,
+		incarnation:        cfg.Incarnation,
 		dial:               dialFn,
-		hello:              cfg.Hello,
 		conduitCfg:         conduitCfg,
-		liveToken:          liveToken,
 		credentials:        cfg.Credentials,
 		previous:           cfg.Previous,
 		clk:                clk,
@@ -447,10 +473,10 @@ func NewSessionRunner(cfg SessionRunnerConfig) (*SessionRunner, error) {
 func (r *SessionRunner) GenerationID() uint64 { return r.genID }
 
 // Start decisively validates predecessor settlement, atomically claims
-// single-use credential ownership when Credentials is configured, clears the
-// predecessor reference, reserves the dial producer goroutine serialized
-// against Stop, and launches the producer under parentCtx. Start may succeed
-// at most once.
+// single-use credential ownership, clears the predecessor reference, reserves
+// the dial producer goroutine serialized against Stop, and launches the
+// producer under parentCtx. Cancelling parentCtx seals the runner and closes
+// active and draining sessions; Stop(ctx) joins all owned goroutines boundedly.
 func (r *SessionRunner) Start(parentCtx context.Context) error {
 	if parentCtx == nil {
 		return ErrRunnerInvalidConfig
@@ -485,11 +511,9 @@ func (r *SessionRunner) Start(parentCtx context.Context) error {
 		r.mu.Unlock()
 		return ErrRunnerAlreadyStarted
 	}
-	if r.credentials != nil {
-		if err := r.credentials.claimOwnership(r, prev); err != nil {
-			r.mu.Unlock()
-			return err
-		}
+	if err := r.credentials.claimOwnership(r, prev); err != nil {
+		r.mu.Unlock()
+		return err
 	}
 	r.previous = nil
 	r.started = true
@@ -621,6 +645,27 @@ func (r *SessionRunner) isSealed() bool {
 	return r.sealed
 }
 
+// sealAndCloseActive seals the runner, cancels genCtx, and closes every active
+// and draining session outside locks. Invoked on parent-context cancellation
+// and any producer exit so no sessions remain open.
+func (r *SessionRunner) sealAndCloseActive() {
+	r.mu.Lock()
+	r.sealed = true
+	cancel := r.genCancel
+	toClose := make([]conduit.LocalSession, 0, len(r.active))
+	for s := range r.active {
+		toClose = append(toClose, s)
+	}
+	r.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	for _, s := range toClose {
+		_ = s.Close()
+	}
+}
+
 // tryLaunchAuxiliary reserves and launches an auxiliary goroutine under r.mu
 // only while the runner is not sealed. Used internally and in late-entry tests.
 func (r *SessionRunner) tryLaunchAuxiliary(fn func()) bool {
@@ -640,7 +685,7 @@ func (r *SessionRunner) tryLaunchAuxiliary(fn func()) bool {
 
 func (r *SessionRunner) trySpawnSession(s conduit.LocalSession, w *conduitv1.Welcome) bool {
 	r.mu.Lock()
-	if r.sealed {
+	if r.sealed || r.genCtx.Err() != nil {
 		r.mu.Unlock()
 		_ = s.Close()
 		return false
@@ -696,7 +741,7 @@ func (r *SessionRunner) runRefreshLoop(s conduit.LocalSession) {
 		if r.genCtx.Err() != nil || r.isSealed() {
 			return
 		}
-		tok := r.liveToken()
+		tok := r.credentials.LiveToken()
 		if len(tok) > 0 {
 			if err := s.RefreshAuth(tok, 0); err != nil {
 				return
@@ -722,40 +767,36 @@ func (r *SessionRunner) waitBackoff(d time.Duration) bool {
 
 func (r *SessionRunner) failTerminal(termErr error) {
 	r.mu.Lock()
-	r.sealed = true
 	if r.err == nil {
 		r.err = termErr
 	}
-	cancel := r.genCancel
-	toClose := make([]conduit.LocalSession, 0, len(r.active))
-	for s := range r.active {
-		toClose = append(toClose, s)
-	}
 	r.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
-	}
-	for _, s := range toClose {
-		_ = s.Close()
-	}
+	r.sealAndCloseActive()
 	if r.onFailure != nil {
 		r.onFailure(termErr)
 	}
 }
 
 func (r *SessionRunner) runLoop() {
-	defer r.wg.Done()
+	defer func() {
+		r.sealAndCloseActive()
+		r.wg.Done()
+	}()
 	var retries int
 	for {
 		if r.genCtx.Err() != nil || r.isSealed() {
 			return
 		}
-		if r.credentials != nil && r.credentials.Unrecoverable() {
+		tok := r.credentials.LiveToken()
+		if len(tok) == 0 || r.credentials.Unrecoverable() {
 			r.failTerminal(ErrCredentialRotationUnrecoverable)
 			return
 		}
-		s, w, err := r.dial(r.genCtx, r.conduitCfg, r.hello())
+		// Build a fresh runner-owned Hello on every dial with only allowed
+		// metadata and the current credential fetched after ownership claim.
+		hello := Hello(r.allocationID, r.incarnation)
+		s, w, err := r.dial(r.genCtx, r.conduitCfg, hello, tok)
 		if err != nil {
 			if r.genCtx.Err() != nil || r.isSealed() {
 				return
@@ -782,8 +823,9 @@ func (r *SessionRunner) runLoop() {
 		if r.genCtx.Err() != nil || r.isSealed() {
 			return
 		}
-		// Never reset retries on Welcome, elapsed time, keepalive, or
-		// one-way RefreshAuth returning nil.
+		// Planned GoAway drains and failures share the same per-generation
+		// replacement allowance; late Done on a draining session is never
+		// double-charged, and Welcome/elapsed time/keepalive never reset it.
 		retries++
 		if retries > r.maxRecoveryRetries {
 			r.failTerminal(ErrRunnerRetryExhausted)

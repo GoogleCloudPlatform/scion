@@ -288,6 +288,17 @@ func TestSessionRunner_ConstructorPinningRejectsWrongGenAndMutableSources(t *tes
 		}
 	}
 
+	cred1, err := NewCredentialCoordinatorWithClock(
+		WorkloadCredential{Token: []byte("tok-gen-1"), Expiry: now.Add(10 * time.Minute)},
+		x.clk,
+		func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+			return WorkloadCredential{Token: []byte("tok-gen-1b"), Expiry: now.Add(20 * time.Minute)}, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewCredentialCoordinator(1): %v", err)
+	}
+
 	// Pre-populate Guest.CaptureSource with the mutable unpinned registry (reg)
 	// to prove NewSessionRunner unconditionally replaces it with reg.SourceFor(1).
 	g1 := &Guest{
@@ -304,11 +315,11 @@ func TestSessionRunner_ConstructorPinningRejectsWrongGenAndMutableSources(t *tes
 	wel1Ch := make(chan *conduitv1.Welcome, 2)
 	runner1, err := NewSessionRunner(SessionRunnerConfig{
 		GenerationID: 1,
+		Incarnation:  testInc,
 		Registry:     reg,
 		Guest:        g1,
 		Dial:         dialRelayNode(x.node, "guest"),
-		Hello:        func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
-		LiveToken:    func() []byte { return []byte("tok-gen-1") },
+		Credentials:  cred1,
 		Clock:        x.clk,
 		Backoff:      zeroJitterBackoff(),
 		OnSession: func(_ context.Context, _ conduit.LocalSession, w *conduitv1.Welcome) {
@@ -362,6 +373,33 @@ func TestSessionRunner_ConstructorPinningRejectsWrongGenAndMutableSources(t *tes
 		t.Fatalf("gen-2 dialed %d times from gen-1 runner, want 0", dials)
 	}
 
+	// Reusing the already-bound g1 for a successor runner must fail closed with
+	// ErrGuestAlreadyBound and 0 dials to gen-2.
+	cred3, err := NewCredentialCoordinatorWithClock(
+		WorkloadCredential{Token: []byte("tok-gen-3"), Expiry: now.Add(10 * time.Minute)},
+		x.clk,
+		func(_ context.Context, _ []byte) (WorkloadCredential, error) {
+			return WorkloadCredential{Token: []byte("tok-gen-3b"), Expiry: now.Add(20 * time.Minute)}, nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewCredentialCoordinator(3): %v", err)
+	}
+	if _, err := NewSessionRunner(SessionRunnerConfig{
+		GenerationID: 2,
+		Incarnation:  testInc,
+		Registry:     reg,
+		Guest:        g1,
+		Dial:         dialRelayNode(x.node, "guest"),
+		Credentials:  cred3,
+		Clock:        x.clk,
+	}); !errors.Is(err, ErrGuestAlreadyBound) {
+		t.Fatalf("reusing bound g1 = %v, want ErrGuestAlreadyBound", err)
+	}
+	if dials := gen2Dials.Load(); dials != 0 {
+		t.Fatalf("gen-2 dialed %d times after rejected g1 reuse, want 0", dials)
+	}
+
 	// Wrong-generation runner (gen-3 while gen-2 is active) also fails closed
 	// with 0 dials to gen-2.
 	g3 := &Guest{
@@ -377,11 +415,11 @@ func TestSessionRunner_ConstructorPinningRejectsWrongGenAndMutableSources(t *tes
 	wel3Ch := make(chan *conduitv1.Welcome, 2)
 	runner3, err := NewSessionRunner(SessionRunnerConfig{
 		GenerationID: 3,
+		Incarnation:  testInc,
 		Registry:     reg,
 		Guest:        g3,
 		Dial:         dialRelayNode(x.node, "guest"),
-		Hello:        func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
-		LiveToken:    func() []byte { return []byte("tok-gen-3") },
+		Credentials:  cred3,
 		Clock:        x.clk,
 		Backoff:      zeroJitterBackoff(),
 		OnSession: func(_ context.Context, _ conduit.LocalSession, w *conduitv1.Welcome) {
