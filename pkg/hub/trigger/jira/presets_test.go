@@ -355,7 +355,7 @@ func TestCompilePreset_EvaluateAgainstGoldenEvents(t *testing.T) {
 
 	loadNormalized := func(payloadFile string) source.Event {
 		t.Helper()
-		raw, err := os.ReadFile(filepath.Join("testdata", payloadFile))
+		raw, err := os.ReadFile(filepath.Join("samples", payloadFile))
 		require.NoError(t, err)
 		res, err := Normalize(raw, Options{
 			Now:              now,

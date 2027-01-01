@@ -56,7 +56,7 @@ var (
 	ErrPayloadTooLarge = errors.New("jira trigger: sample payload exceeds maximum size")
 )
 
-//go:embed testdata/*.payload.json
+//go:embed samples/*.payload.json
 var goldenPayloadsFS embed.FS
 
 // TesterConfig carries optional Jira site metadata supplied via
@@ -73,7 +73,7 @@ type TesterConfig struct {
 }
 
 // JiraTester implements source.Tester for Jira Cloud webhook triggers using the
-// embedded golden fixtures under testdata/*.payload.json for dry-run sample
+// embedded golden fixtures under samples/*.payload.json for dry-run sample
 // generation and synthesis. Live test delivery is never supported (Live always
 // returns false) because Jira Cloud admin webhooks are outbound from Atlassian.
 //
@@ -98,7 +98,7 @@ type jiraSampleDef struct {
 var jiraSampleDefs = loadEmbeddedSampleDefs()
 
 func loadEmbeddedSampleDefs() []jiraSampleDef {
-	matches, err := fs.Glob(goldenPayloadsFS, "testdata/*"+payloadFileSuffix)
+	matches, err := fs.Glob(goldenPayloadsFS, "samples/*"+payloadFileSuffix)
 	if err != nil {
 		panic(fmt.Sprintf("jira trigger: glob embedded golden payloads: %v", err))
 	}
@@ -231,7 +231,7 @@ func syntheticNormalizeOptions(now time.Time, siteHost, cloudID string, maxBytes
 }
 
 // Samples returns the editable golden Jira sample events for inst, built from
-// testdata/*.payload.json and normalized through Normalize so Type and Subject
+// samples/*.payload.json and normalized through Normalize so Type and Subject
 // reflect what live ingress derives.
 func (t JiraTester) Samples(ctx context.Context, inst source.Instance) ([]source.Sample, error) {
 	if err := ctx.Err(); err != nil {

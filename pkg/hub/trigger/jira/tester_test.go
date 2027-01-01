@@ -56,10 +56,10 @@ func TestJiraTester_SamplesAndSynthesizeRoundTrip(t *testing.T) {
 		ID:        "11111111-2222-3333-4444-555555555555",
 	}
 
-	goldenMatches, err := filepath.Glob(filepath.Join("testdata", "*.payload.json"))
+	goldenMatches, err := filepath.Glob(filepath.Join("samples", "*.payload.json"))
 	require.NoError(t, err)
 	sort.Strings(goldenMatches)
-	require.Len(t, goldenMatches, 7, "expected 7 golden payload fixtures in testdata/")
+	require.Len(t, goldenMatches, 7, "expected 7 golden payload fixtures in samples/")
 
 	wantNames := make([]string, 0, len(goldenMatches))
 	for _, p := range goldenMatches {

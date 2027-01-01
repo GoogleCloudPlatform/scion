@@ -107,9 +107,9 @@ func renderGoldenSnapshot(t *testing.T, res Result) []byte {
 }
 
 func TestNormalize_GoldenFixturesAndSupportedEventCoverage(t *testing.T) {
-	matches, err := filepath.Glob(filepath.Join("testdata", "*.payload.json"))
+	matches, err := filepath.Glob(filepath.Join("samples", "*.payload.json"))
 	require.NoError(t, err)
-	require.NotEmpty(t, matches, "expected Jira webhook fixtures in testdata/")
+	require.NotEmpty(t, matches, "expected Jira webhook fixtures in samples/")
 	sort.Strings(matches)
 
 	// Fixed reference clock 1 minute after the fixture timestamps (2026-06-01T12:00:00Z).
