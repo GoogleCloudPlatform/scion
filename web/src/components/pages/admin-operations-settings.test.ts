@@ -288,6 +288,7 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
       'hub.message_broker',
       'hub.native_chat',
       'hub.mcp',
+      'hub.api_rate_limits',
       'general.agent_defaults',
       'general.agent_limits',
       'general.project_defaults',
@@ -349,6 +350,7 @@ describe('SERVER_CONFIG_LAYOUT coverage and filterPayloadToScope', () => {
           'hub.message_broker',
           'hub.native_chat',
           'hub.mcp',
+          'hub.api_rate_limits',
         ],
       },
       {
