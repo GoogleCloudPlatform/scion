@@ -159,7 +159,20 @@ beforeEach(() => {
   });
 });
 
+const activeRegistries = new Set<TerminalSessionRegistry>();
+function createRegistry(
+  ...args: ConstructorParameters<typeof TerminalSessionRegistry>
+): TerminalSessionRegistry {
+  const registry = new TerminalSessionRegistry(...args);
+  activeRegistries.add(registry);
+  return registry;
+}
+
 afterEach(() => {
+  for (const registry of activeRegistries) {
+    registry.dispose();
+  }
+  activeRegistries.clear();
   paletteLoad.store?.destroy();
   paletteLoad.store = null;
 });
@@ -294,7 +307,7 @@ describe('data-effective-layout attribute (#1716)', () => {
   });
 
   it('overrides to single when a pane is zoomed', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'test',
     });
@@ -332,7 +345,7 @@ describe('compact pane headers in 4-up and narrow layouts (ptone/scion#4324)', (
       )
     );
     stubWebSocketAndEventSource();
-    registry = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'c' });
+    registry = createRegistry({ hubUrl: window.location.origin, accountId: 'c' });
   });
 
   afterEach(() => {
@@ -401,7 +414,7 @@ describe('the phone drawer', () => {
       )
     );
     stubWebSocketAndEventSource();
-    registry = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'c' });
+    registry = createRegistry({ hubUrl: window.location.origin, accountId: 'c' });
   });
 
   afterEach(() => {
@@ -941,7 +954,7 @@ describe('empty multi-pane slots show drop targets (ptone/scion#3778)', () => {
   });
 
   it('shows the status message when terminals are open but none is selected', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'test',
     });
@@ -955,7 +968,7 @@ describe('empty multi-pane slots show drop targets (ptone/scion#3778)', () => {
   });
 
   it('shows the status message again after the selected terminal is closed', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'test',
     });
@@ -1114,7 +1127,7 @@ describe('empty multi-pane slots show drop targets (ptone/scion#3778)', () => {
     it('is hidden by default and cleared once a terminal is selected', async () => {
       await flush();
       expect(actionButton().hidden).toBe(true);
-      const registry = new TerminalSessionRegistry({
+      const registry = createRegistry({
         hubUrl: window.location.origin,
         accountId: 'test',
       });
@@ -1135,7 +1148,7 @@ describe('empty multi-pane slots show drop targets (ptone/scion#3778)', () => {
   it.each(presets)(
     'shows %s placeholders that accept a drop when no slot is filled',
     async (preset, count) => {
-      const registry = new TerminalSessionRegistry({
+      const registry = createRegistry({
         hubUrl: window.location.origin,
         accountId: 'test',
       });
@@ -1326,7 +1339,7 @@ describe('pane host background follows the theme only behind placeholders (#3803
         }
       }
     );
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'test' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'test' });
     root = new WorkspaceRoot();
     document.body.append(root.element);
   });
@@ -1458,7 +1471,7 @@ describe('URL layout sync (#1715)', () => {
   });
 
   it('getActiveSlotAgentIds returns agent IDs for occupied slots', () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'test',
     });
@@ -1469,7 +1482,7 @@ describe('URL layout sync (#1715)', () => {
   });
 
   it('findSessionKeyByAgentId returns key for existing session', () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'test',
     });
@@ -1662,7 +1675,7 @@ describe('the SSE bridge re-arms auto-reconnect regardless of which agent-state 
   }
 
   it('an agent-phase reason (the WS drop reached the client before SSE reported it) still re-arms once SSE confirms running', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'r2',
     });
@@ -1714,7 +1727,7 @@ describe('the SSE bridge re-arms auto-reconnect regardless of which agent-state 
   });
 
   it('SSE reporting the agent running but offline does not re-arm (does not burn the single attempt)', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'r2-offline',
     });
@@ -1750,7 +1763,7 @@ describe('the SSE bridge re-arms auto-reconnect regardless of which agent-state 
   });
 
   it('a crashed agent (SSE phase error, not stopped) still re-arms once it reports running again (ptone/scion#2096)', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'r2-error-phase',
     });
@@ -1786,7 +1799,7 @@ describe('the SSE bridge re-arms auto-reconnect regardless of which agent-state 
   });
 
   it('a suspended agent (SSE phase suspended) marks unavailable and re-arms once running again (ptone/scion#8954)', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'r2-suspended-phase',
     });
@@ -1823,7 +1836,7 @@ describe('the SSE bridge re-arms auto-reconnect regardless of which agent-state 
   });
 
   it('a 4410 agent_stopped close racing stale SSE "running" snapshots does not re-arm until SSE independently confirms the agent down (ptone/scion#2096)', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'r2-stale-running-race',
     });
@@ -1959,7 +1972,7 @@ describe('a pane that has never been shown (ptone/scion#4170)', () => {
   }
 
   it('shows a neutral "Not opened yet" dot, not Connecting, and does not attach', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'never-shown',
     });
@@ -1975,7 +1988,7 @@ describe('a pane that has never been shown (ptone/scion#4170)', () => {
   });
 
   it('on reveal goes through Connecting, then connected', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'never-shown-reveal',
     });
@@ -2004,7 +2017,7 @@ describe('a pane that has never been shown (ptone/scion#4170)', () => {
     // Shown, but the container has no size yet: the pane keeps waiting, so
     // the session stays loading and only the shown state moves the dot.
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(0);
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'never-shown-unmeasured',
     });
@@ -2024,7 +2037,7 @@ describe('a pane that has never been shown (ptone/scion#4170)', () => {
   });
 
   it('a session re-created for the same agent after close is never-shown again', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'never-shown-recreate',
     });
@@ -2068,7 +2081,7 @@ describe('a pane that has never been shown (ptone/scion#4170)', () => {
   });
 
   it('isInactiveEntry counts a never-shown pane like a connected one, so filter and sort are unchanged', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'never-shown-inactive',
     });
@@ -2169,7 +2182,7 @@ describe('idle entries', () => {
   // withAutoSelectSuspended for exactly this reason, so these tests do the
   // same to observe a deliberately-idle, unselected entry.
   it('deferConnect leaves layoutManager state unchanged and creates no socket', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'i1',
     });
@@ -2184,7 +2197,7 @@ describe('idle entries', () => {
   });
 
   it('idle copy: rail says "Not connected", no Reconnect button in rail or pane, no error styling', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'i2',
     });
@@ -2212,7 +2225,7 @@ describe('idle entries', () => {
   });
 
   it('rail row shows the project name with the full name in its title', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'p1',
     });
@@ -2245,7 +2258,7 @@ describe('idle entries', () => {
   });
 
   it('rail row falls back to the project id when the project name is unknown', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'p2',
     });
@@ -2269,7 +2282,7 @@ describe('idle entries', () => {
   });
 
   it('rail row omits the project line when no agent metadata is loaded', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'p3',
     });
@@ -2290,7 +2303,7 @@ describe('idle entries', () => {
   });
 
   it('selecting an idle entry connects it', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'i3',
     });
@@ -2321,7 +2334,7 @@ describe('idle entries', () => {
   // so a restored frontmost entering view must engage frame mode exactly
   // like any other route into show(true), with no separate wiring needed.
   it('selecting an idle entry also enters frame mode, the same as show(true)', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'i3-frame',
     });
@@ -2339,7 +2352,7 @@ describe('idle entries', () => {
   });
 
   it('withAutoSelectSuspended: creating into an empty workspace selects nothing inside, but auto-selects outside', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'i4',
     });
@@ -2369,7 +2382,7 @@ describe('idle entries', () => {
 
   it('idle and metadata: a stopped agent stays idle; selecting it while still stopped shows unavailable', async () => {
     agentPhase = 'stopped';
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'i5',
     });
@@ -2402,7 +2415,7 @@ describe('idle entries', () => {
 
   it('idle and metadata: a stopped agent stays idle until selected; selecting it once it is running connects', async () => {
     agentPhase = 'stopped';
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'i5b',
     });
@@ -2426,7 +2439,7 @@ describe('idle entries', () => {
   });
 
   it('idle and metadata: a deleted agent shows "Agent was deleted." and selecting it starts no attempt', async () => {
-    const registry = new TerminalSessionRegistry({
+    const registry = createRegistry({
       hubUrl: window.location.origin,
       accountId: 'i6',
     });
@@ -2808,7 +2821,7 @@ describe('"Jump to agent" palette: multi-pane placement via create()', () => {
     // binding to a second, still-empty registry would read as "every
     // previously-created session just disappeared" and tear down their
     // panes.
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'r1' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'r1' });
   });
 
   afterEach(() => {
@@ -3074,7 +3087,7 @@ describe('"Jump to agent" palette: open, select, and events', () => {
       return 0;
     });
     stubWebSocketAndEventSource();
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'r2' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'r2' });
   });
 
   afterEach(() => {
@@ -3467,7 +3480,7 @@ describe('"Jump to agent" palette: palette and focus lifecycle', () => {
       return 0;
     });
     stubWebSocketAndEventSource();
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'r3' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'r3' });
     root = new WorkspaceRoot();
     document.body.append(root.element);
   });
@@ -3750,7 +3763,7 @@ describe('"Jump to agent" palette: a pane dialog opening under it', () => {
     });
     stubFetchForPalette([{ id: AGENT_A }, { id: AGENT_NEW }]);
     stubWebSocketAndEventSource();
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'r2612' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'r2612' });
     root = new WorkspaceRoot();
     document.body.append(root.element);
     root.show(true);
@@ -4129,7 +4142,7 @@ describe('"Jump to agent" palette: keyboard shortcut', () => {
     root = new WorkspaceRoot();
     document.body.append(root.element);
     root.show(true);
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'r4' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'r4' });
   });
 
   afterEach(() => {
@@ -4463,7 +4476,7 @@ describe('open terminals rail: selection focuses the terminal (ptone/scion#2900)
         }
       }
     );
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'r4' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'r4' });
     root = new WorkspaceRoot();
     document.body.append(root.element);
     sessions.clear();
@@ -4825,7 +4838,7 @@ describe('open terminals rail: a click fills the next free slot (ptone/scion#432
     // jsdom does no layout: give a shown pane a measurable container.
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500);
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'r4324' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'r4324' });
     sessions.clear();
     navigationSelects = true;
     mountRoot();
@@ -5037,7 +5050,7 @@ describe('openPaletteIfEmpty (ptone/scion#8468)', () => {
       return 0;
     });
     stubWebSocketAndEventSource();
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'r-empty' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'r-empty' });
     root = new WorkspaceRoot();
     document.body.append(root.element);
   });
@@ -5128,6 +5141,7 @@ describe('published terminal workspace snapshot (ptone/scion#8284)', () => {
   let reg: TerminalSessionRegistry;
 
   beforeEach(() => {
+    localStorage.removeItem(RAIL_SORT_STORAGE_KEY);
     resetTerminalWorkspaceEventsForTests();
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
       cb(0);
@@ -5166,7 +5180,7 @@ describe('published terminal workspace snapshot (ptone/scion#8284)', () => {
     stubWebSocketAndEventSource();
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500);
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'r8284' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'r8284' });
     root = new WorkspaceRoot();
     document.body.append(root.element);
     root.show(true);
@@ -5274,6 +5288,82 @@ describe('published terminal workspace snapshot (ptone/scion#8284)', () => {
     await flush();
 
     expect(root.layoutManager.getVisibleSlots()).toEqual([sessionA.state.key, sessionB.state.key]);
+  });
+
+  it('does not overwrite latestSnapshot after dispose when an undisposed session timer or registry update fires', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const staleReg = createRegistry({
+      hubUrl: window.location.origin,
+      accountId: 'r8284-stale',
+    });
+    const staleRoot = new WorkspaceRoot();
+    document.body.append(staleRoot.element);
+    staleRoot.show(true);
+    try {
+      // Connect a session whose stub WebSocket never opens, arming the 10s
+      // OPEN_TIMEOUT_MS connectGuardTimer.
+      const staleSession = staleRoot.create(staleReg, AGENT_A);
+      await staleSession.connect();
+      expect(staleSession.state.connection).toBe('connecting');
+
+      // Dispose the stale root while leaving staleReg undisposed (mirroring
+      // the cross-test lifecycle before registry disposal), then advance time
+      // as later tests run before the new root mounts.
+      staleRoot.dispose();
+      staleRoot.element.remove();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      // Now a subsequent root publishes its own sorted snapshot.
+      resetTerminalWorkspaceEventsForTests();
+      root.create(reg, AGENT_B, { deferConnect: true });
+      root.withAutoSelectSuspended(() => root.create(reg, AGENT_C, { deferConnect: true }));
+      reg.metadata.seed(AGENT_B, {
+        id: AGENT_B,
+        name: 'alpha-agent',
+        lastActivityEvent: '2026-11-19T12:00:00Z',
+        phase: 'running',
+      } as Agent);
+      reg.metadata.seed(AGENT_C, {
+        id: AGENT_C,
+        name: 'middle-agent',
+        lastActivityEvent: '2026-11-19T14:00:00Z',
+        phase: 'running',
+      } as Agent);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getTerminalWorkspaceSnapshot().sessions.map((s) => s.name)).toEqual([
+        'alpha-agent',
+        'middle-agent',
+      ]);
+
+      // Advancing past OPEN_TIMEOUT_MS (10_000 ms total) fires staleReg's
+      // connect guard timer while the newer root is active. A disposed root
+      // must not refresh or overwrite the module-level snapshot singleton.
+      await vi.advanceTimersByTimeAsync(5_500);
+      await Promise.resolve();
+      expect(staleSession.state.connection).toBe('disconnected');
+      expect(getTerminalWorkspaceSnapshot().sessions.map((s) => s.name)).toEqual([
+        'alpha-agent',
+        'middle-agent',
+      ]);
+
+      // Subsequent registry / metadata / layout updates on the disposed root
+      // must also be ignored.
+      staleReg.metadata.seed(AGENT_A, {
+        id: AGENT_A,
+        name: 'zeta-agent',
+        lastActivityEvent: '2026-11-19T16:00:00Z',
+        phase: 'running',
+      } as Agent);
+      staleRoot.layoutManager.setLayout('two-columns');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getTerminalWorkspaceSnapshot().sessions.map((s) => s.name)).toEqual([
+        'alpha-agent',
+        'middle-agent',
+      ]);
+    } finally {
+      staleReg.dispose();
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -5416,7 +5506,7 @@ describe('terminal rail sort (ptone/scion#1703)', () => {
 
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500);
-    reg = new TerminalSessionRegistry({ hubUrl: window.location.origin, accountId: 'sort-1703' });
+    reg = createRegistry({ hubUrl: window.location.origin, accountId: 'sort-1703' });
     root = new WorkspaceRoot();
     document.body.append(root.element);
     root.show(true);

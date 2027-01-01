@@ -385,11 +385,14 @@ export class TerminalWorkspaceRoot {
    */
   private palettePlacement: { agentId: string; focusedSessionKey: string | null } | null = null;
   readonly layoutManager = new TerminalLayoutManager();
+  private layoutUnsubscribe: (() => void) | null = null;
   private registryUnsubscribe: (() => void) | null = null;
   private registry: TerminalSessionRegistry | null = null;
   private currentPath = '/terminals';
   private refreshQueued = false;
+  private disposed = false;
   private narrowQuery: MediaQueryList | null = null;
+  private readonly handleNarrowQueryChange = (): void => this.queueRefresh();
   /** {@link TOUCH_PRIMARY_QUERY}, kept live for the jump button's hints. */
   private touchQuery: MediaQueryList | null = null;
   private jumpButton: HTMLButtonElement | null = null;
@@ -562,14 +565,14 @@ export class TerminalWorkspaceRoot {
 
     // Subscribe to layout state (lives as long as the workspace root).
     // Also sync URL on layout changes (#1715).
-    this.layoutManager.subscribe(() => {
+    this.layoutUnsubscribe = this.layoutManager.subscribe(() => {
       this.queueRefresh();
       this.syncUrlFromLayout();
     });
 
     // Narrow-screen media query
     this.narrowQuery = window.matchMedia('(max-width: 760px)');
-    this.narrowQuery.addEventListener('change', () => this.queueRefresh());
+    this.narrowQuery.addEventListener('change', this.handleNarrowQueryChange);
 
     this.refresh();
   }
@@ -916,10 +919,22 @@ export class TerminalWorkspaceRoot {
   }
 
   /**
-   * Removes the document-level listeners this root installs. The root lives
-   * for the whole tab in production; tests call this between instances.
+   * Removes document-level listeners and tears down subscriptions this root
+   * installs. The root lives for the whole tab in production; tests call this
+   * between instances.
    */
   dispose(): void {
+    this.disposed = true;
+    this.registryUnsubscribe?.();
+    this.registryUnsubscribe = null;
+    this.registry = null;
+    this.layoutUnsubscribe?.();
+    this.layoutUnsubscribe = null;
+    for (const entry of this.entries.values()) {
+      entry.unsubscribeState();
+      entry.unsubscribeMetadata();
+    }
+    this.entries.clear();
     window.removeEventListener(BRANDING_UPDATED_EVENT, this.handleBrandingUpdated);
     window.removeEventListener(TEST_INFRA_STATUS_EVENT, this.handleTestInfraStatus);
     window.removeEventListener(TERMINAL_DROPDOWN_SELECT_EVENT, this.handleDropdownSelect);
@@ -927,6 +942,7 @@ export class TerminalWorkspaceRoot {
     document.removeEventListener('focusin', this.handleGlobalFocusIn);
     this.element.removeEventListener(TERMINAL_PANE_DIALOG_OPEN_EVENT, this.handlePaneDialogOpen);
     this.releasePaletteAgents();
+    this.narrowQuery?.removeEventListener?.('change', this.handleNarrowQueryChange);
     this.touchQuery?.removeEventListener?.('change', this.handleTouchQueryChange);
     this.paletteHost.dispose();
   }
@@ -1292,6 +1308,7 @@ export class TerminalWorkspaceRoot {
   }
 
   private syncSessions(sessions: readonly TerminalSession[]): void {
+    if (this.disposed) return;
     const retained = new Set(sessions.map((session) => session.state.key));
     for (const [key, entry] of this.entries) {
       if (retained.has(key)) continue;
@@ -1411,7 +1428,7 @@ export class TerminalWorkspaceRoot {
   }
 
   private queueRefresh(): void {
-    if (this.refreshQueued) return;
+    if (this.disposed || this.refreshQueued) return;
     this.refreshQueued = true;
     queueMicrotask(() => {
       this.refreshQueued = false;
@@ -1473,6 +1490,7 @@ export class TerminalWorkspaceRoot {
   }
 
   private refresh(): void {
+    if (this.disposed) return;
     const entries = [...this.entries.values()];
     this.sortEntries(entries);
     const total = entries.length;
