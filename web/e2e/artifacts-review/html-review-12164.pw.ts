@@ -380,8 +380,28 @@ test.describe('HTML discussion navigation and thread actions (#12164)', () => {
       await expect(heading).toHaveCount(0);
 
       // Narrow 390px viewport: clicking multi-thread bubble opens mobile rail drawer directly, no chooser.
+      // Wait for the mobile breakpoint and the iframe's throttled visibleLayout update to settle
+      // before clicking so the bubble does not jump underneath the pointer mid-click.
       await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.locator('.html-rail-sheet-toggle')).toBeVisible();
       await expect(bubble).toBeVisible();
+      await expect(async () => {
+        const [frameBox, targetBox, bubbleBox] = await Promise.all([
+          page.locator('.untrusted iframe').boundingBox(),
+          frame.locator('[data-review-id="pricing-annual"]').boundingBox(),
+          bubble.boundingBox(),
+        ]);
+        expect(frameBox).not.toBeNull();
+        expect(targetBox).not.toBeNull();
+        expect(bubbleBox).not.toBeNull();
+        const expectedTop =
+          frameBox!.y +
+          Math.max(6, Math.min(frameBox!.height - 30, targetBox!.y - frameBox!.y - 8));
+        expect(Math.abs(bubbleBox!.y - expectedTop)).toBeLessThanOrEqual(4);
+        expect(bubbleBox!.x + bubbleBox!.width).toBeLessThanOrEqual(
+          frameBox!.x + frameBox!.width + 2
+        );
+      }).toPass({ timeout: 5_000 });
       await bubble.click();
       await expect(page.locator('.html-bubble-popover[data-popover-mode="chooser"]')).toHaveCount(
         0
