@@ -15,7 +15,6 @@
 package hubtestutil
 
 import (
-	"bytes"
 	"log"
 	"log/slog"
 	"os"
@@ -50,16 +49,16 @@ func InstallDefaultSlog() {
 }
 
 // CaptureSlog replaces the default slog logger with one that writes to a
-// buffer and returns the buffer. Restores the original logger (and stdlib log
-// writer/flags) on cleanup.
+// mutex-guarded buffer and returns the buffer. Restores the original logger
+// (and stdlib log writer/flags) on cleanup.
 //
 // Call this BEFORE constructing a Server (or anything else that snapshots
 // slog.Default() into a fixed subsystem logger, e.g. logging.Subsystem).
 // Capturing after construction can leave the test's absence assertions
 // vacuous: see pkg/hub's requireLogCaptureLive.
-func CaptureSlog(t *testing.T) *bytes.Buffer {
+func CaptureSlog(t *testing.T) *SyncBuffer {
 	t.Helper()
-	var buf bytes.Buffer
+	var buf SyncBuffer
 	handler := slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})
 	original := slog.Default()
 	origWriter, origFlags := log.Writer(), log.Flags()
@@ -73,11 +72,11 @@ func CaptureSlog(t *testing.T) *bytes.Buffer {
 }
 
 // CaptureSlogDefault swaps slog's default logger for a text handler writing
-// to the returned buffer, and restores the previous default (and stdlib log
-// writer/flags) on test cleanup.
-func CaptureSlogDefault(t *testing.T) *bytes.Buffer {
+// to a mutex-guarded buffer, and restores the previous default (and stdlib
+// log writer/flags) on test cleanup.
+func CaptureSlogDefault(t *testing.T) *SyncBuffer {
 	t.Helper()
-	var buf bytes.Buffer
+	var buf SyncBuffer
 	prev := slog.Default()
 	prevWriter, prevFlags := log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
@@ -90,12 +89,12 @@ func CaptureSlogDefault(t *testing.T) *bytes.Buffer {
 }
 
 // InstallSentinelLogCapture points the slog default logger at an in-memory
-// buffer, at Debug level so the debug-only logging of pkg/hub's brokerHTTPTransport is
-// captured too, and restores the previous default logger (and stdlib log
-// writer/flags) on test cleanup.
-func InstallSentinelLogCapture(t *testing.T) *bytes.Buffer {
+// mutex-guarded buffer, at Debug level so the debug-only logging of pkg/hub's
+// brokerHTTPTransport is captured too, and restores the previous default
+// logger (and stdlib log writer/flags) on test cleanup.
+func InstallSentinelLogCapture(t *testing.T) *SyncBuffer {
 	t.Helper()
-	var buf bytes.Buffer
+	var buf SyncBuffer
 	prev := slog.Default()
 	prevWriter, prevFlags := log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))

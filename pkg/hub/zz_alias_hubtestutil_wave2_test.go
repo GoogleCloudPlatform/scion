@@ -15,7 +15,6 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -38,12 +37,12 @@ func alwaysAuthorized(p0 context.Context, p1 string) bool {
 
 type apiErrorBody = hubtestutil.APIErrorBody
 
-func captureSlog(t *testing.T) *bytes.Buffer {
+func captureSlog(t *testing.T) *syncBuffer {
 	t.Helper()
 	return hubtestutil.CaptureSlog(t)
 }
 
-func captureSlogDefault(t *testing.T) *bytes.Buffer {
+func captureSlogDefault(t *testing.T) *syncBuffer {
 	t.Helper()
 	return hubtestutil.CaptureSlogDefault(t)
 }
@@ -76,7 +75,7 @@ func findRecord(records []slog.Record, msg string) (slog.Record, bool) {
 	return hubtestutil.FindRecord(records, msg)
 }
 
-func installSentinelLogCapture(t *testing.T) *bytes.Buffer {
+func installSentinelLogCapture(t *testing.T) *syncBuffer {
 	t.Helper()
 	return hubtestutil.InstallSentinelLogCapture(t)
 }

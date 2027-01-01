@@ -1538,7 +1538,7 @@ func TestExecuteAgentKeys_AuditIsContentFree(t *testing.T) {
 	})
 }
 
-func assertNoSentinelInLogOrBody(t *testing.T, log *bytes.Buffer, rec *httptest.ResponseRecorder) {
+func assertNoSentinelInLogOrBody(t *testing.T, log *syncBuffer, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	if strings.Contains(log.String(), keysContentSentinel) {
 		t.Errorf("captured log leaked key content:\n%s", log.String())
@@ -1553,7 +1553,7 @@ func assertNoSentinelInLogOrBody(t *testing.T, log *bytes.Buffer, rec *httptest.
 // successful dispatch logs just before calling the dispatcher, as opposed to
 // the terminal "outcome" record lastOutcomeAuditRecord returns. Fails the
 // test if none is found.
-func firstAdmissionAuditRecord(t *testing.T, log *bytes.Buffer) map[string]string {
+func firstAdmissionAuditRecord(t *testing.T, log *syncBuffer) map[string]string {
 	t.Helper()
 	for _, r := range findAuditRecords(log) {
 		if r["event"] == "admission" {
