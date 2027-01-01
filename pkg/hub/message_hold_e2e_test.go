@@ -1645,9 +1645,11 @@ func TestHoldA2_9_SweepsDeliverBindFailureReportLogPrivacyAndJSONOmission(t *tes
 	ctx := context.Background()
 	logBuf := capturePTYLogs(t)
 
-	// Connect session before seeding the held row so OnAgentSessionAdmitted has
-	// already fired and m stays in awaiting_session while a live session exists.
-	f.connectDeliverSession(t, f.public.URL, true, nil)
+	// Connect session before seeding the held row and wait for admission's
+	// initial no-op re-drive pass to settle so m stays in awaiting_session
+	// while a live session exists.
+	probe := installAdmissionHoldProbe(t, f.srv, f.launched.ID)
+	f.connectDeliverSessionAndWaitIdle(t, f.public.URL, probe)
 
 	const sentinel = "SUPER_SECRET_MESSAGE_BODY_A2_S6_987654"
 	m := f.seedHeldMessage(t, "agent:"+f.agent.Slug, f.agent.ID, sentinel, time.Now().Add(10*time.Minute))
