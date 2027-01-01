@@ -22,7 +22,7 @@ Each artifact has numbered **versions**. A version is an immutable snapshot of t
 
 ## `scion artifact`
 
-`publish`, `get`, `versions`, `comments`, `list`, `view`, `transfer`, and `app` (on Unix; not enabled on Windows) are available in every CLI mode, including agent mode. `share`, `grants` and `delete` are available in human mode only.
+`publish`, `get`, `versions`, `comments`, `list`, `view`, `transfer`, `app`, and `build-pack` (`app` and `build-pack` on Unix; not enabled on Windows) are available in every CLI mode, including agent mode. `share`, `grants` and `delete` are available in human mode only.
 
 ### `scion artifact publish <file|folder|scion://attachment/<id>>`
 
@@ -53,6 +53,15 @@ When given `scion://attachment/<id>`, the hub creates an artifact version pointi
 A folder is published as all the regular files under it, keeping their relative paths. Files and folders whose names start with `.` are left out, and symbolic links inside the folder are refused (the file or folder you name may itself be a link). The CLI sends each file's SHA-256, and the hub rejects bytes that do not match. Limits (hub settings): 32 MiB per file (`artifacts.max_file_bytes`), 256 MiB per version (`artifacts.max_bundle_bytes`) and 200 files per version (`artifacts.max_files`).
 
 If the entry file is Markdown, the hub fetches the remote images it references while publishing (see [Images in Markdown artifacts](#images-in-markdown-artifacts)). An image that could not be fetched does not fail the publish; the CLI prints a warning for it on stderr.
+
+### `scion artifact build-pack`
+
+When the [`hub.artifact_build_packs`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled, Hub-wide and project-private catalogs store reusable, versioned HTML artifact build packs (`html`, `review`, or `app`). Catalog administration (validate, install, retire, and export) is performed in the Web UI; authors and agents discover and unpack packs with the read-only CLI:
+
+- `scion artifact build-pack list [--scope hub|project] [--kind html|review|app] [--limit <n>] [--cursor <c>]` lists active packs visible to the current project.
+- `scion artifact build-pack get <id>@<version> --scope hub|project --dest <new-dir>` verifies the downloaded archive and SHA-256 digest in memory and materializes only its `source/` tree into a brand-new directory (`--scope` is always required so a project pack cannot silently shadow a Hub pack).
+
+See [`scion artifact`](/scion/reference/cli/#scion-artifact) for all flags.
 
 ### `scion artifact get <ref>`
 
