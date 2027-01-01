@@ -154,3 +154,80 @@ func TestTelegramGlyphTables_MatchCanonicalWebTable(t *testing.T) {
 		t.Errorf("activityEmoji(\"unknown_state\") = %q, want fallback ▶️", got)
 	}
 }
+
+func TestStateLabel_CoversAllStateEmoji(t *testing.T) {
+	for status, emoji := range stateEmoji {
+		label, ok := stateLabel[status]
+		if !ok || label == "" {
+			t.Errorf("stateLabel missing entry for stateEmoji key %q", status)
+			continue
+		}
+		if strings.Contains(label, "_") {
+			t.Errorf("stateLabel[%q] = %q contains underscore", status, label)
+		}
+
+		card := FormatStateChangeCard(&messages.StructuredMessage{
+			Version: messages.Version,
+			Sender:  "agent:worker",
+			Status:  status,
+			Msg:     "status update",
+		}, "worker")
+		wantHeader := "<b>" + emoji + " worker — " + label + "</b>"
+		if !strings.Contains(card, wantHeader) {
+			t.Errorf("FormatStateChangeCard(%q) = %q, want header %q", status, card, wantHeader)
+		}
+	}
+
+	for status := range stateLabel {
+		if _, ok := stateEmoji[status]; !ok {
+			t.Errorf("stateLabel contains key %q not present in stateEmoji", status)
+		}
+	}
+}
+
+func TestStateLabel_ExpectedLabels(t *testing.T) {
+	wantLabels := map[string]string{
+		// Phases
+		"created":      "Created",
+		"provisioning": "Provisioning",
+		"cloning":      "Cloning",
+		"starting":     "Starting",
+		"running":      "Running",
+		"stopping":     "Stopping",
+		"stopped":      "Stopped",
+		"suspended":    "Suspended",
+		"error":        "Error",
+
+		// Activities
+		"initializing":      "Starting",
+		"working":           "Working",
+		"thinking":          "Thinking",
+		"executing":         "Executing",
+		"waiting_for_input": "Waiting for input",
+		"blocked":           "Blocked",
+		"idle":              "Idle",
+		"completed":         "Completed",
+		"limits_exceeded":   "Limits exceeded",
+		"harness_error":     "Harness error",
+		"quota_exhausted":   "Quota exhausted",
+		"degenerate_output": "Degenerate output",
+		"stalled":           "Stalled",
+		"offline":           "Offline",
+	}
+
+	for status, want := range wantLabels {
+		if got := stateLabel[status]; got != want {
+			t.Errorf("stateLabel[%q] = %q, want %q", status, got, want)
+		}
+		card := FormatStateChangeCard(&messages.StructuredMessage{
+			Version: messages.Version,
+			Sender:  "agent:worker",
+			Status:  status,
+			Msg:     "update",
+		}, "worker")
+		wantHeader := "<b>" + stateEmoji[status] + " worker — " + want + "</b>"
+		if !strings.Contains(card, wantHeader) {
+			t.Errorf("FormatStateChangeCard(%q) = %q, want header %q", status, card, wantHeader)
+		}
+	}
+}
