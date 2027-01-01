@@ -564,7 +564,7 @@ func TestWatchStaleRelayGenerationGuard(t *testing.T) {
 
 	openGrant, err := e.wg.Issue(ctx, e.request())
 	require.NoError(t, err, "initial matched positive generation (> 1) must succeed")
-	require.NotNil(t, openGrant)
+	require.True(t, openGrant != nil, "expected non-nil open grant")
 	st, ids, _, err := openWatch(t, e.node, openGrant)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
@@ -589,12 +589,12 @@ func TestWatchStaleRelayGenerationGuard(t *testing.T) {
 	assertEligibleExceptGen(t, 1, 2)
 
 	g, err := e.wg.Issue(ctx, e.request())
-	assert.Nil(t, g)
+	assert.True(t, g == nil, "expected nil grant on stale relay generation")
 	assertWatchDenied(t, err, WatchStaleConnection)
 	assert.Contains(t, err.Error(), "session relay generation 1 is not the current 2")
 
 	r, err := e.wg.Renew(ctx, e.desk.ID, openGrant.Claims, ids.StreamID)
-	assert.Nil(t, r)
+	assert.True(t, r == nil, "expected nil renewal on stale relay generation")
 	assertWatchDenied(t, err, WatchStaleConnection)
 	assert.Contains(t, err.Error(), "session relay generation 1 is not the current 2")
 
@@ -606,12 +606,12 @@ func TestWatchStaleRelayGenerationGuard(t *testing.T) {
 		wantMsg := fmt.Sprintf("session relay generation %d is not the current %d", gen, gen)
 
 		g, err := e.wg.Issue(ctx, e.request())
-		assert.Nil(t, g)
+		assert.True(t, g == nil, "expected nil grant on stale relay generation")
 		assertWatchDenied(t, err, WatchStaleConnection)
 		assert.Contains(t, err.Error(), wantMsg)
 
 		r, err := e.wg.Renew(ctx, e.desk.ID, openGrant.Claims, ids.StreamID)
-		assert.Nil(t, r)
+		assert.True(t, r == nil, "expected nil renewal on stale relay generation")
 		assertWatchDenied(t, err, WatchStaleConnection)
 		assert.Contains(t, err.Error(), wantMsg)
 	}
@@ -623,11 +623,11 @@ func TestWatchStaleRelayGenerationGuard(t *testing.T) {
 
 	g, err = e.wg.Issue(ctx, e.request())
 	require.NoError(t, err)
-	require.NotNil(t, g)
+	require.True(t, g != nil, "expected non-nil grant on matched positive relay generation")
 
 	r, err = e.wg.Renew(ctx, e.desk.ID, openGrant.Claims, ids.StreamID)
 	require.NoError(t, err)
-	require.NotNil(t, r)
+	require.True(t, r != nil, "expected non-nil renewal on matched positive relay generation")
 }
 
 // assertWatchGrantCryptographicallyValid verifies g's signature, expected
@@ -679,12 +679,12 @@ func TestWatchPreCrashGrantReplayAcrossRestart(t *testing.T) {
 	a := e.connect(t, e.node)
 	grantA1, err := e.wg.Issue(ctx, e.request())
 	require.NoError(t, err)
-	require.NotNil(t, grantA1)
+	require.True(t, grantA1 != nil, "expected non-nil pre-crash grant A1")
 	grantA2, err := e.wg.Issue(ctx, e.request())
 	require.NoError(t, err)
-	require.NotNil(t, grantA2)
-	require.NotEmpty(t, grantA1.Claims.JTI)
-	require.NotEmpty(t, grantA2.Claims.JTI)
+	require.True(t, grantA2 != nil, "expected non-nil pre-crash grant A2")
+	require.True(t, len(grantA1.Claims.JTI) > 0, "expected non-empty JTI on grant A1")
+	require.True(t, len(grantA2.Claims.JTI) > 0, "expected non-empty JTI on grant A2")
 	require.True(t, grantA1.Claims.JTI != grantA2.Claims.JTI, "A1 and A2 must carry distinct JTIs")
 	require.Equal(t, int64(0), captureDials.Load())
 
@@ -706,9 +706,9 @@ func TestWatchPreCrashGrantReplayAcrossRestart(t *testing.T) {
 		var staleErr *relay.StaleRouteError
 		require.ErrorAs(t, err, &staleErr)
 		assert.Equal(t, "not_local", staleErr.Reason)
-		assert.Nil(t, st)
-		assert.Nil(t, ls)
-		assert.Zero(t, ids)
+		assert.True(t, st == nil, "expected nil stream on stale route refusal")
+		assert.True(t, ls == nil, "expected nil session on stale route refusal")
+		assert.True(t, ids == (relay.TargetStream{}), "expected zero TargetStream on stale route refusal")
 		assert.Equal(t, wantDials, captureDials.Load())
 	}
 
@@ -720,7 +720,7 @@ func TestWatchPreCrashGrantReplayAcrossRestart(t *testing.T) {
 	c := e.connect(t, n2)
 	grantC, err := wg2.Issue(ctx, e.request())
 	require.NoError(t, err)
-	require.NotNil(t, grantC)
+	require.True(t, grantC != nil, "expected non-nil grant C")
 	assert.Equal(t, e.desk.AllocationID, grantC.Claims.Target.ID)
 	assert.Equal(t, strconv.FormatInt(e.desk.Incarnation, 10), grantC.Claims.Target.EndpointIncarnation)
 	assert.Equal(t, c.welcome.SessionID, grantC.Claims.Target.SessionID)
@@ -748,7 +748,7 @@ func TestWatchPreCrashGrantReplayAcrossRestart(t *testing.T) {
 	fr := make([]byte, 20)
 	_, err = io.ReadFull(stC, fr)
 	require.NoError(t, err)
-	require.Equal(t, byte(0x5a), fr[16], "a continuing frame from the guest capture source")
+	require.True(t, fr[16] == byte(0x5a), "expected continuing frame marker from guest capture source")
 	assert.Equal(t, int64(1), captureDials.Load())
 	assert.Equal(t, 1, c.g.OpenStreams())
 }
