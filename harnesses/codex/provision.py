@@ -540,6 +540,61 @@ def _reconcile_codex_toml(
     )
 
 
+def _ensure_workspace_trust(ctx: scion_harness.ProvisionContext) -> None:
+    """Ensure `~/.codex/config.toml` marks `ctx.workspace` as trusted.
+
+    The seed `home/.codex/config.toml` ships with `[projects."/workspace"]`,
+    which does not match non-default workspaces such as worktree-per-agent
+    checkouts (`/repo-root/.scion-worktrees/<agent>`). Codex skips
+    project-local `.codex/config.toml`, hooks, and exec policies when the
+    active workspace is not marked `trust_level = "trusted"` — even under
+    `--dangerously-bypass-approvals-and-sandbox`.
+    """
+    workspace = (ctx.workspace or "").strip()
+    if not workspace:
+        return
+
+    codex_dir = scion_harness.expand_path("~/.codex")
+    os.makedirs(codex_dir, exist_ok=True)
+    config_path = os.path.join(codex_dir, "config.toml")
+    original = ""
+    if os.path.isfile(config_path):
+        with open(config_path, "r", encoding="utf-8") as f:
+            original = f.read()
+
+    existing_projects: dict[str, Any] = {}
+    if original:
+        try:
+            parsed = tomllib.loads(original)
+            raw_projects = parsed.get("projects")
+            if isinstance(raw_projects, dict):
+                existing_projects = raw_projects
+        except tomllib.TOMLDecodeError:
+            pass
+
+    existing_entry = existing_projects.get(workspace)
+    if isinstance(existing_entry, dict) and existing_entry.get("trust_level") == "trusted":
+        return
+
+    escaped = scion_harness.toml_escape(workspace)
+    section = f'[projects."{escaped}"]\ntrust_level = "trusted"\n'
+
+    base = original
+    if workspace in existing_projects:
+        targets = {f'[projects."{escaped}"]', f"[projects.'{workspace}']"}
+        base = scion_harness.strip_toml_sections(base, lambda h: h in targets)
+
+    content = (base.rstrip("\n\t ") + "\n\n" + section).strip() + "\n"
+    scion_harness.write_toml_if_preserves(
+        ctx,
+        config_path,
+        original,
+        content,
+        managed_keys={("projects", workspace)},
+        what="workspace trust",
+    )
+
+
 # --- MCP server emission ---------------------------------------------------
 
 _MCP_ENV_VAR_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
@@ -888,6 +943,7 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
         telemetry_enabled=tel.enabled,
         loopback_only=tel.loopback_only,
     )
+    _ensure_workspace_trust(ctx)
 
     extra: dict[str, Any] | None = None
     if resolved.method == "auth-file":
