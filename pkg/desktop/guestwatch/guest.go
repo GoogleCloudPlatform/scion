@@ -82,9 +82,14 @@ type Guest struct {
 	// credential, as the Hub last returned it from redeem or refresh. A
 	// watch deadline never passes it. Required.
 	CredentialExpiry func() time.Time
-	// DialCapture connects to the guest-local capture source. It is fixed
-	// configuration: nothing in a grant or StreamOpen selects what it
-	// dials. Required.
+	// CaptureSource, when set, acquires generation-bound local capture
+	// connections for watch streams. Once set, any error denies the stream
+	// immediately (CloseForbidden, ReasonCaptureUnavail) with zero fallback to
+	// DialCapture. When nil, DialCapture is used.
+	CaptureSource CaptureSource
+	// DialCapture connects to the guest-local capture source when CaptureSource
+	// is nil. It is fixed configuration: nothing in a grant or StreamOpen
+	// selects what it dials. Required when CaptureSource is nil.
 	DialCapture func(ctx context.Context) (io.ReadWriteCloser, error)
 	// OnDeny, if set, observes every viewer message the guest refused.
 	OnDeny func(streamID uint32, d Denial)
@@ -96,6 +101,11 @@ type Guest struct {
 
 	mu      sync.Mutex
 	streams map[streamKey]*watchStream
+
+	// Unexported test hooks (nil in production) for deterministic barrier tests.
+	onBeforeAccept                 func()
+	onAfterAcceptBeforeBind        func()
+	onRenewAfterVerifyBeforeCommit func()
 }
 
 type streamKey struct {
@@ -114,6 +124,7 @@ type watchStream struct {
 	until      time.Time
 	timer      clock.Timer
 	gate       *gate
+	lease      CaptureLease
 }
 
 func (g *Guest) clk() clock.Clock {
@@ -188,7 +199,7 @@ func (g *Guest) HandleStreamOpen(ctx context.Context, open *conduitv1.StreamOpen
 	if w == nil {
 		return ps.Reject(conduit.CloseForbidden, ReasonNoSessionBinding)
 	}
-	if g.Keys == nil || g.Replay == nil || g.CredentialExpiry == nil || g.DialCapture == nil {
+	if g.Keys == nil || g.Replay == nil || g.CredentialExpiry == nil || (g.CaptureSource == nil && g.DialCapture == nil) {
 		return ps.Reject(conduit.CloseForbidden, ReasonGrantInvalid)
 	}
 	b := target.BindingFromWelcome(w)
@@ -213,21 +224,73 @@ func (g *Guest) HandleStreamOpen(ctx context.Context, open *conduitv1.StreamOpen
 		g.log().Warn("guestwatch: refused watch stream past its deadline", "stream_id", ps.ID(), "error", ErrNoCredential)
 		return ps.Reject(conduit.CloseUnauthenticated, ReasonExpired)
 	}
-	capture, err := g.DialCapture(ctx)
-	if err != nil {
-		g.log().Warn("guestwatch: capture source unavailable", "stream_id", ps.ID(), "error", err)
-		return ps.Reject(conduit.CloseForbidden, ReasonCaptureUnavail)
+	var (
+		capture io.ReadWriteCloser
+		lease   CaptureLease
+	)
+	if g.CaptureSource != nil {
+		capture, lease, err = g.CaptureSource.Acquire(ctx)
+		if err != nil {
+			g.log().Warn("guestwatch: capture source unavailable", "stream_id", ps.ID(), "error", err)
+			return ps.Reject(conduit.CloseForbidden, ReasonCaptureUnavail)
+		}
+		// Recheck pending generation eligibility immediately before ps.Accept().
+		if err := lease.Recheck(); err != nil {
+			_ = capture.Close()
+			lease.Release()
+			g.log().Warn("guestwatch: capture source unavailable", "stream_id", ps.ID(), "error", err)
+			return ps.Reject(conduit.CloseForbidden, ReasonCaptureUnavail)
+		}
+	} else {
+		capture, err = g.DialCapture(ctx)
+		if err != nil {
+			g.log().Warn("guestwatch: capture source unavailable", "stream_id", ps.ID(), "error", err)
+			return ps.Reject(conduit.CloseForbidden, ReasonCaptureUnavail)
+		}
+	}
+	if g.onBeforeAccept != nil {
+		g.onBeforeAccept()
 	}
 	st, err := ps.Accept()
 	if err != nil {
 		_ = capture.Close()
+		if lease != nil {
+			lease.Release()
+		}
 		return err
 	}
+	if g.onAfterAcceptBeforeBind != nil {
+		g.onAfterAcceptBeforeBind()
+	}
 	k := streamKey{b.SessionID, b.ConnectionEpoch, st.ID()}
-	ws := &watchStream{open: *claims, grantUntil: claims.AuthzUntil, until: until}
-	ws.gate = newGate(clk, st, capture)
+	ws := &watchStream{open: *claims, grantUntil: claims.AuthzUntil, until: until, lease: lease}
+	ws.gate = newGate(clk, st, capture, lease)
 	ws.gate.setUntil(until)
 	g.mu.Lock()
+	now := clk.Now()
+	if untilNow := g.deadline(claims.AuthzUntil); untilNow.Before(ws.until) {
+		ws.until = untilNow
+		ws.gate.setUntil(untilNow)
+	}
+	if !now.Before(ws.until) {
+		g.mu.Unlock()
+		_ = capture.Close()
+		_ = st.CloseWithCode(conduit.CloseUnauthenticated, ReasonExpired)
+		if lease != nil {
+			lease.Release()
+		}
+		return nil
+	}
+	if lease != nil {
+		// Acquire reg.mu while holding Guest.mu (strict Guest.mu -> reg.mu order).
+		if err := lease.Bind(func() { g.retireStream(k, ws) }); err != nil {
+			g.mu.Unlock()
+			_ = capture.Close()
+			_ = st.CloseWithCode(conduit.CloseForbidden, ReasonCaptureUnavail)
+			lease.Release()
+			return nil
+		}
+	}
 	if g.streams == nil {
 		g.streams = map[streamKey]*watchStream{}
 	}
@@ -241,13 +304,11 @@ func (g *Guest) HandleStreamOpen(ctx context.Context, open *conduitv1.StreamOpen
 		}
 	}}
 	go func() {
-		err := pipe(ws.gate, st, capture, filter)
+		_ = pipe(ws.gate, st, capture, filter)
 		g.untrack(k, ws)
-		if errors.Is(err, ErrProtocol) {
-			ws.gate.shut(conduit.CloseForbidden, ReasonWatchOnly)
-			return
+		if lease != nil {
+			lease.Release()
 		}
-		ws.gate.shut(conduit.CloseNormal, "")
 	}()
 	return nil
 }
@@ -292,6 +353,13 @@ func (g *Guest) untrack(k streamKey, ws *watchStream) {
 	}
 }
 
+// retireStream untracks ws (preserving pointer-identity guards) and shuts its
+// gate on generation retirement. Invoked outside reg.mu.
+func (g *Guest) retireStream(k streamKey, ws *watchStream) {
+	g.untrack(k, ws)
+	ws.gate.shut(conduit.CloseForbidden, ReasonCaptureUnavail)
+}
+
 // Renew applies the renewal grant token to the stream streamID of the
 // session ctx belongs to and returns the new enforced deadline. It accepts
 // only a renewal bound to this stream's open grant (target, session, epoch,
@@ -306,17 +374,27 @@ func (g *Guest) Renew(ctx context.Context, streamID uint32, token []byte) (time.
 	}
 	b := target.BindingFromWelcome(w)
 	k := streamKey{b.SessionID, b.ConnectionEpoch, streamID}
+
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	ws := g.streams[k]
 	now := g.clk().Now()
 	if ws == nil || !now.Before(ws.until) {
+		g.mu.Unlock()
 		return time.Time{}, ErrUntracked
 	}
 	if g.Keys == nil {
+		g.mu.Unlock()
 		return time.Time{}, target.ErrNoKeys
 	}
-	c, err := grant.VerifyRenewal(ctx, token, g.Keys, grant.RenewalExpectation{
+	if ws.lease != nil {
+		if err := ws.lease.Recheck(); err != nil {
+			g.mu.Unlock()
+			return time.Time{}, err
+		}
+	}
+	keys := g.Keys
+	replay := g.Replay
+	expect := grant.RenewalExpectation{
 		Target:    ws.open.Target,
 		ProjectID: ws.open.ProjectID,
 		Subject:   ws.open.Subject,
@@ -329,19 +407,48 @@ func (g *Guest) Renew(ctx context.Context, streamID uint32, token []byte) (time.
 		After:     ws.grantUntil,
 		NotAfter:  now.Add(ws.open.AuthzInterval),
 		ClockSkew: g.ClockSkew,
-	}, g.Replay, now)
+	}
+	g.mu.Unlock()
+
+	c, err := grant.VerifyRenewal(ctx, token, keys, expect, replay, now)
 	if err != nil {
 		return time.Time{}, err
 	}
+	if g.onRenewAfterVerifyBeforeCommit != nil {
+		g.onRenewAfterVerifyBeforeCommit()
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.streams[k] != ws {
+		return time.Time{}, ErrUntracked
+	}
+	commitNow := g.clk().Now()
+	if !commitNow.Before(ws.until) {
+		return time.Time{}, ErrUntracked
+	}
+	if !c.AuthzUntil.After(ws.grantUntil) {
+		return time.Time{}, errors.New("guestwatch: renewal does not extend grant")
+	}
 	until := g.deadline(c.AuthzUntil)
-	if !now.Before(until) {
+	if !commitNow.Before(until) {
 		return time.Time{}, fmt.Errorf("%w: renewal lands past the credential expiry", ErrNoCredential)
 	}
-	ws.grantUntil = c.AuthzUntil
-	if until.After(ws.until) {
-		ws.until = until
-		ws.gate.setUntil(until)
-		g.armLocked(k, ws)
+	apply := func() {
+		ws.grantUntil = c.AuthzUntil
+		if until.After(ws.until) {
+			ws.until = until
+			ws.gate.setUntil(until)
+			g.armLocked(k, ws)
+		}
+	}
+	if ws.lease != nil {
+		// Re-verify generation liveness and commit atomically under Guest.mu -> reg.mu.
+		if err := ws.lease.Commit(apply); err != nil {
+			return time.Time{}, err
+		}
+	} else {
+		apply()
 	}
 	return ws.until, nil
 }
@@ -368,20 +475,47 @@ type gate struct {
 	clk     clock.Clock
 	viewer  conduit.Stream
 	capture io.ReadWriteCloser
+	lease   CaptureLease
 	until   atomic.Int64 // unix nanos
 	closed  atomic.Bool
 	once    sync.Once
 }
 
-func newGate(clk clock.Clock, viewer conduit.Stream, capture io.ReadWriteCloser) *gate {
-	return &gate{clk: clk, viewer: viewer, capture: capture}
+func newGate(clk clock.Clock, viewer conduit.Stream, capture io.ReadWriteCloser, lease CaptureLease) *gate {
+	return &gate{clk: clk, viewer: viewer, capture: capture, lease: lease}
 }
 
 func (g *gate) setUntil(t time.Time) { g.until.Store(t.UnixNano()) }
 
-// open reports whether a byte may still be forwarded.
+// open reports whether a byte may still be forwarded (early-refusal check).
 func (g *gate) open() bool {
-	return !g.closed.Load() && g.clk.Now().UnixNano() < g.until.Load()
+	if g.closed.Load() || g.clk.Now().UnixNano() >= g.until.Load() {
+		return false
+	}
+	if g.lease != nil && !g.lease.Live() {
+		return false
+	}
+	return true
+}
+
+// writeGated reserves a single write admission against generation retirement
+// (when lease != nil), writes p to dst, and releases the reservation when the
+// single write returns.
+func (g *gate) writeGated(dst io.Writer, p []byte) error {
+	if !g.open() {
+		return errGateClosed
+	}
+	if g.lease != nil {
+		if !g.lease.BeginWrite() {
+			return errGateClosed
+		}
+		defer g.lease.EndWrite()
+		if !g.open() {
+			return errGateClosed
+		}
+	}
+	_, err := dst.Write(p)
+	return err
 }
 
 // expire shuts the gate at the deadline.
@@ -406,10 +540,16 @@ var errGateClosed = errors.New("guestwatch: watch stream closed")
 
 // pipe forwards capture-to-viewer bytes unchanged and viewer-to-capture
 // bytes through filter until either side ends, the filter refuses, or the
-// gate shuts. It returns the first error (ErrProtocol for a refusal).
+// gate shuts. The first worker to return initiates shutdown, and pipe waits
+// for both workers (and all in-flight write reservations) to exit before
+// returning.
 func pipe(gt *gate, viewer conduit.Stream, capture io.ReadWriteCloser, filter *ClientFilter) error {
-	errc := make(chan error, 2)
-	go func() { errc <- copyGated(gt, viewer, capture) }()
+	type dirErr struct {
+		fromCapture bool
+		err         error
+	}
+	errc := make(chan dirErr, 2)
+	go func() { errc <- dirErr{fromCapture: true, err: copyGated(gt, viewer, capture)} }()
 	go func() {
 		buf := make([]byte, 32<<10)
 		for {
@@ -417,27 +557,33 @@ func pipe(gt *gate, viewer conduit.Stream, capture io.ReadWriteCloser, filter *C
 			if n > 0 {
 				out, ferr := filter.Feed(buf[:n])
 				if len(out) > 0 {
-					if !gt.open() {
-						errc <- errGateClosed
-						return
-					}
-					if _, werr := capture.Write(out); werr != nil {
-						errc <- werr
+					if werr := gt.writeGated(capture, out); werr != nil {
+						errc <- dirErr{err: werr}
 						return
 					}
 				}
 				if ferr != nil {
-					errc <- ferr
+					errc <- dirErr{err: ferr}
 					return
 				}
 			}
 			if err != nil {
-				errc <- err
+				errc <- dirErr{err: err}
 				return
 			}
 		}
 	}()
-	err := <-errc
+	first := <-errc
+	err := first.err
+	switch {
+	case errors.Is(err, ErrProtocol):
+		gt.shut(conduit.CloseForbidden, ReasonWatchOnly)
+	case gt.lease != nil && (first.fromCapture || !gt.lease.Live()):
+		gt.shut(conduit.CloseForbidden, ReasonCaptureUnavail)
+	default:
+		gt.shut(conduit.CloseNormal, "")
+	}
+	<-errc
 	if errors.Is(err, ErrProtocol) {
 		return err
 	}
@@ -447,16 +593,13 @@ func pipe(gt *gate, viewer conduit.Stream, capture io.ReadWriteCloser, filter *C
 	return err
 }
 
-// copyGated copies src to dst, checking the gate before every write.
+// copyGated copies src to dst, reserving write admission before every write.
 func copyGated(gt *gate, dst io.Writer, src io.Reader) error {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
-			if !gt.open() {
-				return errGateClosed
-			}
-			if _, werr := dst.Write(buf[:n]); werr != nil {
+			if werr := gt.writeGated(dst, buf[:n]); werr != nil {
 				return werr
 			}
 		}
