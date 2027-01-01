@@ -146,7 +146,12 @@ interface ArtifactsListResponse {
 /** Resolves a project ID to a human-readable project label for Documents rows. */
 export type ProjectNameLookup = (projectId: string) => string | undefined;
 
-/** Maximum artifact rows fetched per Documents load (matches pkg/artifacts MaxListLimit). */
+/**
+ * Maximum artifact rows fetched per Documents load (matches pkg/artifacts
+ * MaxListLimit). Returns the 100 most recently updated readable artifacts;
+ * older artifacts beyond this page are not queried via a server-side `?q=`
+ * fallback.
+ */
 export const PALETTE_ARTIFACTS_LIMIT = 100;
 
 /** How long a fetched Documents artifact list is reused before re-fetching. */
@@ -500,10 +505,12 @@ export function buildDocumentCandidates(records: readonly RecentFile[]): Palette
 }
 
 /**
- * Fetch the caller's most recently updated readable artifacts (`mine=1` scopes
- * server-side to owned, visible-project, and explicitly shared artifacts).
- * Suppresses access-denied toasts because Documents degrades silently when
- * artifacts are disabled or unavailable.
+ * Fetch up to {@link PALETTE_ARTIFACTS_LIMIT} (100) of the caller's most
+ * recently updated readable artifacts (`mine=1` scopes server-side to owned,
+ * visible-project, and explicitly shared artifacts; no server-side `?q=`
+ * fallback is issued for older artifacts beyond that cap). Suppresses
+ * access-denied toasts because Documents degrades silently when artifacts are
+ * disabled or unavailable.
  */
 export async function fetchPaletteArtifacts(signal?: AbortSignal): Promise<RawPaletteArtifact[]> {
   const options: ApiFetchOptions = {
@@ -709,6 +716,7 @@ export class ChatPaletteDataController {
   private artifactsAbort: AbortController | null = null;
   private documentArtifacts: RawPaletteArtifact[] | null = null;
   private documentArtifactsAt = 0;
+  private documentArtifactsUserId: string | null = null;
 
   /**
    * Per-space thread state from the most recent Threads load/retry, kept so
@@ -1160,13 +1168,19 @@ export class ChatPaletteDataController {
 
   /**
    * Load readable artifacts for the Documents group, reusing the last
-   * successful response while it is inside {@link PALETTE_ARTIFACTS_CACHE_MS}.
-   * Rejects with an AbortError-like error when cancelled or superseded, and
-   * with {@link PaletteLoadError} on fetch/parse failures so callers can
-   * degrade silently without losing recent-file candidates.
+   * successful response while it is inside {@link PALETTE_ARTIFACTS_CACHE_MS}
+   * and belongs to the same `userId`. Rejects with an AbortError-like error
+   * when cancelled or superseded, and with {@link PaletteLoadError} on
+   * fetch/parse failures so callers can degrade silently without losing
+   * recent-file candidates.
    */
-  async loadDocumentArtifacts(): Promise<PaletteCandidate[]> {
-    const fresh = this.freshDocumentArtifacts();
+  async loadDocumentArtifacts(userId = ''): Promise<PaletteCandidate[]> {
+    if (this.documentArtifactsUserId !== null && this.documentArtifactsUserId !== userId) {
+      this.documentArtifacts = null;
+      this.documentArtifactsAt = 0;
+      this.documentArtifactsUserId = null;
+    }
+    const fresh = this.freshDocumentArtifacts(userId);
     if (fresh) {
       return buildArtifactDocumentCandidates(fresh, this.projectName);
     }
@@ -1184,12 +1198,26 @@ export class ChatPaletteDataController {
       }
       this.documentArtifacts = artifacts;
       this.documentArtifactsAt = Date.now();
+      this.documentArtifactsUserId = userId;
       return buildArtifactDocumentCandidates(artifacts, this.projectName);
     } catch (err) {
       return reclassifyIfStale(err, controller.signal.aborted, !isCurrent());
     } finally {
       if (this.artifactsAbort === controller) this.artifactsAbort = null;
     }
+  }
+
+  /**
+   * Abort any in-flight artifact load and drop cached artifact rows (e.g. when
+   * the signed-in user identity changes).
+   */
+  clearDocumentArtifacts(): void {
+    this.artifactsGeneration++;
+    this.artifactsAbort?.abort();
+    this.artifactsAbort = null;
+    this.documentArtifacts = null;
+    this.documentArtifactsAt = 0;
+    this.documentArtifactsUserId = null;
   }
 
   /**
@@ -1201,8 +1229,8 @@ export class ChatPaletteDataController {
     return buildArtifactDocumentCandidates(this.documentArtifacts, this.projectName);
   }
 
-  private freshDocumentArtifacts(): RawPaletteArtifact[] | null {
-    if (!this.documentArtifacts) return null;
+  private freshDocumentArtifacts(userId: string): RawPaletteArtifact[] | null {
+    if (!this.documentArtifacts || this.documentArtifactsUserId !== userId) return null;
     return Date.now() - this.documentArtifactsAt < PALETTE_ARTIFACTS_CACHE_MS
       ? this.documentArtifacts
       : null;

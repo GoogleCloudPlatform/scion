@@ -2584,4 +2584,48 @@ describe('ChatPaletteDataController.loadDocumentArtifacts', () => {
     expect(seenSignal?.aborted).toBe(true);
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
+
+  it('keys the 30s artifact cache by userId so a different user never sees cached artifact titles', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-29T12:00:00Z'));
+    apiFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          artifacts: [
+            {
+              id: 'a-u1',
+              title: 'User 1 Secret',
+              scopeRef: 'p1',
+              updatedAt: '2026-09-29T11:00:00Z',
+            },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          artifacts: [
+            { id: 'a-u2', title: 'User 2 Plan', scopeRef: 'p2', updatedAt: '2026-09-29T11:30:00Z' },
+          ],
+        })
+      );
+
+    const controller = new ChatPaletteDataController();
+    const u1First = await controller.loadDocumentArtifacts('user-1');
+    expect(u1First.map((c) => c.label)).toEqual(['User 1 Secret']);
+    expect(apiFetchMock).toHaveBeenCalledTimes(1);
+
+    // Same user within TTL: hits cache.
+    const u1Cached = await controller.loadDocumentArtifacts('user-1');
+    expect(u1Cached.map((c) => c.label)).toEqual(['User 1 Secret']);
+    expect(apiFetchMock).toHaveBeenCalledTimes(1);
+
+    // Different user within TTL: invalidates cache and fetches fresh rows.
+    const u2First = await controller.loadDocumentArtifacts('user-2');
+    expect(u2First.map((c) => c.label)).toEqual(['User 2 Plan']);
+    expect(apiFetchMock).toHaveBeenCalledTimes(2);
+
+    // clearDocumentArtifacts() drops cached rows immediately.
+    controller.clearDocumentArtifacts();
+    expect(controller.deriveDocumentArtifactCandidates()).toEqual([]);
+  });
 });

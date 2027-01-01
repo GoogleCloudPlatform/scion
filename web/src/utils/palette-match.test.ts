@@ -27,6 +27,7 @@ import {
   highlightRangesFor,
   activityMsFromTimestamp,
   rankCandidates,
+  rankGroupCandidates,
   normalizeQuery,
   mergeAdjacent,
   type HighlightRange,
@@ -645,7 +646,7 @@ describe('rankCandidates: group tie-break order', () => {
   });
 });
 
-describe('rankCandidates: rankPriority (artifact preference within equal match quality)', () => {
+describe('rankCandidates / rankGroupCandidates: rankPriority scoping and strict weak ordering', () => {
   function docCandidate(
     overrides: Partial<PaletteCandidate> & { id: string; label: string }
   ): PaletteCandidate {
@@ -659,7 +660,81 @@ describe('rankCandidates: rankPriority (artifact preference within equal match q
     };
   }
 
-  it('outranks a path document at equal match quality (every tier), even when the path is more recent', () => {
+  it('cross-group: an artifact (rankPriority 1) does not outrank a Thread, Agent, or Person at equal tier', () => {
+    const T = 1_800_000_000_000;
+    const staleArtifact = docCandidate({
+      id: 'art-old',
+      label: 'alpha-notes',
+      activityMs: T - 10_000_000,
+      rankPriority: 1,
+    });
+    const thread = agentCandidate({
+      id: 'thread-1',
+      group: 'threads',
+      label: 'alpha-general',
+      activityMs: T,
+    });
+    const agent = agentCandidate({
+      id: 'agent-1',
+      group: 'agents',
+      label: 'alpha-bot',
+      activityMs: T,
+    });
+    const person = agentCandidate({
+      id: 'person-1',
+      group: 'people',
+      label: 'alpha-user',
+      activityMs: T,
+    });
+
+    const ranked = rankCandidates('alpha', [staleArtifact, person, agent, thread]);
+    expect(ranked.map((r) => r.candidate.id)).toEqual([
+      'thread-1',
+      'agent-1',
+      'person-1',
+      'art-old',
+    ]);
+  });
+
+  it('cross-group: equal-tier, equal-timestamp ties keep Threads > Agents > People > Documents even with rankPriority 1', () => {
+    const T = 1_800_000_000_000;
+    const artifact = docCandidate({
+      id: 'art-1',
+      label: 'Alpha',
+      searchFields: ['Doc Title', 'Alpha'],
+      activityMs: T,
+      rankPriority: 1,
+    });
+    const thread = agentCandidate({
+      id: 'thread-1',
+      group: 'threads',
+      label: 'General',
+      searchFields: ['General', 'Alpha'],
+      activityMs: T,
+    });
+    const agent = agentCandidate({
+      id: 'agent-1',
+      group: 'agents',
+      label: 'Coder',
+      searchFields: ['Coder', 'Alpha'],
+      activityMs: T,
+    });
+    const person = agentCandidate({
+      id: 'person-1',
+      group: 'people',
+      label: 'Alpha',
+      activityMs: T,
+    });
+
+    expect(
+      rankCandidates('alpha', [artifact, person, agent, thread]).map((r) => r.candidate.id)
+    ).toEqual(['thread-1', 'agent-1', 'person-1', 'art-1']);
+    expect(
+      rankCandidates('', [artifact, person, agent, thread]).map((r) => r.candidate.id)
+    ).toEqual(['thread-1', 'agent-1', 'person-1', 'art-1']);
+  });
+
+  it('within Documents: outranks a path document at equal match quality (every tier), even when the path is more recent', () => {
     for (const [query, label] of [
       ['spec', 'spec'], // tier 0 (exact)
       ['spec', 'spec-notes'], // tier 1 (prefix)
@@ -677,13 +752,13 @@ describe('rankCandidates: rankPriority (artifact preference within equal match q
         label,
         activityMs: 9_000_000,
       });
-      const ranked = rankCandidates(query, [path, artifact]);
+      const ranked = rankGroupCandidates(query, [path, artifact]);
       expect(ranked.map((r) => r.candidate.id)).toEqual(['art-1', 'path-1']);
       expect(ranked[0].tier).toBe(ranked[1].tier);
     }
   });
 
-  it('never lets rankPriority cross a match-tier boundary (a better path match always beats a weaker artifact match)', () => {
+  it('within Documents: never lets rankPriority cross a match-tier boundary (a better path match always beats a weaker artifact match)', () => {
     const exactPath = docCandidate({ id: 'path-exact', label: 'spec', activityMs: 100 });
     const prefixArtifact = docCandidate({
       id: 'art-prefix',
@@ -710,7 +785,7 @@ describe('rankCandidates: rankPriority (artifact preference within equal match q
       rankPriority: 1,
     });
 
-    const ranked = rankCandidates('spec', [
+    const ranked = rankGroupCandidates('spec', [
       subseqArtifact,
       substringPath,
       substringArtifact,
@@ -729,7 +804,7 @@ describe('rankCandidates: rankPriority (artifact preference within equal match q
     expect(ranked.map((r) => r.tier)).toEqual([0, 1, 1, 2, 2, 3]);
   });
 
-  it('ranks a recently updated artifact above an older artifact with the same match, interleaved with paths', () => {
+  it('within Documents: ranks a recently updated artifact above an older artifact with the same match, interleaved with paths', () => {
     const T = 1_700_000_000_000;
     const exactPath = docCandidate({ id: 'path-exact', label: 'spec', activityMs: T - 10_000_000 });
     const newerArtifact = docCandidate({
@@ -756,7 +831,7 @@ describe('rankCandidates: rankPriority (artifact preference within equal match q
       rankPriority: 1,
     });
 
-    const ranked = rankCandidates('spec', [
+    const ranked = rankGroupCandidates('spec', [
       subArtifact,
       olderArtifact,
       prefixPath,
@@ -772,7 +847,7 @@ describe('rankCandidates: rankPriority (artifact preference within equal match q
     ]);
   });
 
-  it('on an empty query, interleaves artifacts and paths by recency and breaks timestamp ties in favor of artifacts', () => {
+  it('within Documents: on an empty query, interleaves artifacts and paths by recency and breaks timestamp ties in favor of artifacts', () => {
     const newestPath = docCandidate({ id: 'path-newest', label: 'a.md', activityMs: 3000 });
     const midArtifact = docCandidate({
       id: 'art-mid',
@@ -788,12 +863,78 @@ describe('rankCandidates: rankPriority (artifact preference within equal match q
       rankPriority: 1,
     });
 
-    const ranked = rankCandidates('', [oldestArtifact, midPath, midArtifact, newestPath]);
+    const ranked = rankGroupCandidates('', [oldestArtifact, midPath, midArtifact, newestPath]);
     expect(ranked.map((r) => r.candidate.id)).toEqual([
       'path-newest',
       'art-mid',
       'path-mid',
       'art-old',
     ]);
+  });
+
+  it('both global and within-group comparators are strict weak orderings (asymmetric, transitive, permutation-invariant)', () => {
+    function permutations<T>(items: T[]): T[][] {
+      if (items.length <= 1) return [items];
+      const out: T[][] = [];
+      for (let i = 0; i < items.length; i++) {
+        const rest = [...items.slice(0, i), ...items.slice(i + 1)];
+        for (const p of permutations(rest)) out.push([items[i], ...p]);
+      }
+      return out;
+    }
+
+    function assertStrictWeakOrder(
+      rankFn: (q: string, c: PaletteCandidate[]) => Array<{ candidate: PaletteCandidate }>,
+      query: string,
+      items: PaletteCandidate[]
+    ): void {
+      const before = (a: PaletteCandidate, b: PaletteCandidate): boolean => {
+        const ids = rankFn(query, [a, b]).map((r) => r.candidate.id);
+        return ids[0] === a.id && ids[1] === b.id;
+      };
+      // Asymmetry and transitivity across every pair and triple.
+      for (const a of items) {
+        for (const b of items) {
+          if (a.id === b.id) continue;
+          const ab = before(a, b);
+          const ba = before(b, a);
+          expect(ab !== ba).toBe(true);
+          for (const c of items) {
+            if (c.id === a.id || c.id === b.id) continue;
+            if (ab && before(b, c)) {
+              expect(before(a, c)).toBe(true);
+            }
+          }
+        }
+      }
+      // Permutation invariance across all n! input orderings.
+      const canonical = rankFn(query, items).map((r) => r.candidate.id);
+      for (const perm of permutations(items)) {
+        expect(rankFn(query, perm).map((r) => r.candidate.id)).toEqual(canonical);
+      }
+    }
+
+    // Cross-group set including the exact cycle trap (Artifact prio=1 t=100,
+    // Path prio=0 t=300, Thread prio=0 t=200) plus equal-timestamp ties.
+    const crossGroupSet: PaletteCandidate[] = [
+      docCandidate({ id: 'art-1', label: 'spec-a', activityMs: 100, rankPriority: 1 }),
+      docCandidate({ id: 'path-1', label: 'spec-b', activityMs: 300 }),
+      agentCandidate({ id: 'thread-1', group: 'threads', label: 'spec-c', activityMs: 200 }),
+      agentCandidate({ id: 'agent-1', group: 'agents', label: 'spec-d', activityMs: 200 }),
+      docCandidate({ id: 'art-exact', label: 'spec', activityMs: 50, rankPriority: 1 }),
+    ];
+    assertStrictWeakOrder(rankCandidates, 'spec', crossGroupSet);
+    assertStrictWeakOrder(rankCandidates, '', crossGroupSet);
+
+    // Within-Documents set with mixed tiers, priorities, and timestamps.
+    const withinDocsSet: PaletteCandidate[] = [
+      docCandidate({ id: 'path-exact', label: 'spec', activityMs: 50 }),
+      docCandidate({ id: 'art-old', label: 'spec-v1', activityMs: 100, rankPriority: 1 }),
+      docCandidate({ id: 'art-new', label: 'spec-v2', activityMs: 200, rankPriority: 1 }),
+      docCandidate({ id: 'path-new', label: 'spec-draft', activityMs: 300 }),
+      docCandidate({ id: 'art-sub', label: 'my-spec', activityMs: 400, rankPriority: 1 }),
+    ];
+    assertStrictWeakOrder(rankGroupCandidates, 'spec', withinDocsSet);
+    assertStrictWeakOrder(rankGroupCandidates, '', withinDocsSet);
   });
 });

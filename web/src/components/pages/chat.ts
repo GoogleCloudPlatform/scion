@@ -2482,6 +2482,11 @@ export class ScionPageChat extends LitElement {
     const filterUserId = this.pageData?.user?.id || '';
     if (filterUserId !== this._participantsFilterLoadedUser) {
       this._participantsFilterLoadedUser = filterUserId;
+      this._paletteDataController.clearDocumentArtifacts();
+      if (this._documentArtifactCandidates.length > 0) {
+        this._documentArtifactCandidates = [];
+        this._publishDocumentsGroup();
+      }
       const restored = loadChatMembersPref(filterUserId).showOnlyParticipants;
       if (this.v2ShowOnlyParticipants !== restored) {
         this.v2ShowOnlyParticipants = restored;
@@ -6745,7 +6750,8 @@ export class ScionPageChat extends LitElement {
    */
   private async _loadPaletteDocumentArtifacts(): Promise<void> {
     try {
-      const candidates = await this._paletteDataController.loadDocumentArtifacts();
+      const userId = this.pageData?.user?.id || '';
+      const candidates = await this._paletteDataController.loadDocumentArtifacts(userId);
       if (!this.v2PaletteOpen) return;
       this._documentArtifactCandidates = candidates;
       this._publishDocumentsGroup();

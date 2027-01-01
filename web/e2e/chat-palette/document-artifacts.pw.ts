@@ -24,6 +24,7 @@ import { test, expect, type Page } from '@playwright/test';
 import {
   setupApiMocks,
   SPACE_ALPHA,
+  THREAD_ALPHA,
   AGENT_WITH_DM,
   SELF_USER_ID,
   DOC_TEXT_FILE,
@@ -245,6 +246,64 @@ test('degrades silently when /api/v1/artifacts fails without blocking other grou
   await expect(
     page.locator('scion-quick-palette [aria-labelledby="palette-heading-agents"] .palette-option')
   ).toHaveCount(2);
+});
+
+test('slow /api/v1/artifacts response keeps other groups usable and does not jump selection away from an active Thread', async ({
+  page,
+}) => {
+  await setupApiMocks(page, {
+    spaces: [SPACE_ALPHA],
+    threadsByProjectId: { [SPACE_ALPHA.projectId]: [THREAD_ALPHA] },
+  });
+
+  let resolveArtifacts!: () => void;
+  const artifactsGate = new Promise<void>((resolve) => {
+    resolveArtifacts = resolve;
+  });
+  await page.route('**/api/v1/artifacts*', async (route) => {
+    await artifactsGate;
+    await route.fulfill({
+      status: 200,
+      json: {
+        artifacts: [
+          {
+            id: 'art-alpha-late',
+            title: 'Alpha',
+            scopeRef: SPACE_ALPHA.projectId,
+            updatedAt: '2026-09-30T23:59:59Z',
+          },
+        ],
+      },
+    });
+  });
+
+  await page.goto(`/e2e/chat-palette/fixture.html?route=${encodeURIComponent(DM_ROUTE)}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForFunction(() => !!document.querySelector('scion-page-chat'));
+
+  await page.keyboard.press('Control+k');
+  await expect(paletteDialog(page)).toBeVisible();
+  await paletteInput(page).fill('Alpha');
+
+  const activeOption = page.locator('scion-quick-palette .palette-option.active');
+  await expect(activeOption).toHaveCount(1);
+  const activeBefore = (await activeOption.locator('.palette-label-row').textContent())?.trim();
+  expect(activeBefore).toBeTruthy();
+  expect(activeBefore).not.toBe('Alpha');
+
+  // Now resolve the slow artifacts fetch: the artifact appears in Documents,
+  // but activeId must stay on the Thread/Agent already under the cursor.
+  resolveArtifacts();
+  await expect(documentOptions(page).locator('.palette-label-row')).toHaveText(['Alpha']);
+  await expect(activeOption.locator('.palette-label-row')).toHaveText(activeBefore!);
+
+  // Pressing Enter commits the original Thread/Agent, not the late artifact.
+  await page.keyboard.press('Enter');
+  await expect(paletteDialog(page)).toBeHidden();
+  await expect
+    .poll(() => page.evaluate(() => window.location.pathname))
+    .not.toContain('/artifacts/art-alpha-late');
 });
 
 for (const vp of [
