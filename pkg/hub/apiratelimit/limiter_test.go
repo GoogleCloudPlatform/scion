@@ -876,3 +876,164 @@ func TestLimiter_ProjectConfigCacheTTLInvalidationAndBounds(t *testing.T) {
 		t.Fatalf("expected reload after ForgetProject, got %d", got)
 	}
 }
+
+func TestLimiter_SlugCanonicalResolutionSharedBucketAndAliasInvalidation(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
+
+	const (
+		canonicalUUID = "11111111-2222-3333-4444-555555555555"
+		projectSlug   = "my-project-slug"
+	)
+
+	var mu sync.Mutex
+	currentCfg := ProjectRateConfig{
+		CanonicalID: canonicalUUID,
+		HasRPM:      true,
+		RPM:         1,
+		HasBurst:    true,
+		Burst:       1,
+	}
+	loadCounts := map[string]int{}
+
+	lim := NewLimiter(
+		Config{DefaultProjectRequestsPerMinute: 60, DefaultProjectBurst: 10},
+		WithClock(clk.Now),
+		WithProjectConfigLoader(func(_ context.Context, key string) (ProjectRateConfig, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			loadCounts[key]++
+			if key == canonicalUUID || key == projectSlug {
+				return currentCfg, nil
+			}
+			return ProjectRateConfig{}, nil
+		}),
+	)
+
+	// 1. First request via bare slug consumes the single burst token in the
+	//    canonical UUID's shared bucket.
+	if res := lim.Allow(projectSlug); !res.Allowed {
+		t.Fatalf("1st request via bare slug should pass: %+v", res)
+	}
+	if got := lim.TrackedProjects(); got != 1 {
+		t.Fatalf("TrackedProjects = %d, want 1", got)
+	}
+
+	// 2. Second request via canonical UUID hits the SAME bucket and is refused
+	//    with scopeId == canonicalUUID.
+	res := lim.Allow(canonicalUUID)
+	if res.Allowed || res.Scope != ScopeProject || res.ScopeID != canonicalUUID || res.RequestsPerMinute != 1 {
+		t.Fatalf("2nd request via UUID must share slug bucket and return canonicalUUID scopeId, got %+v", res)
+	}
+
+	// 3. Another request via bare slug also reports scopeId == canonicalUUID
+	//    and hits the cache without extra store lookups.
+	res = lim.Allow(projectSlug)
+	if res.Allowed || res.Scope != ScopeProject || res.ScopeID != canonicalUUID {
+		t.Fatalf("3rd request via bare slug must report canonicalUUID scopeId, got %+v", res)
+	}
+	if got := loadCounts[projectSlug]; got != 1 {
+		t.Fatalf("slug entry should be cached (1 load), got %d", got)
+	}
+	if got := lim.TrackedProjects(); got != 1 {
+		t.Fatalf("slug and UUID must share 1 bucket, got %d", got)
+	}
+
+	// 4. InvalidateProject(canonicalUUID) must immediately evict BOTH the UUID
+	//    cache entry AND the slug alias cache entry.
+	mu.Lock()
+	currentCfg = ProjectRateConfig{
+		CanonicalID: canonicalUUID,
+		HasRPM:      true,
+		RPM:         0, // explicit unlimited
+	}
+	mu.Unlock()
+	lim.InvalidateProject(canonicalUUID)
+	if got := lim.CachedProjectConfigs(); got != 0 {
+		t.Fatalf("CachedProjectConfigs after InvalidateProject(canonicalUUID) = %d, want 0", got)
+	}
+	if res := lim.Allow(projectSlug); !res.Allowed {
+		t.Fatalf("bare slug must immediately observe updated unlimited config after InvalidateProject: %+v", res)
+	}
+	if got := loadCounts[projectSlug]; got != 2 {
+		t.Fatalf("expected slug reload after InvalidateProject, got %d", got)
+	}
+
+	// 5. ForgetProject(canonicalUUID) evicts both slug alias cache and bucket.
+	mu.Lock()
+	currentCfg = ProjectRateConfig{
+		CanonicalID: canonicalUUID,
+		HasRPM:      true,
+		RPM:         1,
+		HasBurst:    true,
+		Burst:       1,
+	}
+	mu.Unlock()
+	lim.InvalidateProject(canonicalUUID)
+	if res := lim.Allow(projectSlug); !res.Allowed {
+		t.Fatalf("re-seed via slug: %+v", res)
+	}
+	lim.ForgetProject(canonicalUUID)
+	if got := lim.CachedProjectConfigs(); got != 0 {
+		t.Fatalf("CachedProjectConfigs after ForgetProject = %d, want 0", got)
+	}
+	if got := lim.TrackedProjects(); got != 0 {
+		t.Fatalf("TrackedProjects after ForgetProject = %d, want 0", got)
+	}
+}
+
+func TestLimiter_InFlightLoadRacingWithInvalidateDoesNotCacheStaleConfig(t *testing.T) {
+	clk := newFakeClock(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
+
+	loadStarted := make(chan struct{})
+	releaseLoad := make(chan struct{})
+	var callNum atomic.Int32
+
+	lim := NewLimiter(
+		Config{DefaultProjectRequestsPerMinute: 60, DefaultProjectBurst: 10},
+		WithClock(clk.Now),
+		WithProjectConfigLoader(func(_ context.Context, projectID string) (ProjectRateConfig, error) {
+			n := callNum.Add(1)
+			if n == 1 {
+				close(loadStarted)
+				<-releaseLoad
+				// Stale config read before PUT /settings committed.
+				return ProjectRateConfig{CanonicalID: projectID, HasRPM: true, RPM: 1, HasBurst: true, Burst: 1}, nil
+			}
+			// Fresh config read after PUT /settings committed.
+			return ProjectRateConfig{CanonicalID: projectID, HasRPM: true, RPM: 0}, nil
+		}),
+	)
+
+	done := make(chan Result, 1)
+	go func() {
+		done <- lim.Allow("proj-race")
+	}()
+
+	// Wait until the first load is in flight, then invalidate before it finishes.
+	<-loadStarted
+	lim.InvalidateProject("proj-race")
+	close(releaseLoad)
+
+	if res := <-done; !res.Allowed {
+		t.Fatalf("in-flight request should still complete with its loaded config: %+v", res)
+	}
+
+	// The stale result must NOT have been inserted into cfgCache.
+	if got := lim.CachedProjectConfigs(); got != 0 {
+		t.Fatalf("stale in-flight load must not repopulate cfgCache after InvalidateProject; got %d entries", got)
+	}
+
+	// The next request must miss the cache, load the fresh unlimited config,
+	// and succeed (even though the first call consumed the stale burst=1 token).
+	for i := range 3 {
+		if res := lim.Allow("proj-race"); !res.Allowed {
+			t.Fatalf("post-invalidation request %d must use fresh unlimited config: %+v", i, res)
+		}
+	}
+	if got := callNum.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 loader calls (1 stale + 1 fresh cached), got %d", got)
+	}
+	if got := lim.CachedProjectConfigs(); got != 1 {
+		t.Fatalf("fresh config should be cached (1 entry), got %d", got)
+	}
+}

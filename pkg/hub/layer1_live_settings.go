@@ -176,14 +176,23 @@ func newProjectAPIRateConfigLoader(st store.Store) apiratelimit.ProjectConfigLoa
 		proj, err := st.GetProject(ctx, projectID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				return apiratelimit.ProjectRateConfig{}, nil
+				proj, err = st.GetProjectBySlug(ctx, projectID)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return apiratelimit.ProjectRateConfig{}, nil
+					}
+					return apiratelimit.ProjectRateConfig{}, err
+				}
+			} else {
+				return apiratelimit.ProjectRateConfig{}, err
 			}
-			return apiratelimit.ProjectRateConfig{}, err
 		}
 		if proj == nil {
 			return apiratelimit.ProjectRateConfig{}, nil
 		}
-		return projectAPIRateConfigFromAnnotations(proj.Annotations), nil
+		cfg := projectAPIRateConfigFromAnnotations(proj.Annotations)
+		cfg.CanonicalID = proj.ID
+		return cfg, nil
 	}
 }
 

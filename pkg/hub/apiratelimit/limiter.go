@@ -96,6 +96,12 @@ func (c Config) EffectiveHubLimit() (rpm, burst int) {
 // ProjectRateConfig holds a project's stored API rate-limit override
 // annotations (loaded on cache miss).
 type ProjectRateConfig struct {
+	// CanonicalID is the project's canonical UUID when resolved by the loader
+	// (for example, when a request addressed a project by bare slug). When
+	// non-empty, it keys the per-project token bucket and is reported as
+	// scopeId in 429 details so UUID, {uuid}__{slug}, bare slug, and
+	// AgentIdentity requests share one bucket and override.
+	CanonicalID string
 	// HasRPM reports whether the project explicitly configured
 	// api-rate-limit-requests-per-minute. When false, the project inherits
 	// the Hub's default_project_requests_per_minute.
@@ -326,6 +332,8 @@ type Limiter struct {
 	cfgCacheMu          sync.Mutex
 	cfgCache            map[string]*projectConfigCacheEntry
 	cfgCacheOrder       list.List // front = MRU, back = LRU
+	cfgAliases          map[string]map[string]struct{}
+	cfgCacheGen         uint64
 	cfgCacheTTL         time.Duration
 	cfgCacheMaxEntries  int
 }
@@ -341,6 +349,7 @@ func NewLimiter(cfg Config, opts ...Option) *Limiter {
 		overflowBurstMult:  defaultOverflowBurstMultiplier,
 		now:                time.Now,
 		cfgCache:           make(map[string]*projectConfigCacheEntry),
+		cfgAliases:         make(map[string]map[string]struct{}),
 		cfgCacheTTL:        DefaultProjectConfigCacheTTL,
 		cfgCacheMaxEntries: DefaultProjectConfigCacheMaxEntries,
 	}
@@ -460,26 +469,69 @@ func (l *Limiter) UpdateConfig(next Config) {
 	l.cfg = next
 }
 
-// InvalidateProject evicts projectID from the in-memory project rate-config
-// cache so the next request immediately reloads stored annotations from the
-// store. Existing token-bucket state is preserved (clamped in place on next
-// evaluation) so saving settings cannot be abused to reset a drained bucket.
+func (l *Limiter) addCfgCacheAliasLocked(key, canonicalID string) {
+	if canonicalID == "" || canonicalID == key {
+		return
+	}
+	set, ok := l.cfgAliases[canonicalID]
+	if !ok {
+		set = make(map[string]struct{})
+		l.cfgAliases[canonicalID] = set
+	}
+	set[key] = struct{}{}
+}
+
+func (l *Limiter) removeCfgCacheEntryLocked(entry *projectConfigCacheEntry) {
+	if entry == nil {
+		return
+	}
+	if entry.elem != nil {
+		l.cfgCacheOrder.Remove(entry.elem)
+		entry.elem = nil
+	}
+	delete(l.cfgCache, entry.key)
+	if cid := entry.cfg.CanonicalID; cid != "" && cid != entry.key {
+		if set, ok := l.cfgAliases[cid]; ok {
+			delete(set, entry.key)
+			if len(set) == 0 {
+				delete(l.cfgAliases, cid)
+			}
+		}
+	}
+}
+
+// InvalidateProject evicts projectID (and any slug/alias entries that resolved
+// to projectID) from the in-memory project rate-config cache so the next
+// request immediately reloads stored annotations from the store. Bumps the
+// cache invalidation generation so an in-flight load that started before
+// invalidation cannot repopulate stale data. Existing token-bucket state is
+// preserved (clamped in place on next evaluation) so saving settings cannot be
+// abused to reset a drained bucket.
 func (l *Limiter) InvalidateProject(projectID string) {
 	if l == nil || projectID == "" {
 		return
 	}
 	l.cfgCacheMu.Lock()
+	l.cfgCacheGen++
 	if entry, ok := l.cfgCache[projectID]; ok {
-		if entry.elem != nil {
-			l.cfgCacheOrder.Remove(entry.elem)
+		l.removeCfgCacheEntryLocked(entry)
+	}
+	if aliases, ok := l.cfgAliases[projectID]; ok {
+		keys := make([]string, 0, len(aliases))
+		for k := range aliases {
+			keys = append(keys, k)
 		}
-		delete(l.cfgCache, projectID)
+		for _, k := range keys {
+			l.removeCfgCacheEntryLocked(l.cfgCache[k])
+		}
+		delete(l.cfgAliases, projectID)
 	}
 	l.cfgCacheMu.Unlock()
 }
 
-// ForgetProject removes projectID from both the project rate-config cache and
-// the active per-project token-bucket table (used on project deletion).
+// ForgetProject removes projectID (and any cached aliases resolving to it)
+// from both the project rate-config cache and the active per-project
+// token-bucket table (used on project deletion).
 func (l *Limiter) ForgetProject(projectID string) {
 	if l == nil || projectID == "" {
 		return
@@ -510,11 +562,9 @@ func (l *Limiter) getProjectOverride(ctx context.Context, projectID string) Proj
 			l.cfgCacheMu.Unlock()
 			return cfg
 		}
-		if entry.elem != nil {
-			l.cfgCacheOrder.Remove(entry.elem)
-		}
-		delete(l.cfgCache, projectID)
+		l.removeCfgCacheEntryLocked(entry)
 	}
+	gen := l.cfgCacheGen
 	l.cfgCacheMu.Unlock()
 
 	cfg, err := l.projectConfigLoader(ctx, projectID)
@@ -524,21 +574,37 @@ func (l *Limiter) getProjectOverride(ctx context.Context, projectID string) Proj
 
 	fetchedAt := l.now()
 	l.cfgCacheMu.Lock()
+	if l.cfgCacheGen != gen {
+		// An invalidation raced with this load; return the loaded config for
+		// the current call without caching potentially stale data.
+		l.cfgCacheMu.Unlock()
+		return cfg
+	}
 	if existing, ok := l.cfgCache[projectID]; ok {
+		if oldCID := existing.cfg.CanonicalID; oldCID != "" && oldCID != existing.key && oldCID != cfg.CanonicalID {
+			if set, ok := l.cfgAliases[oldCID]; ok {
+				delete(set, existing.key)
+				if len(set) == 0 {
+					delete(l.cfgAliases, oldCID)
+				}
+			}
+		}
 		existing.cfg = cfg
 		existing.fetchedAt = fetchedAt
 		if existing.elem != nil {
 			l.cfgCacheOrder.MoveToFront(existing.elem)
 		}
+		l.addCfgCacheAliasLocked(projectID, cfg.CanonicalID)
 	} else {
 		for l.cfgCacheMaxEntries > 0 && len(l.cfgCache) >= l.cfgCacheMaxEntries {
 			oldest := l.cfgCacheOrder.Back()
 			if oldest == nil {
 				break
 			}
-			l.cfgCacheOrder.Remove(oldest)
 			if oe, ok := oldest.Value.(*projectConfigCacheEntry); ok {
-				delete(l.cfgCache, oe.key)
+				l.removeCfgCacheEntryLocked(oe)
+			} else {
+				l.cfgCacheOrder.Remove(oldest)
 			}
 		}
 		if l.cfgCacheMaxEntries > 0 {
@@ -549,6 +615,7 @@ func (l *Limiter) getProjectOverride(ctx context.Context, projectID string) Proj
 			}
 			entry.elem = l.cfgCacheOrder.PushFront(entry)
 			l.cfgCache[projectID] = entry
+			l.addCfgCacheAliasLocked(projectID, cfg.CanonicalID)
 		}
 	}
 	l.cfgCacheMu.Unlock()
@@ -577,20 +644,25 @@ func (l *Limiter) AllowWithContext(ctx context.Context, projectID string) Result
 		override = l.getProjectOverride(ctx, projectID)
 	}
 
+	bucketKey := projectID
+	if override.CanonicalID != "" {
+		bucketKey = override.CanonicalID
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	hubRPM, hubBurst := l.cfg.EffectiveHubLimit()
 	projRPM, projBurst := l.cfg.EffectiveProjectLimit(override)
-	checkProj := projectID != "" && projRPM > 0
+	checkProj := bucketKey != "" && projRPM > 0
 	checkHub := hubRPM > 0
 
-	if !checkProj && projectID != "" {
-		if b, ok := l.projects[projectID]; ok {
+	if !checkProj && bucketKey != "" {
+		if b, ok := l.projects[bucketKey]; ok {
 			if b.elem != nil {
 				l.order.Remove(b.elem)
 			}
-			delete(l.projects, projectID)
+			delete(l.projects, bucketKey)
 		}
 	}
 
@@ -616,7 +688,7 @@ func (l *Limiter) AllowWithContext(ctx context.Context, projectID string) Result
 		projRate = float64(projRPM) / 60.0
 		projCap = float64(projBurst)
 
-		if b, ok := l.projects[projectID]; ok {
+		if b, ok := l.projects[bucketKey]; ok {
 			refillRate := b.lastRate
 			refillCap := b.lastCap
 			if refillRate <= 0 {
@@ -644,7 +716,7 @@ func (l *Limiter) AllowWithContext(ctx context.Context, projectID string) Result
 				return Result{
 					Allowed:           false,
 					Scope:             ScopeProject,
-					ScopeID:           projectID,
+					ScopeID:           bucketKey,
 					Limit:             LimitProject,
 					RequestsPerMinute: projRPM,
 					Burst:             projBurst,
@@ -664,7 +736,7 @@ func (l *Limiter) AllowWithContext(ctx context.Context, projectID string) Result
 				return Result{
 					Allowed:           false,
 					Scope:             ScopeProject,
-					ScopeID:           projectID,
+					ScopeID:           bucketKey,
 					Limit:             LimitProject,
 					RequestsPerMinute: projRPM,
 					Burst:             projBurst,
@@ -701,7 +773,7 @@ func (l *Limiter) AllowWithContext(ctx context.Context, projectID string) Result
 		}
 	case projNew:
 		nb := &projectBucket{
-			key:              projectID,
+			key:              bucketKey,
 			tokens:           float64(projBurst) - 1.0,
 			lastCheck:        now,
 			lastRate:         projRate,
@@ -710,7 +782,7 @@ func (l *Limiter) AllowWithContext(ctx context.Context, projectID string) Result
 			hasBurstOverride: override.HasBurst,
 		}
 		nb.elem = l.order.PushFront(nb)
-		l.projects[projectID] = nb
+		l.projects[bucketKey] = nb
 	case projOverflow:
 		l.overflow.tokens -= 1.0
 	}
