@@ -17,9 +17,15 @@
 package desktops
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usagereservation"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -278,33 +285,699 @@ func TestDeleteRace_G_DuplicateDeleteAndDelayedRetryLeaveReplacementCharge(t *te
 	assert.Equal(t, []string{bID}, chargedDesktopIDs(t, env.st, env.broker.ID), "the replacement's charge is untouched")
 }
 
-// (h) The in-process admission lock: a DELETE started while the create is
-// between admission and the Attempted commit cannot complete until the create
-// has committed; the delete then owns a dispatched row and releases once.
-func TestDeleteRace_H_InProcessDeleteWaitsForAdmissionToCommit(t *testing.T) {
-	env := newIntentEnv(t, 4)
-	var delCode atomicInt
-	deleteDone := make(chan struct{})
-	var blocked bool
-	env.handler.SetAfterBudgetAdmitHook(func(_, id string) {
-		go func() {
-			delCode.set(env.deleteDesktopHTTP(t, id))
-			close(deleteDone)
-		}()
+// oneDesktopBudget admits one default desktop (1000m/2048MiB) while leaving
+// spare broker slots so budget exhaustion and reuse are isolated from slot
+// limits.
+func oneDesktopBudget() *store.BrokerDesktopBudget {
+	return &store.BrokerDesktopBudget{
+		AllocatableCPUMillis: 1000, AllocatableMemoryMiB: 2048,
+		AgentDefaultCPUMillis: 500, AgentDefaultMemoryMiB: 512, MaxDesktops: 10,
+	}
+}
+
+type desktopReservationPair struct {
+	cpuRowID  uuid.UUID
+	memRowID  uuid.UUID
+	cpuAmount int64
+	memAmount int64
+	cpuRelAt  *time.Time
+	memRelAt  *time.Time
+}
+
+func queryDesktopReservationPairErr(ctx context.Context, env *intentEnv, desktopID string) (desktopReservationPair, error) {
+	rows, err := env.client.UsageReservation.Query().
+		Where(usagereservation.ResourceID("desktop:" + desktopID)).
+		WithLimitDefinition().
+		All(ctx)
+	if err != nil {
+		return desktopReservationPair{}, err
+	}
+	if len(rows) != 2 {
+		return desktopReservationPair{}, fmt.Errorf("expected exact CPU+memory reservation pair for desktop %s, got %d rows", desktopID, len(rows))
+	}
+
+	var pair desktopReservationPair
+	var sawCPU, sawMem bool
+	for _, r := range rows {
+		if r.Edges.LimitDefinition == nil {
+			return desktopReservationPair{}, fmt.Errorf("reservation %s missing limit_definition edge", r.ID)
+		}
+		switch r.Edges.LimitDefinition.Name {
+		case "broker_budget_cpu_millis":
+			pair.cpuRowID = r.ID
+			pair.cpuAmount = r.Reserved
+			pair.cpuRelAt = r.ReleasedAt
+			sawCPU = true
+		case "broker_budget_memory_mib":
+			pair.memRowID = r.ID
+			pair.memAmount = r.Reserved
+			pair.memRelAt = r.ReleasedAt
+			sawMem = true
+		default:
+			return desktopReservationPair{}, fmt.Errorf("unexpected limit definition %q on reservation %s", r.Edges.LimitDefinition.Name, r.ID)
+		}
+	}
+	if !sawCPU || !sawMem {
+		return desktopReservationPair{}, fmt.Errorf("expected both CPU and memory reservation rows for desktop %s", desktopID)
+	}
+	return pair, nil
+}
+
+func queryDesktopReservationPair(t *testing.T, env *intentEnv, desktopID string) desktopReservationPair {
+	t.Helper()
+	pair, err := queryDesktopReservationPairErr(context.Background(), env, desktopID)
+	require.NoError(t, err)
+	return pair
+}
+
+func totalDesktopReservationRows(t *testing.T, env *intentEnv) int {
+	t.Helper()
+	n, err := env.client.UsageReservation.Query().
+		Where(usagereservation.ResourceIDHasPrefix("desktop:")).
+		Count(context.Background())
+	require.NoError(t, err)
+	return n
+}
+
+func (e *intentEnv) createWithContext(ctx context.Context, principal string, body CreateDesktopRequest) (*http.Response, error) {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(body); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.srv.URL+"/api/v1/projects/"+e.proj.ID+"/desktops", &buf)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Test-Principal-ID", principal)
+	req.Header.Set("X-Test-Principal-Kind", store.DesktopPrincipalHuman)
+	return http.DefaultClient.Do(req)
+}
+
+func (e *intentEnv) deleteDesktopWithBodyErr(ctx context.Context, id string) (int, map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, e.srv.URL+"/api/v1/desktops/"+id, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("X-Test-Principal-ID", "owner-1")
+	req.Header.Set("X-Test-Principal-Kind", store.DesktopPrincipalHuman)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	out := map[string]any{}
+	_ = json.Unmarshal(raw, &out)
+	out["_raw"] = string(raw)
+	return resp.StatusCode, out, nil
+}
+
+func (e *intentEnv) deleteDesktopWithBody(t *testing.T, id string) (int, map[string]any) {
+	t.Helper()
+	status, body, err := e.deleteDesktopWithBodyErr(context.Background(), id)
+	require.NoError(t, err)
+	return status, body
+}
+
+func assertDeleteResponseFlags(t *testing.T, body map[string]any, wantCapacityReleased, wantAlreadyDeleted bool) {
+	t.Helper()
+	capVal, hasCap := body["capacity_released"]
+	require.True(t, hasCap, "response missing capacity_released key: %v", body["_raw"])
+	assert.Equal(t, wantCapacityReleased, capVal)
+	alreadyVal, hasAlready := body["already_deleted"]
+	require.True(t, hasAlready, "response missing already_deleted key: %v", body["_raw"])
+	assert.Equal(t, wantAlreadyDeleted, alreadyVal)
+}
+
+// boundedSchedule provides a single bounded cancellation path per schedule
+// observed by every barrier wait, worker goroutine, and HTTP request. Errors
+// from worker goroutines and HTTP/adapter callbacks are recorded via fail()
+// instead of calling testing.T.FailNow / require.* off the main test goroutine.
+type boundedSchedule struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu  sync.Mutex
+	err error
+}
+
+func newBoundedSchedule(timeout time.Duration) *boundedSchedule {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	return &boundedSchedule{ctx: ctx, cancel: cancel}
+}
+
+func (s *boundedSchedule) close() {
+	s.cancel()
+}
+
+// fail records the first error and immediately cancels the shared context so
+// every waiting peer unblocks promptly.
+func (s *boundedSchedule) fail(err error) {
+	if err == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.err == nil {
+		s.err = err
+	}
+	s.mu.Unlock()
+	s.cancel()
+}
+
+func (s *boundedSchedule) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+// wait blocks until ch is closed or s.ctx is cancelled/timed out. It returns
+// nil only on a genuine rendezvous (ch closed with no prior abort and s.ctx
+// still active); any abort or timeout cancels peers and returns a non-nil error.
+func (s *boundedSchedule) wait(label string, ch <-chan struct{}) error {
+	select {
+	case <-ch:
+		if err := s.Err(); err != nil {
+			return fmt.Errorf("%s aborted: %w", label, err)
+		}
+		if cerr := s.ctx.Err(); cerr != nil {
+			err := fmt.Errorf("%s cancelled: %w", label, cerr)
+			s.fail(err)
+			return err
+		}
+		return nil
+	case <-s.ctx.Done():
+		if err := s.Err(); err != nil {
+			return fmt.Errorf("%s aborted: %w", label, err)
+		}
+		err := fmt.Errorf("barrier %s timed out/cancelled: %w", label, s.ctx.Err())
+		s.fail(err)
+		return err
+	}
+}
+
+// join waits boundedly for a worker goroutine to exit after normal completion
+// or cancellation so callers never read shared results or clear hooks while
+// the worker is still running.
+func (s *boundedSchedule) join(label string, done <-chan struct{}, grace time.Duration) error {
+	select {
+	case <-done:
+		return nil
+	case <-time.After(grace):
+		err := fmt.Errorf("worker %s did not exit within %s", label, grace)
+		s.fail(err)
+		return err
+	}
+}
+
+// waitForDeleteLockContender observes contender registration during exclusion
+// by waiting until the concurrent DELETE goroutine has registered its ref on
+// the per-desktop delete lock under deleteMu while admitAndMarkAttempted still
+// holds the lock, and confirms DELETE has not completed before release.
+func waitForDeleteLockContender(sched *boundedSchedule, h *Handlers, desktopID string, deleteDone <-chan struct{}) (bool, error) {
+	ticker := time.NewTicker(1 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		h.deleteMu.Lock()
+		dl := h.deleteLocks[desktopID]
+		refs := 0
+		if dl != nil {
+			refs = dl.refs
+		}
+		h.deleteMu.Unlock()
+		if refs >= 2 {
+			select {
+			case <-deleteDone:
+				return false, fmt.Errorf("DELETE completed before admission lock released for desktop %s", desktopID)
+			default:
+				return true, nil
+			}
+		}
 		select {
 		case <-deleteDone:
-			blocked = false
-		case <-time.After(300 * time.Millisecond):
-			blocked = true
+			return false, fmt.Errorf("DELETE exited before contender registration under deleteMu for desktop %s", desktopID)
+		case <-sched.ctx.Done():
+			err := fmt.Errorf("timed out waiting for DELETE contender registration under deleteMu for desktop %s: %w", desktopID, sched.ctx.Err())
+			sched.fail(err)
+			return false, err
+		case <-ticker.C:
 		}
+	}
+}
+
+// (h) The in-process admission lock: a DELETE started while the create is
+// between admission and the Attempted commit registers as a contender under
+// deleteMu and cannot proceed until the create commits Attempted and releases
+// the lock. Once the lock is released, broker arrival order between Create and
+// Delete determines the teardown outcome; both schedules are tested explicitly.
+func TestDeleteRace_H_InProcessDeleteWaitsForAdmissionToCommit(t *testing.T) {
+	const scheduleTimeout = 10 * time.Second
+
+	t.Run("ScheduleA_CreateReachesBrokerBeforeDelete", func(t *testing.T) {
+		env := newIntentEnv(t, 4)
+		env.seedUser(t, "owner-1")
+
+		sched := newBoundedSchedule(scheduleTimeout)
+		defer sched.close()
+
+		brokerCreateDone := make(chan struct{})
+		deleteEnteredTeardown := make(chan struct{})
+		var closeCreateOnce, closeTeardownOnce sync.Once
+		// Order broker registration before DeleteDesktop teardown while also
+		// ensuring MarkDesktopDeleting commits before advanceCreate's Running
+		// transition so the stale-success 410 path is deterministic.
+		env.fa.loseReply = func() error {
+			closeCreateOnce.Do(func() { close(brokerCreateDone) })
+			if err := sched.wait("deleteEnteredTeardown", deleteEnteredTeardown); err != nil {
+				return err
+			}
+			return nil
+		}
+		env.fa.beforeDelete = func(_ string) {
+			closeTeardownOnce.Do(func() { close(deleteEnteredTeardown) })
+			_ = sched.wait("brokerCreateDone", brokerCreateDone)
+		}
+
+		var delStatus int
+		var delBody map[string]any
+		deleteDone := make(chan struct{})
+		var workerSpawned atomic.Bool
+
+		var hookMu sync.Mutex
+		var blocked bool
+		var desktopID string
+		var admittedPair desktopReservationPair
+
+		env.handler.SetAfterBudgetAdmitHook(func(_, id string) {
+			pair, err := queryDesktopReservationPairErr(sched.ctx, env, id)
+			if err != nil {
+				sched.fail(fmt.Errorf("query admitted reservation pair: %w", err))
+				return
+			}
+			if pair.cpuAmount != 1000 || pair.memAmount != 2048 || pair.cpuRelAt != nil || pair.memRelAt != nil {
+				sched.fail(fmt.Errorf("unexpected admitted pair: cpu=%d(rel=%v) mem=%d(rel=%v)", pair.cpuAmount, pair.cpuRelAt, pair.memAmount, pair.memRelAt))
+				return
+			}
+
+			workerSpawned.Store(true)
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						sched.fail(fmt.Errorf("delete worker panicked: %v", r))
+					}
+					close(deleteDone)
+				}()
+				st, body, derr := env.deleteDesktopWithBodyErr(sched.ctx, id)
+				if derr != nil {
+					sched.fail(fmt.Errorf("delete worker request failed: %w", derr))
+					return
+				}
+				delStatus = st
+				delBody = body
+			}()
+
+			ok, werr := waitForDeleteLockContender(sched, env.handler, id, deleteDone)
+			hookMu.Lock()
+			desktopID = id
+			admittedPair = pair
+			blocked = ok
+			hookMu.Unlock()
+			if werr != nil {
+				sched.fail(werr)
+			}
+		})
+
+		createResp, createErr := env.createWithContext(sched.ctx, "owner-1", CreateDesktopRequest{Name: "HA", RequestID: "req-ha"})
+		if createErr != nil {
+			sched.fail(fmt.Errorf("create request failed: %w", createErr))
+		}
+		if workerSpawned.Load() {
+			if err := sched.wait("deleteDone", deleteDone); err != nil {
+				_ = sched.join("deleteDone", deleteDone, 2*time.Second)
+			}
+		}
+		if createErr != nil || sched.Err() != nil {
+			// Ensure any unwinding server handler goroutine exits before clearing hooks.
+			env.srv.Close()
+		}
+		env.handler.SetAfterBudgetAdmitHook(nil)
+		env.fa.loseReply = nil
+		env.fa.beforeDelete = nil
+
+		require.NoError(t, sched.Err(), "bounded schedule A failed/timed out")
+		require.NoError(t, createErr)
+		require.True(t, workerSpawned.Load(), "DELETE worker should have been spawned at admission")
+
+		createStatus := createResp.StatusCode
+		createBody := decodeBody(t, createResp)
+
+		hookMu.Lock()
+		gotBlocked := blocked
+		gotDesktopID := desktopID
+		gotAdmittedPair := admittedPair
+		hookMu.Unlock()
+
+		assert.True(t, gotBlocked, "DELETE registered as contender during admission-lock exclusion without completing early")
+		assert.Equal(t, http.StatusOK, delStatus)
+		assertDeleteResponseFlags(t, delBody, true, false)
+		assert.Equal(t, http.StatusGone, createStatus)
+		assert.Equal(t, ErrCodeDesktopDeleted, errCode(createBody))
+
+		d, err := env.st.GetDesktop(context.Background(), gotDesktopID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DesktopStatusDeleted, d.Status)
+		assert.True(t, d.CapacityReleased)
+
+		assert.Equal(t, budgetCounts{1, 1, 0}, env.budget(), "released exactly once")
+		finalPair := queryDesktopReservationPair(t, env, gotDesktopID)
+		assert.Equal(t, gotAdmittedPair.cpuRowID, finalPair.cpuRowID)
+		assert.Equal(t, gotAdmittedPair.memRowID, finalPair.memRowID)
+		assert.NotNil(t, finalPair.cpuRelAt, "CPU reservation row stamped released")
+		assert.NotNil(t, finalPair.memRelAt, "memory reservation row stamped released")
 	})
-	resp := env.create(t, "owner-1", CreateDesktopRequest{Name: "H", RequestID: "req-h"})
-	env.handler.SetAfterBudgetAdmitHook(nil)
-	<-deleteDone
-	_ = resp.Body.Close()
-	assert.True(t, blocked, "the delete waited for the admission lock instead of interleaving")
-	assert.Equal(t, http.StatusOK, delCode.get())
-	assert.Equal(t, budgetCounts{1, 1, 0}, env.budget(), "released exactly once")
+
+	t.Run("ScheduleB_DeleteReachesBrokerBeforeCreate", func(t *testing.T) {
+		// One-desktop budget with spare broker slots (maxDesktops=4) isolates
+		// budget retention and reuse from broker slot limits.
+		env := newIntentEnv(t, 4)
+		env.seedUser(t, "owner-1")
+		env.putBrokerSettings(t, env.broker.ID, oneDesktopBudget(), false)
+
+		sched := newBoundedSchedule(scheduleTimeout)
+		defer sched.close()
+
+		var delStatus int
+		var delBody map[string]any
+		deleteDone := make(chan struct{})
+		var workerSpawned atomic.Bool
+
+		var hookMu sync.Mutex
+		var blocked bool
+		var desktopID string
+		var admittedPair desktopReservationPair
+
+		env.handler.SetAfterBudgetAdmitHook(func(_, id string) {
+			pair, err := queryDesktopReservationPairErr(sched.ctx, env, id)
+			if err != nil {
+				sched.fail(fmt.Errorf("query admitted reservation pair: %w", err))
+				return
+			}
+			if pair.cpuAmount != 1000 || pair.memAmount != 2048 || pair.cpuRelAt != nil || pair.memRelAt != nil {
+				sched.fail(fmt.Errorf("unexpected admitted pair: cpu=%d(rel=%v) mem=%d(rel=%v)", pair.cpuAmount, pair.cpuRelAt, pair.memAmount, pair.memRelAt))
+				return
+			}
+
+			workerSpawned.Store(true)
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						sched.fail(fmt.Errorf("delete worker panicked: %v", r))
+					}
+					close(deleteDone)
+				}()
+				st, body, derr := env.deleteDesktopWithBodyErr(sched.ctx, id)
+				if derr != nil {
+					sched.fail(fmt.Errorf("delete worker request failed: %w", derr))
+					return
+				}
+				delStatus = st
+				delBody = body
+			}()
+
+			ok, werr := waitForDeleteLockContender(sched, env.handler, id, deleteDone)
+			hookMu.Lock()
+			desktopID = id
+			admittedPair = pair
+			blocked = ok
+			hookMu.Unlock()
+			if werr != nil {
+				sched.fail(werr)
+			}
+		})
+
+		env.fa.beforeSend = func(_ desktop.CreateSpec) {
+			// Hold CreateDesktop until DELETE finishes MarkDesktopDeleting and
+			// teardown (tombstoneCancelled + AllocationUnknown -> 503).
+			_ = sched.wait("deleteDone-beforeSend", deleteDone)
+		}
+
+		createResp, createErr := env.createWithContext(sched.ctx, "owner-1", CreateDesktopRequest{Name: "HB", RequestID: "req-hb"})
+		if createErr != nil {
+			sched.fail(fmt.Errorf("create request failed: %w", createErr))
+		}
+		if workerSpawned.Load() {
+			if err := sched.wait("deleteDone", deleteDone); err != nil {
+				_ = sched.join("deleteDone", deleteDone, 2*time.Second)
+			}
+		}
+		if createErr != nil || sched.Err() != nil {
+			// Ensure any unwinding server handler goroutine exits before clearing hooks.
+			env.srv.Close()
+		}
+		// Clear first-request hooks before B2/B3 follow-up requests.
+		env.handler.SetAfterBudgetAdmitHook(nil)
+		env.fa.beforeSend = nil
+
+		require.NoError(t, sched.Err(), "bounded schedule B failed/timed out")
+		require.NoError(t, createErr)
+		require.True(t, workerSpawned.Load(), "DELETE worker should have been spawned at admission")
+
+		createStatus := createResp.StatusCode
+		createBody := decodeBody(t, createResp)
+
+		hookMu.Lock()
+		gotBlocked := blocked
+		gotDesktopID := desktopID
+		gotAdmittedPair := admittedPair
+		hookMu.Unlock()
+
+		// Step B1: initial Delete (503) + refused Create (410) conservatively
+		// retain the exact admission-captured reservation pair.
+		assert.True(t, gotBlocked, "DELETE registered as contender during admission-lock exclusion without completing early")
+		assert.Equal(t, http.StatusServiceUnavailable, delStatus)
+		assert.Equal(t, "broker_absence_unconfirmed", errCode(delBody))
+		assert.Equal(t, http.StatusGone, createStatus)
+		assert.Equal(t, ErrCodeDesktopDeleted, errCode(createBody))
+
+		d, err := env.st.GetDesktop(context.Background(), gotDesktopID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DesktopStatusDeleting, d.Status)
+		assert.Equal(t, store.DesktopDispatchAttempted, d.DispatchState)
+		assert.False(t, d.CapacityReleased)
+		assert.True(t, d.Quarantined)
+
+		assert.Equal(t, budgetCounts{1, 0, 1}, env.budget(), "charge conservatively retained while broker presence is unknown")
+		pairB1 := queryDesktopReservationPair(t, env, gotDesktopID)
+		assert.Equal(t, gotAdmittedPair.cpuRowID, pairB1.cpuRowID)
+		assert.Equal(t, gotAdmittedPair.memRowID, pairB1.memRowID)
+		assert.Nil(t, pairB1.cpuRelAt, "CPU reservation retained after ErrAllocationReleased")
+		assert.Nil(t, pairB1.memRelAt, "memory reservation retained after ErrAllocationReleased")
+
+		dispatchesBeforeB2 := env.effects(t).dispatches
+		rowsBeforeB2 := totalDesktopReservationRows(t, env)
+		require.Equal(t, 2, rowsBeforeB2)
+
+		// Step B2: retry DELETE while presence remains AllocationUnknown stays
+		// 503 with the same pair unreleased; a distinct Create is denied with
+		// 409 desktop_budget_exhausted, zero new dispatches, and zero new rows.
+		retryStatus, retryBody := env.deleteDesktopWithBody(t, gotDesktopID)
+		assert.Equal(t, http.StatusServiceUnavailable, retryStatus)
+		assert.Equal(t, "broker_absence_unconfirmed", errCode(retryBody))
+
+		dRetry, err := env.st.GetDesktop(context.Background(), gotDesktopID)
+		require.NoError(t, err)
+		assert.False(t, dRetry.CapacityReleased)
+
+		pairB2 := queryDesktopReservationPair(t, env, gotDesktopID)
+		assert.Equal(t, gotAdmittedPair.cpuRowID, pairB2.cpuRowID)
+		assert.Equal(t, gotAdmittedPair.memRowID, pairB2.memRowID)
+		assert.Nil(t, pairB2.cpuRelAt)
+		assert.Nil(t, pairB2.memRelAt)
+
+		deniedResp := env.create(t, "owner-1", CreateDesktopRequest{Name: "HB-Denied", RequestID: "req-hb-denied"})
+		deniedStatus := deniedResp.StatusCode
+		deniedBody := decodeBody(t, deniedResp)
+		assert.Equal(t, http.StatusConflict, deniedStatus)
+		assert.Equal(t, "desktop_budget_exhausted", errCode(deniedBody))
+		assert.Equal(t, dispatchesBeforeB2, env.effects(t).dispatches, "denied create must not dispatch to broker")
+		assert.Equal(t, rowsBeforeB2, totalDesktopReservationRows(t, env), "denied create must not insert reservation rows")
+		assert.Equal(t, budgetCounts{1, 0, 1}, env.budget())
+
+		// Step B3: controlled inspection-only exact-absence settlement via the
+		// existing absenceFor fixture (no fabricated broker release). Supplying
+		// AllocationAbsent here proves Hub handling of an authoritative absence
+		// signal only; actual broker/provider recovery to authoritative absence
+		// remains outside this fixture's scope.
+		env.fa.absenceFor.Store(d.AllocationID)
+
+		settleStatus, settleBody := env.deleteDesktopWithBody(t, gotDesktopID)
+		assert.Equal(t, http.StatusOK, settleStatus)
+		assertDeleteResponseFlags(t, settleBody, false, false)
+
+		dSettled, err := env.st.GetDesktop(context.Background(), gotDesktopID)
+		require.NoError(t, err)
+		assert.Equal(t, store.DesktopStatusDeleted, dSettled.Status)
+		assert.True(t, dSettled.CapacityReleased)
+		assert.Equal(t, budgetCounts{1, 1, 0}, env.budget(), "released exactly once on supplied AllocationAbsent")
+
+		pairB3 := queryDesktopReservationPair(t, env, gotDesktopID)
+		assert.Equal(t, gotAdmittedPair.cpuRowID, pairB3.cpuRowID)
+		assert.Equal(t, gotAdmittedPair.memRowID, pairB3.memRowID)
+		require.NotNil(t, pairB3.cpuRelAt)
+		require.NotNil(t, pairB3.memRelAt)
+		cpuReleasedAt := *pairB3.cpuRelAt
+		memReleasedAt := *pairB3.memRelAt
+
+		// Idempotent replay DELETE after settlement.
+		replayStatus, replayBody := env.deleteDesktopWithBody(t, gotDesktopID)
+		assert.Equal(t, http.StatusOK, replayStatus)
+		assertDeleteResponseFlags(t, replayBody, false, true)
+		assert.Equal(t, budgetCounts{1, 1, 0}, env.budget())
+		pairReplay := queryDesktopReservationPair(t, env, gotDesktopID)
+		assert.Equal(t, gotAdmittedPair.cpuRowID, pairReplay.cpuRowID)
+		assert.Equal(t, gotAdmittedPair.memRowID, pairReplay.memRowID)
+		require.NotNil(t, pairReplay.cpuRelAt)
+		require.NotNil(t, pairReplay.memRelAt)
+		assert.True(t, pairReplay.cpuRelAt.Equal(cpuReleasedAt), "replay DELETE must not mutate CPU ReleasedAt")
+		assert.True(t, pairReplay.memRelAt.Equal(memReleasedAt), "replay DELETE must not mutate memory ReleasedAt")
+
+		// Fresh distinct Create succeeds immediately with a new reservation pair.
+		reuseResp := env.create(t, "owner-1", CreateDesktopRequest{Name: "HB-Reuse", RequestID: "req-hb-reuse"})
+		reuseStatus := reuseResp.StatusCode
+		reuseBody := decodeBody(t, reuseResp)
+		require.Equal(t, http.StatusCreated, reuseStatus, "body: %v", reuseBody["_raw"])
+		reuseID := stringID(t, reuseBody)
+
+		reusePair := queryDesktopReservationPair(t, env, reuseID)
+		assert.NotEqual(t, gotAdmittedPair.cpuRowID, reusePair.cpuRowID)
+		assert.NotEqual(t, gotAdmittedPair.memRowID, reusePair.memRowID)
+		assert.Nil(t, reusePair.cpuRelAt)
+		assert.Nil(t, reusePair.memRelAt)
+		assert.Equal(t, budgetCounts{2, 1, 1}, env.budget())
+	})
+}
+
+// Negative/fault controls for boundedSchedule: withholding either rendezvous
+// side or failing early must fail promptly within the short sub-second control
+// budget, distinguish abort/timeout from genuine rendezvous, and unwind any
+// in-flight HTTP request without blocking server close or triggering -race.
+func TestDeleteRace_BoundedBarrierFaultControls(t *testing.T) {
+	t.Run("WithholdDeleteTeardownSignal", func(t *testing.T) {
+		sched := newBoundedSchedule(80 * time.Millisecond)
+		defer sched.close()
+
+		brokerCreateDone := make(chan struct{})
+		deleteEnteredTeardown := make(chan struct{}) // intentionally never closed
+
+		start := time.Now()
+		close(brokerCreateDone)
+		err := sched.wait("deleteEnteredTeardown", deleteEnteredTeardown)
+		elapsed := time.Since(start)
+
+		require.Error(t, err)
+		require.Error(t, sched.Err())
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, elapsed, time.Second, "withheld delete signal must fail promptly")
+	})
+
+	t.Run("WithholdBrokerCreateSignal", func(t *testing.T) {
+		sched := newBoundedSchedule(80 * time.Millisecond)
+		defer sched.close()
+
+		brokerCreateDone := make(chan struct{}) // intentionally never closed
+		deleteEnteredTeardown := make(chan struct{})
+
+		start := time.Now()
+		close(deleteEnteredTeardown)
+		err := sched.wait("brokerCreateDone", brokerCreateDone)
+		elapsed := time.Since(start)
+
+		require.Error(t, err)
+		require.Error(t, sched.Err())
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Less(t, elapsed, time.Second, "withheld create signal must fail promptly")
+	})
+
+	t.Run("EarlyCounterpartyFailureCancelsPeerImmediately", func(t *testing.T) {
+		// Use a long 5s timeout to prove cancellation happens immediately on
+		// counterparty failure rather than waiting for the deadline.
+		sched := newBoundedSchedule(5 * time.Second)
+		defer sched.close()
+
+		deleteDone := make(chan struct{})
+		waitErrCh := make(chan error, 1)
+		sentinel := errors.New("counterparty failed before signaling")
+
+		start := time.Now()
+		go func() {
+			waitErrCh <- sched.wait("deleteDone", deleteDone)
+		}()
+		go func() {
+			defer close(deleteDone)
+			sched.fail(sentinel)
+		}()
+
+		waitErr := <-waitErrCh
+		elapsed := time.Since(start)
+
+		require.Error(t, waitErr, "deferred close after failure must never be treated as a genuine rendezvous")
+		assert.ErrorIs(t, waitErr, sentinel)
+		assert.ErrorIs(t, sched.Err(), sentinel)
+		assert.Less(t, elapsed, time.Second, "early counterparty failure must cancel waiting peer immediately")
+	})
+
+	t.Run("WithheldBeforeSendUnwindsLiveHTTPRequestCleanly", func(t *testing.T) {
+		env := newIntentEnv(t, 4)
+		env.seedUser(t, "owner-1")
+
+		// Outer 10s cap protects setup/admission under -race; once beforeSend
+		// is entered, a short 80ms timer cancels the schedule to simulate a
+		// withheld counterparty barrier and prove prompt HTTP + server unwind.
+		sched := newBoundedSchedule(10 * time.Second)
+		defer sched.close()
+
+		neverSignaled := make(chan struct{})
+		var enteredAt atomic.Int64
+		var timerMu sync.Mutex
+		var faultTimer *time.Timer
+		env.fa.beforeSend = func(_ desktop.CreateSpec) {
+			enteredAt.Store(time.Now().UnixNano())
+			timerMu.Lock()
+			faultTimer = time.AfterFunc(80*time.Millisecond, func() {
+				sched.fail(fmt.Errorf("barrier deleteDone-beforeSend withheld: %w", context.DeadlineExceeded))
+			})
+			timerMu.Unlock()
+			_ = sched.wait("deleteDone-beforeSend", neverSignaled)
+		}
+
+		resp, reqErr := env.createWithContext(sched.ctx, "owner-1", CreateDesktopRequest{Name: "FaultCtrl", RequestID: "req-fault-ctrl"})
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		// Close the test HTTP server before clearing hooks to prove zero
+		// blocked server close and guarantee no handler goroutine still reads
+		// faultAdapter.beforeSend.
+		env.srv.Close()
+		timerMu.Lock()
+		if faultTimer != nil {
+			faultTimer.Stop()
+		}
+		timerMu.Unlock()
+		env.fa.beforeSend = nil
+
+		entered := enteredAt.Load()
+		require.NotZero(t, entered, "live HTTP create must reach beforeSend")
+		unwindElapsed := time.Since(time.Unix(0, entered))
+		require.Error(t, sched.Err(), "withheld beforeSend barrier must record a timeout error")
+		assert.ErrorIs(t, sched.Err(), context.DeadlineExceeded)
+		if reqErr != nil {
+			assert.ErrorIs(t, reqErr, context.Canceled)
+		}
+		assert.Less(t, unwindElapsed, 2*time.Second, "in-flight HTTP request and server close must unwind promptly")
+	})
 }
 
 type atomicInt struct {
