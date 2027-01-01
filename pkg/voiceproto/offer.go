@@ -163,7 +163,8 @@ func (s *Session) startOfferLocked(ctx context.Context, kind PlaybackKind, messa
 // backlog remains. Once no fresh reply is eligible, any armed catch-up offer
 // runs for awaiting-selection backlog items only.
 func (s *Session) drainOrOfferCatchupLocked(ctx context.Context) {
-	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
+	if !s.canEmitAudioLocked() || s.autoReplyDeferredLocked() ||
+		s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
 		return
 	}
 	if s.nextPlayableReplyLocked() != nil {
@@ -171,6 +172,11 @@ func (s *Session) drainOrOfferCatchupLocked(ctx context.Context) {
 			s.catchupAfterNextTurn = false
 		}
 		s.maybeStartNextPendingReplyLocked(ctx)
+		return
+	}
+	if s.deferredGroupedCatchup && s.catchupRecapV1 {
+		s.deferredGroupedCatchup = false
+		s.startGroupedCatchupLocked(ctx)
 		return
 	}
 	if s.catchupAfterNextTurn {

@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
@@ -55,6 +56,54 @@ type spokenPresentation struct {
 	// ordinal follow-ups clarify without playing or naming any old reply until
 	// the user explicitly lists replies again.
 	Fenced bool
+}
+
+// summarySourceEntry binds one confirmed catch-up summary source to its
+// immutable identity and safe disambiguation metadata (project, topic label,
+// creation time). It is committed strictly on #13330-confirmed presentation
+// (foreground recap.presented or validated EOF playback.ack(completed)) and
+// never relaxes OrderedSlotsUnambiguous for grouped ordinals.
+type summarySourceEntry struct {
+	MessageID     string
+	SenderAgentID string
+	Sender        string
+	ProjectID     string
+	Project       string
+	TopicLabel    string
+	CreatedAt     time.Time
+}
+
+type summarySourcesState struct {
+	Epoch   uint64
+	RecapID string
+	Entries []summarySourceEntry
+}
+
+// summaryClarifyTTL bounds how long a spoken summary clarification prompt
+// remains active before expiring.
+const summaryClarifyTTL = 2 * time.Minute
+
+type summaryClarifyState struct {
+	Epoch     uint64
+	RecapID   string
+	Full      bool
+	CreatedAt time.Time
+	Entries   []summarySourceEntry
+}
+
+// SetUserLocation configures the user's timezone for spoken summary
+// disambiguation times. Nil defaults to UTC with explicit "UTC" zone label.
+func (s *Session) SetUserLocation(loc *time.Location) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.userLocation = loc
+}
+
+func (s *Session) userLocationLocked() *time.Location {
+	if s.userLocation != nil {
+		return s.userLocation
+	}
+	return time.UTC
 }
 
 const (
@@ -266,6 +315,8 @@ func (s *Session) presentEntriesLocked(turnCtx context.Context, provider Provide
 		entries = entries[:maxSpokenPresentedReplies]
 	}
 	s.spokenPresented = spokenPresentation{Epoch: s.epoch, Entries: append([]spokenEntry(nil), entries...)}
+	s.summaryClarify = summaryClarifyState{}
+	s.staleSummaryClarify = summaryClarifyState{}
 	s.focusPresentedEntriesLocked(entries)
 	allowVoiceHint := verified && s.providerCanVerifySpokenAnswerLocked()
 	text := presentationText(len(all), entries, allowVoiceHint)
@@ -316,6 +367,8 @@ func (s *Session) presentPendingLocked(turnCtx context.Context, provider Provide
 // verification protects spoken numbers against alteration. Caller holds s.mu
 // and returns with s.mu released.
 func (s *Session) handleUpdatesNavLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, verified bool) error {
+	s.summaryClarify = summaryClarifyState{}
+	s.staleSummaryClarify = summaryClarifyState{}
 	if !verified || !s.proactiveNegotiated || s.unreadUpdatesCounter == nil {
 		s.spokenPresented = spokenPresentation{Epoch: s.epoch, Fenced: true}
 		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeLimitation, spokenUpdatesSafeNavCopy)
@@ -435,6 +488,15 @@ func (s *Session) handleSpokenPlayLocked(turnCtx context.Context, provider Provi
 		return s.presentEntriesLocked(turnCtx, provider, in, turnEpoch, turnID, all, "", kind, true)
 	}
 
+	if intent.Kind == SpokenPlaySender {
+		if s.hasConfirmedSummarySourcesLocked() {
+			return s.handleSummarySenderPlayLocked(turnCtx, provider, in, turnEpoch, turnID, intent)
+		}
+		if s.incompleteRecapLocked() {
+			return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification, RecallIncompleteRecapText)
+		}
+	}
+
 	if s.spokenPresented.Epoch == s.epoch && s.spokenPresented.Fenced &&
 		(intent.Kind == SpokenPlayIt || intent.Kind == SpokenPlayOrdinal) {
 		copyText := spokenCompetingSourcesClarifyCopy
@@ -507,6 +569,410 @@ func senderMatchesSpoken(sender, spoken string) bool {
 	return hint != "" && strings.Contains(name, " "+hint+" ")
 }
 
+func (s *Session) hasConfirmedSummarySourcesLocked() bool {
+	return s.summarySources.Epoch == s.epoch && len(s.summarySources.Entries) > 0
+}
+
+// hasActiveSummaryClarifyLocked reports whether a non-expired summary
+// disambiguation prompt is currently awaiting a human choice. Expired choices
+// are cleared on read (preserving their entries in staleSummaryClarify for
+// supersession refusal without extending their TTL). Caller holds s.mu.
+func (s *Session) hasActiveSummaryClarifyLocked() bool {
+	if s.summaryClarify.Epoch != s.epoch || len(s.summaryClarify.Entries) == 0 {
+		return false
+	}
+	if !s.summaryClarify.CreatedAt.IsZero() && s.clock().Sub(s.summaryClarify.CreatedAt) > summaryClarifyTTL {
+		s.staleSummaryClarify = s.summaryClarify
+		s.summaryClarify = summaryClarifyState{}
+		return false
+	}
+	return true
+}
+
+// handleSummarySenderPlayLocked resolves an explicit named-sender playback
+// request strictly against the confirmed catch-up summary snapshot. It never
+// falls through to live latest or hidden backlog, disambiguates duplicate
+// sender names by project and same-sender multi-items by time/topic (never
+// grouped ordinals), and rechecks live access before offering choices and
+// before admitting playback. Caller holds s.mu and returns with s.mu released.
+func (s *Session) handleSummarySenderPlayLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, intent SpokenPlayIntent) error {
+	s.staleSummaryClarify = summaryClarifyState{}
+	recapID := s.summarySources.RecapID
+
+	var matches []summarySourceEntry
+	for _, e := range s.summarySources.Entries {
+		if !senderMatchesSpoken(e.Sender, intent.Sender) {
+			continue
+		}
+		if intent.Project != "" && !senderMatchesSpoken(e.Project, intent.Project) {
+			continue
+		}
+		matches = append(matches, e)
+	}
+
+	if len(matches) == 0 {
+		s.summaryClarify = summaryClarifyState{}
+		msg := fmt.Sprintf("I don't see a message from %s in that summary.", intent.Sender)
+		if intent.Project != "" {
+			msg = fmt.Sprintf("I don't see a message from %s in %s in that summary.", intent.Sender, intent.Project)
+		}
+		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification, msg)
+	}
+
+	if len(matches) == 1 {
+		s.summaryClarify = summaryClarifyState{}
+		e := matches[0]
+		return s.playSpokenEntryLocked(turnCtx, provider, in, turnEpoch, turnID, spokenEntry{
+			MessageID:     e.MessageID,
+			SenderAgentID: e.SenderAgentID,
+			Sender:        e.Sender,
+		}, intent.Full)
+	}
+
+	// Multiple matches: reauthorize each distinct sender agent before offering
+	// any disambiguation choices so revoked projects/topics are never disclosed.
+	allowedByAgent := make(map[string]bool, len(matches))
+	for _, e := range matches {
+		if _, checked := allowedByAgent[e.SenderAgentID]; checked {
+			continue
+		}
+		allowed := s.accessAllowedWithUnlockLocked(turnCtx, e.SenderAgentID)
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			discardLocalSpeech(provider, in.UtteranceID)
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_play")
+			s.mu.Unlock()
+			return nil
+		}
+		allowedByAgent[e.SenderAgentID] = allowed
+	}
+	// Verify the same summary is still current after unlocked access checks.
+	if s.summarySources.Epoch != s.epoch || s.summarySources.RecapID != recapID {
+		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification,
+			"That summary was replaced. Which message from the latest summary would you like?")
+	}
+
+	authorized := make([]summarySourceEntry, 0, len(matches))
+	for _, e := range matches {
+		if !allowedByAgent[e.SenderAgentID] {
+			continue
+		}
+		rec, ok := s.replies[e.MessageID]
+		if !ok || rec.Completed || rec.Dismissed || rec.SenderAgentID != e.SenderAgentID {
+			continue
+		}
+		authorized = append(authorized, e)
+	}
+	if len(authorized) == 0 {
+		s.summaryClarify = summaryClarifyState{}
+		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeUnavailable,
+			"I can't play that reply because access to its sender has changed.")
+	}
+	if len(authorized) == 1 {
+		s.summaryClarify = summaryClarifyState{}
+		e := authorized[0]
+		return s.playSpokenEntryLocked(turnCtx, provider, in, turnEpoch, turnID, spokenEntry{
+			MessageID:     e.MessageID,
+			SenderAgentID: e.SenderAgentID,
+			Sender:        e.Sender,
+		}, intent.Full)
+	}
+
+	return s.speakSummaryClarifyLocked(turnCtx, provider, in, turnEpoch, turnID, recapID, intent.Full, authorized)
+}
+
+// speakSummaryClarifyLocked records the bounded clarification set with a clock
+// timestamp and speaks either project disambiguation (when candidates span
+// >= 2 distinct projects) or topic/time choices with explicit timezone (never
+// grouped ordinals). Caller holds s.mu and returns with s.mu released.
+func (s *Session) speakSummaryClarifyLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64, recapID string, full bool, authorized []summarySourceEntry) error {
+	s.summaryClarify = summaryClarifyState{
+		Epoch:     s.epoch,
+		RecapID:   recapID,
+		Full:      full,
+		CreatedAt: s.clock(),
+		Entries:   authorized,
+	}
+
+	// Check whether matches span distinct projects (duplicate sender names).
+	distinctProjects := make([]string, 0, len(authorized))
+	seenProj := make(map[string]struct{}, len(authorized))
+	for _, e := range authorized {
+		pKey := strings.ToLower(strings.TrimSpace(e.Project))
+		if pKey == "" {
+			continue
+		}
+		if _, dup := seenProj[pKey]; !dup {
+			seenProj[pKey] = struct{}{}
+			distinctProjects = append(distinctProjects, e.Project)
+		}
+	}
+	if len(distinctProjects) >= 2 {
+		projParts := make([]string, len(distinctProjects))
+		for i, p := range distinctProjects {
+			projParts[i] = fmt.Sprintf("%s in %s", authorized[0].Sender, p)
+		}
+		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification,
+			fmt.Sprintf("Which one do you mean: %s?", spokenJoinOr(projParts)))
+	}
+
+	// Same sender, same project: offer short choice by topic and/or time with
+	// user-local timezone or explicit UTC zone (never grouped ordinals).
+	loc := s.userLocationLocked()
+	descs := make([]string, 0, len(authorized))
+	for _, e := range authorized {
+		timeLabel := ""
+		if !e.CreatedAt.IsZero() {
+			timeLabel = e.CreatedAt.In(loc).Format("15:04 MST")
+		}
+		switch {
+		case e.TopicLabel != "" && timeLabel != "":
+			descs = append(descs, fmt.Sprintf("%s at %s", e.TopicLabel, timeLabel))
+		case e.TopicLabel != "":
+			descs = append(descs, e.TopicLabel)
+		case timeLabel != "":
+			descs = append(descs, fmt.Sprintf("the one at %s", timeLabel))
+		default:
+			descs = append(descs, e.Sender)
+		}
+	}
+	senderLabel := authorized[0].Sender
+	if len(distinctProjects) == 1 && distinctProjects[0] != "" {
+		senderLabel = fmt.Sprintf("%s in %s", authorized[0].Sender, distinctProjects[0])
+	}
+	return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification,
+		fmt.Sprintf("I have %s messages from %s in that summary: %s. Which one would you like?",
+			spokenCount(len(authorized)), senderLabel, spokenJoinOr(descs)))
+}
+
+var summaryClarifyNegations = map[string]bool{
+	"not": true, "don't": true, "dont": true, "never": true,
+	"no": true, "cancel": true, "stop": true, "skip": true, "neither": true,
+}
+
+// extractBoundedClarifyCore parses a strictly bounded affirmative selection
+// answer. Questions (trailing '?'), quoted spans, and utterances containing
+// negation tokens are rejected.
+func extractBoundedClarifyCore(transcript string) (string, bool) {
+	trimmed := strings.TrimSpace(transcript)
+	if trimmed == "" || strings.HasSuffix(trimmed, "?") {
+		return "", false
+	}
+	if stripped := catalog.StripQuotedSpans(trimmed); strings.TrimSpace(stripped) != trimmed {
+		return "", false
+	}
+	u := normalizeSpokenPlayUtterance(trimmed)
+	if u == "" {
+		return "", false
+	}
+	for _, tok := range strings.Fields(u) {
+		if summaryClarifyNegations[tok] {
+			return "", false
+		}
+	}
+	core := u
+	for _, prefix := range []string{"yes ", "yeah ", "yep "} {
+		if strings.HasPrefix(core, prefix) {
+			core = strings.TrimSpace(strings.TrimPrefix(core, prefix))
+			break
+		}
+	}
+	for _, prefix := range []string{"play me ", "read me ", "play ", "read "} {
+		if strings.HasPrefix(core, prefix) {
+			core = strings.TrimSpace(strings.TrimPrefix(core, prefix))
+			break
+		}
+	}
+	if strings.HasPrefix(core, "the ") {
+		core = strings.TrimSpace(strings.TrimPrefix(core, "the "))
+	}
+	for _, prefix := range []string{
+		"one about ", "message about ", "reply about ",
+		"one from ", "message from ", "reply from ",
+		"one in ", "message in ", "reply in ",
+		"one at ", "message at ", "reply at ",
+	} {
+		if strings.HasPrefix(core, prefix) {
+			core = strings.TrimSpace(strings.TrimPrefix(core, prefix))
+			break
+		}
+	}
+	for {
+		changed := false
+		for _, suffix := range []string{" to me", " in full", " one", " message", " reply", " project"} {
+			if strings.HasSuffix(core, suffix) {
+				core = strings.TrimSpace(strings.TrimSuffix(core, suffix))
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	if core == "" {
+		return "", false
+	}
+	return core, true
+}
+
+func summaryClarifyEntryMatchesBounded(core string, e summarySourceEntry, loc *time.Location, allowProject bool) bool {
+	if core == "" {
+		return false
+	}
+	topic := normalizeSpokenPlayUtterance(e.TopicLabel)
+	proj := normalizeSpokenPlayUtterance(e.Project)
+	sender := normalizeSpokenPlayUtterance(e.Sender)
+	var hhmm, hhmmZone string
+	if !e.CreatedAt.IsZero() {
+		lt := e.CreatedAt.In(loc)
+		hhmm = strings.ToLower(lt.Format("15:04"))
+		hhmmZone = strings.ToLower(lt.Format("15:04 MST"))
+	}
+
+	if topic != "" && core == topic {
+		return true
+	}
+	if hhmm != "" && (core == hhmm || core == hhmmZone || core == "at "+hhmm || core == "at "+hhmmZone) {
+		return true
+	}
+	if allowProject && proj != "" {
+		if core == proj || core == "in "+proj || core == "in the "+proj ||
+			(sender != "" && (core == sender+" in "+proj || core == sender+" in the "+proj)) {
+			return true
+		}
+	}
+	if topic != "" && proj != "" {
+		if core == proj+" "+topic || core == topic+" in "+proj || core == topic+" in the "+proj ||
+			core == topic+" one in "+proj || core == topic+" one in the "+proj {
+			return true
+		}
+	}
+	if topic != "" && hhmm != "" {
+		if core == topic+" at "+hhmm || core == topic+" at "+hhmmZone {
+			return true
+		}
+	}
+	return false
+}
+
+// tryHandleSummaryClarifyLocked resolves a bounded affirmative clarification
+// follow-up against s.summaryClarify (or refuses a non-expired stale choice
+// invalidated by a superseding summary). Returns (true, err) with s.mu
+// released when handled, or (false, nil) with s.mu still held when the
+// utterance is unrelated, negated, embedded, quoted, or expired.
+func (s *Session) tryHandleSummaryClarifyLocked(turnCtx context.Context, provider Provider, in *CommittedTurn, turnEpoch, turnID uint64) (bool, error) {
+	now := s.clock()
+	if s.summaryClarify.Epoch == s.epoch && len(s.summaryClarify.Entries) > 0 &&
+		!s.summaryClarify.CreatedAt.IsZero() && now.Sub(s.summaryClarify.CreatedAt) > summaryClarifyTTL {
+		s.summaryClarify = summaryClarifyState{}
+	}
+	if s.staleSummaryClarify.Epoch == s.epoch && len(s.staleSummaryClarify.Entries) > 0 &&
+		!s.staleSummaryClarify.CreatedAt.IsZero() && now.Sub(s.staleSummaryClarify.CreatedAt) > summaryClarifyTTL {
+		s.staleSummaryClarify = summaryClarifyState{}
+	}
+
+	core, ok := extractBoundedClarifyCore(in.Transcript)
+	if !ok {
+		return false, nil
+	}
+	loc := s.userLocationLocked()
+
+	if s.summaryClarify.Epoch == s.epoch && len(s.summaryClarify.Entries) > 0 &&
+		s.summaryClarify.RecapID == s.summarySources.RecapID {
+		distinctProj := false
+		if len(s.summaryClarify.Entries) >= 2 {
+			firstProj := strings.ToLower(strings.TrimSpace(s.summaryClarify.Entries[0].Project))
+			for _, e := range s.summaryClarify.Entries[1:] {
+				if strings.ToLower(strings.TrimSpace(e.Project)) != firstProj {
+					distinctProj = true
+					break
+				}
+			}
+		}
+		var matches []summarySourceEntry
+		for _, e := range s.summaryClarify.Entries {
+			if summaryClarifyEntryMatchesBounded(core, e, loc, distinctProj) {
+				matches = append(matches, e)
+			}
+		}
+		if len(matches) == 1 {
+			e := matches[0]
+			full := s.summaryClarify.Full
+			s.summaryClarify = summaryClarifyState{}
+			err := s.playSpokenEntryLocked(turnCtx, provider, in, turnEpoch, turnID, spokenEntry{
+				MessageID:     e.MessageID,
+				SenderAgentID: e.SenderAgentID,
+				Sender:        e.Sender,
+			}, full)
+			return true, err
+		}
+		if len(matches) > 1 {
+			// Narrowed (e.g. user chose project "orchard" which has 2 items):
+			// reauthorize narrowed candidates and offer topic/time choices.
+			recapID := s.summaryClarify.RecapID
+			full := s.summaryClarify.Full
+			allowedByAgent := make(map[string]bool, len(matches))
+			for _, e := range matches {
+				if _, checked := allowedByAgent[e.SenderAgentID]; checked {
+					continue
+				}
+				allowed := s.accessAllowedWithUnlockLocked(turnCtx, e.SenderAgentID)
+				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+					discardLocalSpeech(provider, in.UtteranceID)
+					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_spoken_play")
+					s.mu.Unlock()
+					return true, nil
+				}
+				allowedByAgent[e.SenderAgentID] = allowed
+			}
+			if s.summarySources.Epoch != s.epoch || s.summarySources.RecapID != recapID {
+				err := s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification,
+					"That summary was replaced. Which message from the latest summary would you like?")
+				return true, err
+			}
+			authorized := make([]summarySourceEntry, 0, len(matches))
+			for _, e := range matches {
+				if !allowedByAgent[e.SenderAgentID] {
+					continue
+				}
+				if rec, exists := s.replies[e.MessageID]; exists && !rec.Completed && !rec.Dismissed && rec.SenderAgentID == e.SenderAgentID {
+					authorized = append(authorized, e)
+				}
+			}
+			if len(authorized) == 0 {
+				s.summaryClarify = summaryClarifyState{}
+				err := s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeUnavailable,
+					"I can't play that reply because access to its sender has changed.")
+				return true, err
+			}
+			if len(authorized) == 1 {
+				s.summaryClarify = summaryClarifyState{}
+				e := authorized[0]
+				err := s.playSpokenEntryLocked(turnCtx, provider, in, turnEpoch, turnID, spokenEntry{
+					MessageID:     e.MessageID,
+					SenderAgentID: e.SenderAgentID,
+					Sender:        e.Sender,
+				}, full)
+				return true, err
+			}
+			err := s.speakSummaryClarifyLocked(turnCtx, provider, in, turnEpoch, turnID, recapID, full, authorized)
+			return true, err
+		}
+		return false, nil
+	}
+
+	if s.staleSummaryClarify.Epoch == s.epoch && len(s.staleSummaryClarify.Entries) > 0 {
+		for _, e := range s.staleSummaryClarify.Entries {
+			if summaryClarifyEntryMatchesBounded(core, e, loc, true) {
+				s.staleSummaryClarify = summaryClarifyState{}
+				err := s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification,
+					"That choice was from an earlier summary. Which message from the latest summary would you like?")
+				return true, err
+			}
+		}
+	}
+	return false, nil
+}
+
 // playSpokenEntryLocked rechecks dismissal, completion and access for the
 // bound entry, then admits it to the card-play queue. A failed recheck is
 // spoken and never retargets another reply.
@@ -540,6 +1006,9 @@ func (s *Session) playSpokenEntryLocked(turnCtx context.Context, provider Provid
 	}
 	if !allowed {
 		return unavailable("I can't play that reply because access to its sender has changed.")
+	}
+	if full && strings.TrimSpace(rec.Summary) == "" {
+		return unavailable("The full original message is unavailable.")
 	}
 	if !s.canEmitAudioLocked() {
 		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeUnavailable, "I can't play that reply right now.")

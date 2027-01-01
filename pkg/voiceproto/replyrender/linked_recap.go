@@ -69,6 +69,7 @@ type LinkedRecapItem struct {
 	Project          string
 	ProjectRequired  bool
 	ParentVerified   bool
+	AllowParentless  bool
 	ParentLabel      string
 	Body             string
 	Sensitive        bool
@@ -275,6 +276,7 @@ type linkedRecapCanonical struct {
 	project          string
 	projectRequired  bool
 	parentVerified   bool
+	allowParentless  bool
 	parentLabel      string
 	body             string
 	sensitive        bool
@@ -293,6 +295,7 @@ func canonicalizeLinkedRecapItem(it LinkedRecapItem) linkedRecapCanonical {
 		project:          strings.TrimSpace(it.Project),
 		projectRequired:  it.ProjectRequired,
 		parentVerified:   it.ParentVerified,
+		allowParentless:  it.AllowParentless,
 		parentLabel:      strings.TrimSpace(stripControl(it.ParentLabel)),
 		body:             strings.TrimSpace(stripControl(it.Body)),
 		sensitive:        it.Sensitive,
@@ -311,6 +314,7 @@ func linkedRecapCanonicalEqual(a, b linkedRecapCanonical) bool {
 		a.project == b.project &&
 		a.projectRequired == b.projectRequired &&
 		a.parentVerified == b.parentVerified &&
+		a.allowParentless == b.allowParentless &&
 		a.parentLabel == b.parentLabel &&
 		a.body == b.body &&
 		a.sensitive == b.sensitive &&
@@ -385,7 +389,7 @@ func buildLinkedRecapGroups(items []LinkedRecapItem) (speech.CatchupRecapRequest
 		if eligibleCount >= MaxLinkedRecapItems {
 			break
 		}
-		if !it.ParentVerified || it.Sensitive || it.AlreadyRecapped {
+		if (!it.ParentVerified && !it.AllowParentless) || it.Sensitive || it.AlreadyRecapped {
 			continue
 		}
 		msgID := strings.TrimSpace(it.MessageID)

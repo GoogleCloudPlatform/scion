@@ -81,6 +81,17 @@ type IncomingReply struct {
 	Sender         string
 	Project        string
 	Summary        string
+	// RecapPreview carries an explicit Hub-authorized bounded recap
+	// representation (<= replyrender.MaxLinkedRecapItemBodyRunes) linked to
+	// this reply's canonical MessageID/SourceKey. When non-empty, grouped
+	// catch-up uses RecapPreview instead of Summary; when empty, Summary is
+	// passed unchanged (preserving over-limit exclusion for unqualified
+	// >400-rune summaries).
+	RecapPreview string
+	// PreviewOnly marks a reply whose Summary holds only a bounded preview
+	// (e.g., 33 runes) rather than the complete original, requiring live-
+	// authorized exact-ID retrieval via FullOriginalLoader for RenditionFull.
+	PreviewOnly    bool
 	Link           string
 	SourceRef      *SourceRefView
 	FrameCount     int
@@ -99,14 +110,20 @@ type IncomingReply struct {
 	// Proactive marks a message with trusted proactive provenance (e.g. a
 	// confirmed unsolicited agent update, never inferred from a missing or
 	// unauthorized parent link alone).
-	Proactive       bool
-	CreatedAt       time.Time
-	Recapped        bool
-	RecapOutcome    string
-	ReplayOffered   bool
-	PriorAttempt    bool
-	Revision        int64
-	CreatedRevision int64
+	Proactive bool
+	// OrdinaryLiveAuthorized is an explicit positive Hub-side provenance signal
+	// confirming #13355 ordinary-message Live authorization (canonical
+	// (conversation_id, message_id) in an authorized Live conversation with
+	// live source rights). It allows parentless ordinary messages into grouped
+	// catch-up without ever fabricating ParentVerified.
+	OrdinaryLiveAuthorized bool
+	CreatedAt              time.Time
+	Recapped               bool
+	RecapOutcome           string
+	ReplayOffered          bool
+	PriorAttempt           bool
+	Revision               int64
+	CreatedRevision        int64
 }
 
 // ReplyRecord tracks the durable state of a reply within the session.
@@ -375,6 +392,9 @@ type activePlaybackState struct {
 	// caption for the presented set with exactly one item per group in matching
 	// bound order and provenance, and no dropped or merged slots.
 	OrderedSlotsUnambiguous bool
+	// SummarySourcesCommitted is true once the unordered summarySources ledger
+	// has been committed for this recap via foreground recap.presented or EOF.
+	SummarySourcesCommitted bool
 	// StartedAt is when this playback began, used to bound the idle grace and
 	// Phase 1 pre-generated watchdog window.
 	StartedAt time.Time
@@ -678,9 +698,14 @@ type Session struct {
 
 	// Spoken playback of pending replies (ptone/scion#12738) and read-only
 	// Updates navigation routing (ptone/scion#13182).
-	spokenPlayAllowed    bool
-	spokenPresented      spokenPresentation
-	unreadUpdatesCounter UnreadUpdatesCounter
+	spokenPlayAllowed      bool
+	spokenPresented        spokenPresentation
+	summarySources         summarySourcesState
+	summaryClarify         summaryClarifyState
+	staleSummaryClarify    summaryClarifyState
+	deferredGroupedCatchup bool
+	userLocation           *time.Location
+	unreadUpdatesCounter   UnreadUpdatesCounter
 
 	// Stage 3 hands-free proactive triage focus isolation (ptone/scion#12549):
 	// primaryFocus holds the user's original conversation focus (e.g. Design /
@@ -694,6 +719,9 @@ type Session struct {
 	proactiveTriager       ProactiveTriager
 	onDigestHighlightsRead func()
 	onDigestDeferred       func()
+
+	// Exact-ID full-original loader for preview-only replies on RenditionFull.
+	fullOriginalLoader FullOriginalLoader
 }
 
 // NewSession constructs a Hub voice session wired to a Provider and Dispatcher.
@@ -1721,6 +1749,10 @@ func (s *Session) HandleRecapPresented(msg RecapPresentedMessage) error {
 		s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, firstID(pb.MessageIDs), msg.PlaybackID, "superseded_recap_presented")
 		return nil
 	}
+	if !pb.SummarySourcesCommitted {
+		pb.SummarySourcesCommitted = true
+		s.commitSummarySourcesLocked(pb.RecapID, pb.MessageIDs)
+	}
 	if !pb.OrderedSlotsUnambiguous {
 		s.recordTimelineLocked(TimelineStaleRejected, msg.Generation, firstID(pb.MessageIDs), msg.PlaybackID, "recap_slots_ambiguous")
 		return nil
@@ -2092,6 +2124,16 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			clear(pcm)
 			return s.handleSpokenPlayLocked(turnCtx, provider, in, turnEpoch, turnID, intent, true)
 		}
+		if handled, err := s.tryHandleSummaryClarifyLocked(turnCtx, provider, in, turnEpoch, turnID); handled {
+			dg.fastPath(TurnOpSpokenPlay, inputCategoryFor(in.Transcript, nil))
+			clear(pcm)
+			return err
+		}
+		// An unrelated turn ends any open summary clarification exchange.
+		if s.summaryClarify.Epoch == s.epoch && len(s.summaryClarify.Entries) > 0 {
+			s.staleSummaryClarify = s.summaryClarify
+		}
+		s.summaryClarify = summaryClarifyState{}
 	}
 	s.mu.Unlock()
 
@@ -2395,7 +2437,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		if err != nil {
 			// The send already happened (or was denied or is unknown): show the
 			// canonical committed outcome with the status, never retry.
-			if handled, herr := s.finishReceiptProviderFailureLocked(turnCtx, rec.Outcome, receiptPlaybackKind(rec.Outcome), reqID, in.UtteranceID, ErrorStageReceiptResponse, err); handled {
+			if handled, herr := s.finishReceiptProviderFailureLocked(turnCtx, turnID, rec.Outcome, receiptPlaybackKind(rec.Outcome), reqID, in.UtteranceID, ErrorStageReceiptResponse, err); handled {
 				return herr
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageReceiptResponse, "voice provider failed to generate receipt response", true, reqID)
@@ -2404,7 +2446,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		}
 		if strings.TrimSpace(spoken.Text) == "" {
 			err := fmt.Errorf("%w: %w: provider returned empty spoken receipt text", ErrInvalidProviderResponse, ErrEmptyReceiptResponse)
-			if handled, herr := s.finishReceiptProviderFailureLocked(turnCtx, rec.Outcome, receiptPlaybackKind(rec.Outcome), reqID, in.UtteranceID, ErrorStageReceiptResponse, err); handled {
+			if handled, herr := s.finishReceiptProviderFailureLocked(turnCtx, turnID, rec.Outcome, receiptPlaybackKind(rec.Outcome), reqID, in.UtteranceID, ErrorStageReceiptResponse, err); handled {
 				return herr
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageReceiptResponse, "voice provider returned an empty receipt response", true, reqID)
@@ -2449,7 +2491,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 				s.emitTextReceiptLocked(reqID, in.UtteranceID, spoken.Text)
 				s.emitAudioUnavailableStatusLocked(reqID, in.UtteranceID)
 				s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, spoken.Text, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonTextOnlyFallback)
-				s.drainQueuedRepliesAfterTextReceiptLocked(turnCtx)
+				s.drainQueuedRepliesAfterTextReceiptLocked(turnCtx, turnID)
 				s.mu.Unlock()
 				return nil
 			}
@@ -2475,7 +2517,7 @@ func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			// Any other synthesis failure (suppressed output, transport error,
 			// exhausted budget) keeps the canonical committed outcome with the
 			// status, with no retry and no generic error.
-			if handled, herr := s.finishReceiptProviderFailureLocked(turnCtx, rec.Outcome, kind, reqID, in.UtteranceID, ErrorStageSpeechSynthesis, err); handled {
+			if handled, herr := s.finishReceiptProviderFailureLocked(turnCtx, turnID, rec.Outcome, kind, reqID, in.UtteranceID, ErrorStageSpeechSynthesis, err); handled {
 				return herr
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
@@ -2836,9 +2878,25 @@ func (s *Session) HandleSessionCancelWithScope(msg SessionCancelMessage) (scope 
 
 	s.cancelPendingCuesLocked("cancelled by client")
 	s.clearPendingInboxConfirmLocked()
+	validStop := (msg.PlaybackID != "" && s.activePlayback != nil) || (msg.PlaybackID == "" && msg.Generation >= s.generation)
+	if validStop {
+		hadActiveChoiceOrDeferred := s.hasActiveSummaryClarifyLocked() || s.deferredGroupedCatchup
+		s.deferredGroupedCatchup = false
+		s.summaryClarify = summaryClarifyState{}
+		s.cancelReplyPlayForStopLocked()
+		for _, mid := range s.pendingOrder {
+			if r, ok := s.replies[mid]; ok && !r.Completed && !r.Dismissed {
+				if hadActiveChoiceOrDeferred {
+					r.AwaitExplicitSelection = true
+				}
+				if r.IsBacklog && !r.Recapped {
+					r.RecapAttempted = true
+				}
+			}
+		}
+	}
 	if msg.PlaybackID == "" && msg.Generation >= s.generation {
 		s.cancelSeq++
-		s.cancelReplyPlayForStopLocked()
 		if s.activeSynthID != 0 {
 			s.cancelInFlightSynthLocked()
 		}
@@ -2897,6 +2955,44 @@ func (s *Session) HandleSessionCancelWithScope(msg SessionCancelMessage) (scope 
 	return settledScope, true, nil
 }
 
+// checkReplyAccessDuringPlaybackLocked revalidates live per-sender access on
+// in-flight progress and completion ACKs for reply playbacks that carry a
+// non-empty SenderAgentID (matching pre-emit validation in
+// playReplyWithOptionsLocked). Returns false when the playback was superseded
+// while s.mu was released or was canceled due to revocation.
+// Caller holds s.mu.
+func (s *Session) checkReplyAccessDuringPlaybackLocked(ctx context.Context, pb *activePlaybackState) bool {
+	if pb.Kind != PlaybackKindReply || s.accessChecker == nil {
+		return true
+	}
+	rec, ok := s.replies[firstID(pb.MessageIDs)]
+	if !ok || rec.SenderAgentID == "" {
+		return true
+	}
+	senderAgentID := rec.SenderAgentID
+	pbEpoch, pbGen, pbID := s.epoch, pb.Generation, pb.PlaybackID
+	allowed := s.accessAllowedWithUnlockLocked(ctx, senderAgentID)
+	if s.activePlayback != pb || s.epoch != pbEpoch || pb.Generation != pbGen || pb.PlaybackID != pbID {
+		return false
+	}
+	if !allowed {
+		if r, exists := s.replies[firstID(pb.MessageIDs)]; exists && !r.Completed && !r.Dismissed {
+			r.AwaitExplicitSelection = true
+		}
+		s.stopActivePlaybackLocked(stopPlaybackOptions{
+			emitCancel:     true,
+			cancelMessage:  "access to replying agent revoked",
+			timelineDetail: "reply_access_revoked",
+			replyState:     CardPlaybackPending,
+			hasRemainder:   true,
+			emitCard:       false,
+		})
+		s.pruneFocusedAgentsLocked(s.epoch, map[string]bool{senderAgentID: true})
+		return false
+	}
+	return true
+}
+
 // HandlePlaybackAck processes client playback progress/completion/interruption.
 // Stale epoch or stale generation acknowledgments are rejected and cannot
 // consume cards, advance cursors, or complete replies.
@@ -2945,6 +3041,9 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			pb.LastProgressAckAt = s.clock()
 		}
 		s.spokenNoteAckLocked(pb, ack.Seq, false)
+		if !s.checkReplyAccessDuringPlaybackLocked(ctx, pb) {
+			return nil
+		}
 		s.pumpPlaybackFramesLocked()
 		return nil
 
@@ -2970,6 +3069,9 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			s.emitErrorLocked(ErrCodeInvalidMessage, fmt.Sprintf("completed ack seq %d requires final emitted frame seq %d", ack.Seq, lastFrameIdx), true, "")
 			return fmt.Errorf("completed ack seq %d requires final emitted frame seq %d (generated=%t)", ack.Seq, lastFrameIdx, pb.GeneratedSent)
 		}
+		if !s.checkReplyAccessDuringPlaybackLocked(ctx, pb) {
+			return nil
+		}
 		if ack.Seq > pb.LastAckedSeq {
 			pb.LastAckedSeq = ack.Seq
 		}
@@ -2985,6 +3087,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		finishedRecapSuperseded := pb.RecapSuperseded
 		finishedRecapSources := pb.RecapSources
 		finishedOrderedSlotsUnambiguous := pb.OrderedSlotsUnambiguous
+		finishedSummaryCommitted := pb.SummarySourcesCommitted
 		s.activePlayback = nil
 
 		if finishedKind == PlaybackKindReceipt || finishedKind == PlaybackKindClarification {
@@ -3009,6 +3112,9 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			}
 			s.pruneRetainedRepliesLocked()
 		} else if finishedKind == PlaybackKindCatchupRecap {
+			if !finishedSummaryCommitted && !finishedRecapSuperseded {
+				s.commitSummarySourcesLocked(finishedRecapID, finishedMsgIDs)
+			}
 			if !finishedRecapPresented && !finishedRecapSuperseded && finishedOrderedSlotsUnambiguous {
 				s.recall.incompleteRecapEpoch = 0
 				s.commitRecapSourcesLocked(finishedRecapSources)
@@ -3062,6 +3168,14 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		if s.canEmitAudioLocked() {
 			if finishedKind == PlaybackKindReceipt || finishedKind == PlaybackKindReply {
 				s.drainOrOfferCatchupLocked(ctx)
+				return nil
+			}
+			if s.deferredGroupedCatchup && s.catchupRecapV1 &&
+				!s.autoReplyDeferredLocked() &&
+				s.pendingReplyPlay == nil && s.activeReplyPlay == nil &&
+				s.nextPlayableReplyLocked() == nil {
+				s.deferredGroupedCatchup = false
+				s.startGroupedCatchupLocked(ctx)
 				return nil
 			}
 			s.maybeStartNextPendingReplyLocked(ctx)
@@ -3820,6 +3934,21 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 			}
 			return
 		}
+		if errors.Is(rerr, errFullOriginalUnavailable) || rec.PreviewOnly {
+			restoreSuperseded()
+			if manualPlay {
+				s.emitReplyDiagLocked(ReplyDiagEvent{
+					Stage:             "reply.play_terminal",
+					Outcome:           "refused",
+					MessageID:         rec.MessageID,
+					PlayRefusalReason: "reply_not_found",
+					ManualPlay:        true,
+				})
+				s.emitCardPlayErrorLocked(ErrCodeInvalidMessage, ErrorStageCardPlayUnavailable, "full original is unavailable", rec.MessageID, attemptID)
+			}
+			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", "full_original_unavailable")
+			return
+		}
 		spokenBody, _ := speech.CompactBody(rec.Summary)
 		summaryText = s.replyIntroLocked(rec) + spokenBody
 		rendition = RenditionFull
@@ -4070,7 +4199,10 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 			}
 		}
 	}
-	if rec.Dismissed || (!manualPlay && rec.Completed) || !s.canEmitAudioLocked() || s.epoch != preEmitEpoch || s.outputFence != preEmitFence || s.activePlayback != nil || s.activeSynthID != 0 {
+	if rec.Dismissed || (!manualPlay && rec.Completed) || !s.canEmitAudioLocked() ||
+		s.epoch != preEmitEpoch || s.outputFence != preEmitFence ||
+		s.activePlayback != nil || s.activeSynthID != 0 ||
+		(!manualPlay && (s.inFlightTurnID != 0 || len(s.turnQueue) > 0 || s.hasActiveConfirmationLocked())) {
 		restoreSuperseded()
 		return
 	}
@@ -4203,8 +4335,7 @@ func (s *Session) advanceAfterSpeechFailureLocked(ctx context.Context) {
 }
 
 func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
-	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 ||
-		s.pendingCardPlay != nil || s.activeCardPlay != nil ||
+	if !s.canEmitAudioLocked() || s.autoReplyDeferredLocked() ||
 		s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
 		return
 	}
@@ -4227,14 +4358,62 @@ func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
 		s.returnCuePending = false
 		_ = s.emitCueLocked(ctx, "return_catchup_cue")
 	}
-	if rec := s.nextPlayableReplyLocked(); rec != nil {
-		if !s.accessAllowedWithUnlockLocked(ctx, rec.SenderAgentID) {
-			rec.AwaitExplicitSelection = true
+	for {
+		if ctx.Err() != nil || !s.canEmitAudioLocked() || s.autoReplyDeferredLocked() ||
+			s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
 			return
 		}
-		if !rec.Completed && !rec.Dismissed && s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
-			s.playReplyWithCueLocked(ctx, rec, "queued_cue_"+rec.MessageID, "", false)
+		rec := s.nextPlayableReplyLocked()
+		if rec == nil {
+			return
 		}
+		res := &PendingReplyPlay{
+			Epoch:     s.epoch,
+			MessageID: rec.MessageID,
+			CueRefID:  "queued_cue_" + rec.MessageID,
+		}
+		s.activeReplyPlay = res
+		preEpoch := s.epoch
+		preFence := s.outputFence
+		preCancelSeq := s.cancelSeq
+		allowed := s.accessAllowedWithUnlockLocked(ctx, rec.SenderAgentID)
+		if s.activeReplyPlay != res || s.epoch != preEpoch || s.outputFence != preFence || s.cancelSeq != preCancelSeq {
+			if s.activeReplyPlay == res {
+				s.activeReplyPlay = nil
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			s.activeReplyPlay = nil
+			return
+		}
+		if !allowed {
+			s.activeReplyPlay = nil
+			if !rec.Completed && !rec.Dismissed {
+				rec.AwaitExplicitSelection = true
+			}
+			continue
+		}
+		if rec.Completed || rec.Dismissed || rec.AwaitExplicitSelection {
+			s.activeReplyPlay = nil
+			continue
+		}
+		if !s.canEmitAudioLocked() || s.autoReplyDeferredLocked() || s.pendingReplyPlay != nil {
+			s.activeReplyPlay = nil
+			return
+		}
+		s.playReplyWithCueLocked(ctx, rec, res.CueRefID, "", false)
+		ownedAfter := s.activeReplyPlay == res
+		if ownedAfter {
+			s.activeReplyPlay = nil
+		}
+		if !ownedAfter || s.activePlayback != nil || s.epoch != preEpoch || s.outputFence != preFence || s.cancelSeq != preCancelSeq {
+			return
+		}
+		if rec.PlaybackState == CardPlaybackSpeechFailed || rec.AwaitExplicitSelection || rec.Dismissed || rec.Completed {
+			continue
+		}
+		return
 	}
 }
 
@@ -4703,12 +4882,12 @@ func receiptPlaybackKind(outcome ToolOutcome) PlaybackKind {
 // status when eligible, never a retry or a generic session.error. handled is
 // false only for an outcome with no canonical caption, which keeps the generic
 // error path. When handled, s.mu is released.
-func (s *Session) finishReceiptProviderFailureLocked(ctx context.Context, outcome ToolOutcome, kind PlaybackKind, reqID, utteranceID string, stage ErrorStage, cause error) (bool, error) {
+func (s *Session) finishReceiptProviderFailureLocked(ctx context.Context, turnID uint64, outcome ToolOutcome, kind PlaybackKind, reqID, utteranceID string, stage ErrorStage, cause error) (bool, error) {
 	if outcome == ToolOutcomeAccepted {
-		return true, s.finishReceiptFallbackLocked(ctx, reqID, utteranceID, stage, cause)
+		return true, s.finishReceiptFallbackLocked(ctx, turnID, reqID, utteranceID, stage, cause)
 	}
 	if text, ok := nonAcceptedReceiptFallback(outcome); ok {
-		return true, s.finishNonAcceptedReceiptFallbackLocked(ctx, kind, reqID, utteranceID, text, stage, cause)
+		return true, s.finishNonAcceptedReceiptFallbackLocked(ctx, turnID, kind, reqID, utteranceID, text, stage, cause)
 	}
 	return false, nil
 }
@@ -4725,7 +4904,7 @@ func (s *Session) receiptSpeechEligibleLocked() bool {
 
 // emitReceiptCaptionLocked shows a receipt outcome as a single final caption
 // and, when speech was eligible, the display-only status once.
-func (s *Session) emitReceiptCaptionLocked(ctx context.Context, reqID, utteranceID, text string, kind VisibleAnswerKind, eligible bool) {
+func (s *Session) emitReceiptCaptionLocked(ctx context.Context, turnID uint64, reqID, utteranceID, text string, kind VisibleAnswerKind, eligible bool) {
 	s.nextCaptionSeq++
 	captionMsg := CaptionUpdateMessage{
 		V:       ProtocolVersion,
@@ -4748,13 +4927,22 @@ func (s *Session) emitReceiptCaptionLocked(ctx context.Context, reqID, utterance
 		s.emitAudioUnavailableStatusLocked(reqID, utteranceID)
 		// No receipt playback will complete to advance the queue, so let any
 		// replies that arrived during the turn play now.
-		s.drainQueuedRepliesAfterTextReceiptLocked(ctx)
+		s.drainQueuedRepliesAfterTextReceiptLocked(ctx, turnID)
 	}
 }
 
 // drainQueuedRepliesAfterTextReceiptLocked starts queued replies after a
-// receipt that was shown as text because its speech failed.
-func (s *Session) drainQueuedRepliesAfterTextReceiptLocked(ctx context.Context) {
+// receipt that was shown as text because its speech failed. Clear both
+// inFlightTurnID and inFlightCancel only for the finishing turnID (matching
+// normal turn completion) so a newer turn is never disturbed and idle timeout
+// never sees a stale inFlightCancel; deferred cancelTurn() still runs on turn
+// unwind, and any subsequent queued human turn in turnQueue still defers
+// automatic speech.
+func (s *Session) drainQueuedRepliesAfterTextReceiptLocked(ctx context.Context, turnID uint64) {
+	if turnID != 0 && s.inFlightTurnID == turnID {
+		s.inFlightTurnID = 0
+		s.inFlightCancel = nil
+	}
 	if s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
 		s.drainOrOfferCatchupLocked(ctx)
 	}
@@ -4768,11 +4956,11 @@ func (s *Session) drainQueuedRepliesAfterTextReceiptLocked(ctx context.Context) 
 // Only verified accepted receipts reach this path. The returned error is
 // marked Handled so the Hub can still log the sanitized trigger. s.mu is held
 // on entry and released before return.
-func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, utteranceID string, stage ErrorStage, cause error) error {
+func (s *Session) finishReceiptFallbackLocked(ctx context.Context, turnID uint64, reqID, utteranceID string, stage ErrorStage, cause error) error {
 	if s.inFlightReceiptRequest == reqID {
 		s.inFlightReceiptRequest = ""
 	}
-	s.emitReceiptCaptionLocked(ctx, reqID, utteranceID, ReceiptFallbackCaption, VisibleAnswerReceipt, s.receiptSpeechEligibleLocked())
+	s.emitReceiptCaptionLocked(ctx, turnID, reqID, utteranceID, ReceiptFallbackCaption, VisibleAnswerReceipt, s.receiptSpeechEligibleLocked())
 	s.mu.Unlock()
 	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}
 }
@@ -4785,12 +4973,12 @@ func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, uttera
 // provider call, or dispatch retry. The returned error is marked Handled so
 // the Hub still logs the sanitized diagnostic. s.mu is held on entry and
 // released before return.
-func (s *Session) finishNonAcceptedReceiptFallbackLocked(ctx context.Context, kind PlaybackKind, reqID, utteranceID, text string, stage ErrorStage, cause error) error {
+func (s *Session) finishNonAcceptedReceiptFallbackLocked(ctx context.Context, turnID uint64, kind PlaybackKind, reqID, utteranceID, text string, stage ErrorStage, cause error) error {
 	if s.inFlightReceiptRequest == reqID {
 		s.inFlightReceiptRequest = ""
 	}
 	corr := captionCorrelation{RequestID: reqID, UtteranceID: utteranceID}
-	s.emitReceiptCaptionLocked(ctx, reqID, utteranceID, text, visibleAnswerKindForPlayback(kind, corr), s.receiptSpeechEligibleLocked())
+	s.emitReceiptCaptionLocked(ctx, turnID, reqID, utteranceID, text, visibleAnswerKindForPlayback(kind, corr), s.receiptSpeechEligibleLocked())
 	s.mu.Unlock()
 	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}
 }

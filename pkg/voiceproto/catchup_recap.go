@@ -100,17 +100,23 @@ func (s *Session) DrainReplyRecapAcks() []ReplyRecapAckEvent {
 	return out
 }
 
-// isGroupedCatchupEligible reports whether rec carries trusted linked
-// provenance and positive non-sensitive authorization required for grouped
-// catch-up summarization: verified parent, non-empty SourceKey (never
-// defaulted from MessageID), explicit SensitivityChecked == true, and
-// Sensitive == false.
+// isGroupedCatchupEligible reports whether rec carries trusted provenance and
+// positive non-sensitive authorization required for grouped catch-up
+// summarization: non-empty SourceKey (never defaulted from MessageID), explicit
+// SensitivityChecked == true, Sensitive == false, and either a verified parent
+// (ParentVerified == true) or an explicit Hub-verified #13355 ordinary Live
+// provenance binding (OrdinaryLiveAuthorized == true with non-empty
+// SenderAgentID and empty ReplyToMessageID, never fabricating ParentVerified).
 func (rec *ReplyRecord) isGroupedCatchupEligible() bool {
 	if rec == nil || rec.Completed || rec.Dismissed || rec.Recapped {
 		return false
 	}
+	hasProvenance := rec.ParentVerified ||
+		(rec.OrdinaryLiveAuthorized &&
+			strings.TrimSpace(rec.SenderAgentID) != "" &&
+			strings.TrimSpace(rec.ReplyToMessageID) == "")
 	return rec.IsBacklog &&
-		rec.ParentVerified &&
+		hasProvenance &&
 		strings.TrimSpace(rec.SourceKey) != "" &&
 		rec.SensitivityChecked &&
 		!rec.Sensitive
@@ -202,9 +208,13 @@ func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingR
 		}
 		return nil
 	}
-	if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 ||
-		s.pendingCardPlay != nil || s.activeCardPlay != nil ||
+	if s.autoReplyDeferredLocked() ||
 		s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
+		// Never cancel or overlap active spoken playback (e.g. clarification).
+		// Defer grouped catch-up until the active exchange resolves.
+		if groupedEligibleCount >= replyrender.MinLinkedRecapItems && s.catchupRecapV1 {
+			s.deferredGroupedCatchup = true
+		}
 		return nil
 	}
 	// Fresh live arrivals always win over backlog catch-up.
@@ -236,8 +246,7 @@ func (s *Session) DeliverInitialBacklog(ctx context.Context, replies []IncomingR
 		if allowed {
 			if !singleEligible.Completed && !singleEligible.Dismissed &&
 				s.canEmitAudioLocked() &&
-				s.activePlayback == nil && s.activeSynthID == 0 &&
-				s.pendingCardPlay == nil && s.activeCardPlay == nil &&
+				!s.autoReplyDeferredLocked() &&
 				s.pendingReplyPlay == nil && s.activeReplyPlay == nil {
 				singleEligible.AwaitExplicitSelection = false
 				s.playReplyWithCueLocked(ctx, singleEligible, "arrival_cue_"+singleEligible.MessageID, "", false)
@@ -416,6 +425,13 @@ func (s *Session) buildLinkedRecapRequestLocked(records []*ReplyRecord) (replyre
 				}
 			}
 		}
+		// Use an explicit Hub-authorized RecapPreview when provided; leave
+		// unqualified Summary untouched so existing over-limit (>400 rune)
+		// exclusion in RenderLinkedRecap is preserved without blanket clipping.
+		recapBody := rec.Summary
+		if strings.TrimSpace(rec.RecapPreview) != "" {
+			recapBody = rec.RecapPreview
+		}
 		items = append(items, replyrender.LinkedRecapItem{
 			MessageID:        rec.MessageID,
 			SourceKey:        strings.TrimSpace(rec.SourceKey),
@@ -426,8 +442,9 @@ func (s *Session) buildLinkedRecapRequestLocked(records []*ReplyRecord) (replyre
 			Project:          spokenName(rec.Project),
 			ProjectRequired:  s.senderCollidesAcrossProjectsLocked(rec),
 			ParentVerified:   rec.ParentVerified,
+			AllowParentless:  !rec.ParentVerified && rec.OrdinaryLiveAuthorized && strings.TrimSpace(rec.SenderAgentID) != "" && strings.TrimSpace(rec.ReplyToMessageID) == "",
 			ParentLabel:      parentLabel,
-			Body:             rec.Summary,
+			Body:             recapBody,
 			Sensitive:        rec.Sensitive || !rec.SensitivityChecked,
 			AlreadyRecapped:  rec.Recapped,
 			CreatedAt:        rec.CreatedAt,
@@ -1086,9 +1103,18 @@ func (s *Session) beginRecapPlaybackWithFramesLocked(recapID string, messageIDs 
 
 	pb.StartedAt = s.clock()
 	s.activePlayback = pb
-	// Do not bind focus at playback.start; clear and fence prior focus until
-	// presentation is confirmed via foreground recap.presented or validated
-	// playback.ack(completed) at EOF.
+	// Do not bind focus or summarySources at playback.start; clear and fence
+	// prior focus/summary state until presentation is confirmed via foreground
+	// recap.presented or validated playback.ack(completed) at EOF.
+	s.deferredGroupedCatchup = false
+	if s.summaryClarify.Epoch == s.epoch && len(s.summaryClarify.Entries) > 0 {
+		s.staleSummaryClarify = s.summaryClarify
+		s.staleSummaryClarify.CreatedAt = s.clock()
+	} else if s.staleSummaryClarify.Epoch == s.epoch && len(s.staleSummaryClarify.Entries) > 0 {
+		s.staleSummaryClarify.CreatedAt = s.clock()
+	}
+	s.summaryClarify = summaryClarifyState{}
+	s.summarySources = summarySourcesState{}
 	s.recall.focus = nil
 	s.recall.focusRefusedEpoch = 0
 	s.recall.incompleteRecapEpoch = s.epoch
@@ -1205,6 +1231,39 @@ func (s *Session) commitRecapSourcesLocked(frozen []focusedSourceRef) {
 		s.noteForegroundPrimaryFocusLocked(sources[0].AgentID, sources[0].Speaker, sources[0].Project, "")
 	}
 	s.bindSpokenPresentedToFocusLocked(sources)
+}
+
+// commitSummarySourcesLocked commits the unordered sender-to-source ledger for
+// a confirmed catch-up summary. Unlike commitRecapSourcesLocked, this runs
+// even when OrderedSlotsUnambiguous is false so unambiguous named-sender
+// requests resolve strictly against the presented summary snapshot without
+// relaxing grouped ordinal fencing. Caller holds s.mu.
+func (s *Session) commitSummarySourcesLocked(recapID string, messageIDs []string) {
+	if len(messageIDs) == 0 {
+		return
+	}
+	entries := make([]summarySourceEntry, 0, len(messageIDs))
+	for _, id := range messageIDs {
+		rec, ok := s.replies[id]
+		if !ok || rec.Dismissed || rec.SenderAgentID == "" {
+			continue
+		}
+		entries = append(entries, summarySourceEntry{
+			MessageID:     rec.MessageID,
+			SenderAgentID: rec.SenderAgentID,
+			Sender:        rec.Sender,
+			ProjectID:     rec.ProjectID,
+			Project:       rec.Project,
+			TopicLabel:    strings.TrimSpace(rec.ParentLabel),
+			CreatedAt:     rec.CreatedAt,
+		})
+	}
+	s.summarySources = summarySourcesState{
+		Epoch:   s.epoch,
+		RecapID: recapID,
+		Entries: entries,
+	}
+	s.summaryClarify = summaryClarifyState{}
 }
 
 // recordFocusedRecapLocked makes the items of a spoken catch-up recap the

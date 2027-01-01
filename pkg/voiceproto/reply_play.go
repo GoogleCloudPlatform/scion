@@ -41,6 +41,20 @@ func (s *Session) ReplyPlayReady() <-chan struct{} {
 	return s.replyPlayNotify
 }
 
+// autoReplyDeferredLocked reports whether automatic delayed-reply speech must
+// wait because another playback, synthesis, card play, human turn (in-flight
+// or queued), or open confirmation window is active.
+// Caller holds s.mu.
+func (s *Session) autoReplyDeferredLocked() bool {
+	return s.activePlayback != nil ||
+		s.inFlightTurnID != 0 ||
+		len(s.turnQueue) > 0 ||
+		s.activeSynthID != 0 ||
+		s.pendingCardPlay != nil ||
+		s.activeCardPlay != nil ||
+		s.hasActiveConfirmationLocked()
+}
+
 // AdmitDelayedReply synchronously validates, deduplicates, registers, and
 // enqueues the visible reply.card for an asynchronous delayed reply without
 // ever invoking the speech provider or playback gate. When admitted is true, a
@@ -149,16 +163,17 @@ func (s *Session) admitDelayedReply(reply IncomingReply, notifyWorker bool) (adm
 	}
 
 	// Case 3: Another playback stream, in-flight synthesis, pending/active card
-	// or reply play, or committed user turn is active -> emit queued card,
-	// retain in arrival order in s.pendingOrder.
-	if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 ||
-		s.pendingCardPlay != nil || s.activeCardPlay != nil ||
+	// or reply play, queued/in-flight user turn, or open confirmation window is
+	// active -> emit queued card, retain in arrival order in s.pendingOrder.
+	if s.autoReplyDeferredLocked() ||
 		s.pendingReplyPlay != nil || s.activeReplyPlay != nil {
 		holdReason := "synth_active"
 		if s.activePlayback != nil {
 			holdReason = "playback_active"
-		} else if s.inFlightTurnID != 0 {
+		} else if s.inFlightTurnID != 0 || len(s.turnQueue) > 0 {
 			holdReason = "turn_in_flight"
+		} else if s.hasActiveConfirmationLocked() {
+			holdReason = "confirmation_open"
 		}
 		s.emitReplyDiagLocked(ReplyDiagEvent{
 			Stage:      "reply.queued_or_held",
@@ -256,7 +271,7 @@ func (s *Session) popPendingReplyPlay(ctx context.Context, token uint64) *Pendin
 				s.replyPlayRunnerActive = false
 				return nil
 			}
-			if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
+			if s.autoReplyDeferredLocked() || s.activeReplyPlay != nil {
 				if rec.PlaybackState == CardPlaybackPending {
 					rec.PlaybackState = CardPlaybackQueued
 					s.emitReplyCardLocked(rec)
@@ -268,8 +283,8 @@ func (s *Session) popPendingReplyPlay(ctx context.Context, token uint64) *Pendin
 			return p
 		}
 		// Drain any eligible queued reply retained in s.pendingOrder when no
-		// playback or other synthesis is active.
-		if s.canEmitAudioLocked() && s.activePlayback == nil && s.inFlightTurnID == 0 && s.activeSynthID == 0 && s.pendingCardPlay == nil && s.activeCardPlay == nil {
+		// playback, confirmation, queued turn, or other synthesis is active.
+		if s.canEmitAudioLocked() && !s.autoReplyDeferredLocked() && s.activeReplyPlay == nil {
 			if next := s.nextPlayableReplyLocked(); next != nil {
 				p := &PendingReplyPlay{
 					Epoch:     s.epoch,
@@ -355,7 +370,7 @@ func (s *Session) runReplyPlay(ctx context.Context, p *PendingReplyPlay, gate Re
 		}
 		return nil
 	}
-	if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
+	if s.autoReplyDeferredLocked() {
 		if rec.PlaybackState == CardPlaybackPending {
 			rec.PlaybackState = CardPlaybackQueued
 			s.emitReplyCardLocked(rec)
@@ -378,7 +393,7 @@ func (s *Session) runReplyPlay(ctx context.Context, p *PendingReplyPlay, gate Re
 		if rec.Completed || rec.Dismissed || rec.AwaitExplicitSelection || !s.canEmitAudioLocked() {
 			return nil
 		}
-		if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
+		if s.autoReplyDeferredLocked() {
 			if rec.PlaybackState == CardPlaybackPending {
 				rec.PlaybackState = CardPlaybackQueued
 				s.emitReplyCardLocked(rec)
@@ -421,7 +436,7 @@ func (s *Session) cancelReplyPlayForStopLocked() {
 		s.activeReplyPlay = nil
 		fenced = true
 	}
-	if fenced || s.activeSynthID != 0 {
+	if fenced || s.activeSynthID != 0 || s.activePlayback != nil {
 		for _, mid := range s.pendingOrder {
 			if r, ok := s.replies[mid]; ok && !r.Completed && !r.Dismissed {
 				r.AwaitExplicitSelection = true
