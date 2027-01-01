@@ -60,7 +60,9 @@ type SpawnedChild struct {
 	Ready     func(ctx context.Context) error
 }
 
-// ChildSpawner creates and starts a capture child process for spec.
+// ChildSpawner creates and starts a capture child process for spec. The passed
+// ctx bounds the spawn call only; implementations must not bind the spawned
+// child process's lifetime to ctx (for example, do not use exec.CommandContext).
 type ChildSpawner func(ctx context.Context, spec ChildLaunchSpec) (*SpawnedChild, error)
 
 // SupervisorConfig configures a guest capture Supervisor.

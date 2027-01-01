@@ -526,11 +526,12 @@ func assertSafeErrorString(t *testing.T, err error, forbidden ...string) {
 }
 
 type faultProcInventory struct {
-	real       procInventory
-	mu         sync.Mutex
-	unixErr    error
-	rawUnix    string
-	dupMatches bool
+	real         procInventory
+	mu           sync.Mutex
+	unixErr      error
+	rawUnix      string
+	dupMatches   bool
+	extraEntries []unixSocketEntry
 }
 
 func (f *faultProcInventory) readChildSocketInodes(pid int) (map[uint64]struct{}, error) {
@@ -542,6 +543,7 @@ func (f *faultProcInventory) readUnixSockets() ([]unixSocketEntry, error) {
 	err := f.unixErr
 	raw := f.rawUnix
 	dup := f.dupMatches
+	extra := append([]unixSocketEntry(nil), f.extraEntries...)
 	f.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -552,6 +554,9 @@ func (f *faultProcInventory) readUnixSockets() ([]unixSocketEntry, error) {
 	entries, rerr := f.real.readUnixSockets()
 	if rerr != nil {
 		return nil, rerr
+	}
+	if len(extra) > 0 {
+		entries = append(entries, extra...)
 	}
 	if dup {
 		// Duplicate every listening entry to simulate ambiguous inventory.
@@ -1578,6 +1583,375 @@ func TestSupervisorSplitRotationStreamClosureAndFreshGrant(t *testing.T) {
 		t.Fatalf("gen2 watch-only unknown extension close = %d %q, want %d %s", fcode, freason, conduit.CloseForbidden, ReasonWatchOnly)
 	}
 
+	if err := sup.RetireActive(ctx); err != nil {
+		t.Fatalf("RetireActive gen2: %v", err)
+	}
+}
+
+// TestSupervisorUnaccountedListenerReplacementFailClosed verifies that an
+// unchanged listener pair retires cleanly (permitted control), whereas an
+// unaccounted replacement inode at a recorded socket path fails closed as
+// UNKNOWN, preserves the attempt dir, blocks both StartGeneration and plain
+// Recover even after inventory becomes clean, and unlocks only via
+// RecoverUnknown with a non-empty attestation.
+func TestSupervisorUnaccountedListenerReplacementFailClosed(t *testing.T) {
+	t.Parallel()
+	root := protectedTestRoot(t)
+	reg := NewCaptureRegistry()
+	faultInv := &faultProcInventory{real: linuxProcInventory{}}
+
+	sup, err := NewSupervisor(SupervisorConfig{
+		Registry:               reg,
+		RootDir:                root,
+		ChildExitRetireTimeout: 5 * time.Second,
+		ShutdownTimeout:        5 * time.Second,
+		Spawn:                  newHelperSpawner(t, "normal", 0x71, "", nil),
+	})
+	if err != nil {
+		t.Fatalf("NewSupervisor: %v", err)
+	}
+	sup.inv = faultInv
+
+	ctx := context.Background()
+
+	// Permitted control: unchanged recorded listener pair retires cleanly.
+	gen1, err := sup.StartGeneration(ctx)
+	if err != nil {
+		t.Fatalf("StartGeneration gen1: %v", err)
+	}
+	rec1, ok := sup.ActiveGeneration()
+	if !ok {
+		t.Fatal("expected active gen1 record")
+	}
+	if err := sup.RetireActive(ctx); err != nil {
+		t.Fatalf("permitted control RetireActive gen1: %v", err)
+	}
+	if sup.ContainmentState() != ContainmentClear {
+		t.Fatalf("permitted control ContainmentState = %v, want ContainmentClear", sup.ContainmentState())
+	}
+	if _, err := os.Lstat(rec1.AttemptDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("permitted control attempt dir should be removed: %v", err)
+	}
+
+	// Unaccounted replacement case: inject a different listening inode at the
+	// recorded capture socket path while gen-2 is alive.
+	gen2, err := sup.StartGeneration(ctx)
+	if err != nil || gen2 != gen1+1 {
+		t.Fatalf("StartGeneration gen2 = (%d, %v), want (%d, nil)", gen2, err, gen1+1)
+	}
+	rec2, ok := sup.ActiveGeneration()
+	if !ok {
+		t.Fatal("expected active gen2 record")
+	}
+	replacementInode := rec2.CaptureInode + 100001
+	if replacementInode == rec2.ControlInode {
+		replacementInode++
+	}
+	faultInv.mu.Lock()
+	faultInv.extraEntries = []unixSocketEntry{{
+		Inode: replacementInode,
+		Flags: unixAcceptCon,
+		Type:  unixSockStream,
+		State: unixStateUncon,
+		Path:  rec2.CaptureSocketPath,
+	}}
+	faultInv.mu.Unlock()
+
+	err = sup.RetireActive(ctx)
+	if !errors.Is(err, ErrSupervisorContainmentUnknown) {
+		t.Fatalf("RetireActive with unaccounted replacement = %v, want ErrSupervisorContainmentUnknown", err)
+	}
+	assertSafeErrorString(t, err,
+		rec2.AttemptDir,
+		rec2.CaptureSocketPath,
+		strconv.Itoa(rec2.ChildPID),
+		strconv.FormatUint(rec2.CaptureInode, 10),
+		strconv.FormatUint(replacementInode, 10),
+	)
+	if sup.ContainmentState() != ContainmentUnknown {
+		t.Fatalf("ContainmentState = %v, want ContainmentUnknown", sup.ContainmentState())
+	}
+	if _, err := os.Lstat(rec2.AttemptDir); err != nil {
+		t.Fatalf("expected preserved attempt dir on unaccounted replacement: %v", err)
+	}
+	if _, err := sup.StartGeneration(ctx); !errors.Is(err, ErrSupervisorContainmentUnknown) {
+		t.Fatalf("blocked StartGeneration = %v, want ErrSupervisorContainmentUnknown", err)
+	}
+
+	// Clear injected replacement so /proc/net/unix is completely clean: plain
+	// Recover must still return ErrSupervisorContainmentUnknown because an
+	// unaccounted replacement occurred.
+	faultInv.mu.Lock()
+	faultInv.extraEntries = nil
+	faultInv.mu.Unlock()
+
+	if err := sup.Recover(ctx); !errors.Is(err, ErrSupervisorContainmentUnknown) {
+		t.Fatalf("Recover after clean inventory = %v, want ErrSupervisorContainmentUnknown", err)
+	}
+	if _, err := sup.StartGeneration(ctx); !errors.Is(err, ErrSupervisorContainmentUnknown) {
+		t.Fatalf("StartGeneration after failed Recover = %v, want ErrSupervisorContainmentUnknown", err)
+	}
+
+	// Only RecoverUnknown with a non-empty attestation clears ContainmentUnknown.
+	if err := sup.RecoverUnknown(ctx, RecoveryAttestation{}); !errors.Is(err, ErrSupervisorRecoveryRequired) {
+		t.Fatalf("RecoverUnknown empty attestation = %v, want ErrSupervisorRecoveryRequired", err)
+	}
+	if err := sup.RecoverUnknown(ctx, RecoveryAttestation{
+		IndependentContainmentVerified: true,
+		Reason:                         "verified no surviving replacement listener externally",
+	}); err != nil {
+		t.Fatalf("RecoverUnknown: %v", err)
+	}
+	if _, err := os.Lstat(rec2.AttemptDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("attempt dir should be removed after RecoverUnknown: %v", err)
+	}
+
+	gen3, err := sup.StartGeneration(ctx)
+	if err != nil || gen3 != gen2+1 {
+		t.Fatalf("StartGeneration gen3 = (%d, %v), want (%d, nil)", gen3, err, gen2+1)
+	}
+	if err := sup.RetireActive(ctx); err != nil {
+		t.Fatalf("RetireActive gen3: %v", err)
+	}
+}
+
+// TestSupervisorTeardownKillOnCanceledOrExpiredContext verifies that failed
+// startup teardown derives a bounded non-canceled context so Kill escalation
+// still terminates and reaps the child when the caller context is canceled,
+// and that terminateAndReap invokes Kill when given an already-expired context.
+func TestSupervisorTeardownKillOnCanceledOrExpiredContext(t *testing.T) {
+	t.Parallel()
+
+	t.Run("CanceledCallerContextDuringFailedStartup", func(t *testing.T) {
+		t.Parallel()
+		root := protectedTestRoot(t)
+		reg := NewCaptureRegistry()
+
+		baseSpawn := newHelperSpawner(t, "normal", 0x72, "", nil)
+		var killCount atomic.Int32
+		sup, err := NewSupervisor(SupervisorConfig{
+			Registry:               reg,
+			RootDir:                root,
+			ChildExitRetireTimeout: 5 * time.Second,
+			ShutdownTimeout:        120 * time.Millisecond,
+			Spawn: func(ctx context.Context, spec ChildLaunchSpec) (*SpawnedChild, error) {
+				ch, serr := baseSpawn(ctx, spec)
+				if serr != nil {
+					return nil, serr
+				}
+				origKill := ch.Kill
+				// Ignore graceful Terminate so Kill escalation is required.
+				ch.Terminate = func() error { return nil }
+				ch.Kill = func() error {
+					killCount.Add(1)
+					return origKill()
+				}
+				return ch, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewSupervisor: %v", err)
+		}
+
+		callerCtx, cancelCaller := context.WithCancel(context.Background())
+		var recorded GenerationRecord
+		sup.onBeforePublish = func(rec GenerationRecord) error {
+			recorded = rec
+			cancelCaller()
+			return errors.New("simulated publish failure after caller cancel")
+		}
+
+		if _, err := sup.StartGeneration(callerCtx); !errors.Is(err, ErrSupervisorStartupFailed) {
+			t.Fatalf("StartGeneration with canceled caller ctx = %v, want ErrSupervisorStartupFailed", err)
+		}
+		if killCount.Load() == 0 {
+			t.Fatal("expected Kill escalation during failed-startup teardown despite canceled caller ctx")
+		}
+		if sup.ContainmentState() != ContainmentClear {
+			t.Fatalf("ContainmentState = %v, want ContainmentClear", sup.ContainmentState())
+		}
+		if _, err := os.Lstat(recorded.AttemptDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("attempt dir should be cleaned after bounded teardown: %v", err)
+		}
+	})
+
+	t.Run("ExpiredContextEscalatesToKill", func(t *testing.T) {
+		t.Parallel()
+		root := protectedTestRoot(t)
+		reg := NewCaptureRegistry()
+
+		baseSpawn := newHelperSpawner(t, "normal", 0x73, "", nil)
+		sup, err := NewSupervisor(SupervisorConfig{
+			Registry:               reg,
+			RootDir:                root,
+			ChildExitRetireTimeout: 5 * time.Second,
+			Spawn:                  baseSpawn,
+		})
+		if err != nil {
+			t.Fatalf("NewSupervisor: %v", err)
+		}
+
+		attemptDir := makeGenDir(t, root, "attempt-expired", 0o700)
+		spec := ChildLaunchSpec{
+			AttemptID:         99,
+			AttemptDir:        attemptDir,
+			CaptureSocketPath: filepath.Join(attemptDir, "capture.sock"),
+			ControlSocketPath: filepath.Join(attemptDir, "control.sock"),
+		}
+		ch, err := baseSpawn(context.Background(), spec)
+		if err != nil {
+			t.Fatalf("spawn: %v", err)
+		}
+		if err := ch.Ready(context.Background()); err != nil {
+			t.Fatalf("ready: %v", err)
+		}
+
+		var killCalled atomic.Int32
+		origKill := ch.Kill
+		ch.Terminate = func() error { return nil }
+		ch.Kill = func() error {
+			killCalled.Add(1)
+			return origKill()
+		}
+		handle := &childHandle{child: ch, exitCh: make(chan struct{})}
+		go func() {
+			_ = ch.Wait()
+			close(handle.exitCh)
+		}()
+
+		expiredCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+
+		err = sup.terminateAndReap(expiredCtx, handle)
+		if err != nil && !errors.Is(err, ErrSupervisorShutdownTimeout) {
+			t.Fatalf("terminateAndReap with expired ctx = %v, want nil or ErrSupervisorShutdownTimeout", err)
+		}
+		if killCalled.Load() == 0 {
+			t.Fatal("expected Kill to be invoked when context is already expired")
+		}
+		select {
+		case <-handle.exitCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for killed child to be reaped")
+		}
+	})
+}
+
+// TestSupervisorPostExitSurvivingBoundPathDifferentInode verifies that if a
+// listening stream socket with a different inode survives at a recorded attempt
+// socket path after child exit and reap, verifyListenersAbsent fails closed as
+// UNKNOWN and requires RecoverUnknown (plain Recover cannot clear it).
+func TestSupervisorPostExitSurvivingBoundPathDifferentInode(t *testing.T) {
+	t.Parallel()
+	root := protectedTestRoot(t)
+	reg := NewCaptureRegistry()
+	faultInv := &faultProcInventory{real: linuxProcInventory{}}
+
+	var ctrl *helperChildControl
+	sup, err := NewSupervisor(SupervisorConfig{
+		Registry:               reg,
+		RootDir:                root,
+		ChildExitRetireTimeout: 5 * time.Second,
+		ShutdownTimeout:        5 * time.Second,
+		Spawn: newHelperSpawner(t, "normal", 0x74, "", func(c *helperChildControl) {
+			ctrl = c
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewSupervisor: %v", err)
+	}
+	sup.inv = faultInv
+
+	ctx := context.Background()
+	gen1, err := sup.StartGeneration(ctx)
+	if err != nil {
+		t.Fatalf("StartGeneration gen1: %v", err)
+	}
+	rec1, ok := sup.ActiveGeneration()
+	if !ok {
+		t.Fatal("expected active gen1 record")
+	}
+
+	// Bind a lease so we can deterministically wait until the child has exited
+	// and watchChildExit has started, ensuring RetireActive enters Barrier 3
+	// (verifyListenersAbsent) with owned.handle.exited() == true.
+	conn, lease, err := reg.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	childExited := make(chan struct{})
+	if err := lease.Bind(func() {
+		close(childExited)
+		_ = conn.Close()
+		lease.Release()
+	}); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	ctrl.send("EXIT")
+	select {
+	case <-childExited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for child exit")
+	}
+
+	survivingInode := rec1.ControlInode + 200002
+	if survivingInode == rec1.CaptureInode {
+		survivingInode++
+	}
+	faultInv.mu.Lock()
+	faultInv.extraEntries = []unixSocketEntry{{
+		Inode: survivingInode,
+		Flags: unixAcceptCon,
+		Type:  unixSockStream,
+		State: unixStateUncon,
+		Path:  rec1.ControlSocketPath,
+	}}
+	faultInv.mu.Unlock()
+
+	err = sup.RetireActive(ctx)
+	if !errors.Is(err, ErrSupervisorContainmentUnknown) {
+		t.Fatalf("RetireActive with post-exit surviving bound path = %v, want ErrSupervisorContainmentUnknown", err)
+	}
+	assertSafeErrorString(t, err,
+		rec1.AttemptDir,
+		rec1.ControlSocketPath,
+		strconv.Itoa(rec1.ChildPID),
+		strconv.FormatUint(survivingInode, 10),
+	)
+	if sup.ContainmentState() != ContainmentUnknown {
+		t.Fatalf("ContainmentState = %v, want ContainmentUnknown", sup.ContainmentState())
+	}
+	if _, err := os.Lstat(rec1.AttemptDir); err != nil {
+		t.Fatalf("expected preserved attempt dir: %v", err)
+	}
+	if _, err := sup.StartGeneration(ctx); !errors.Is(err, ErrSupervisorContainmentUnknown) {
+		t.Fatalf("blocked StartGeneration = %v, want ErrSupervisorContainmentUnknown", err)
+	}
+
+	// Even after /proc/net/unix becomes clean, plain Recover must refuse.
+	faultInv.mu.Lock()
+	faultInv.extraEntries = nil
+	faultInv.mu.Unlock()
+
+	if err := sup.Recover(ctx); !errors.Is(err, ErrSupervisorContainmentUnknown) {
+		t.Fatalf("plain Recover after post-exit surviving bound path = %v, want ErrSupervisorContainmentUnknown", err)
+	}
+
+	if err := sup.RecoverUnknown(ctx, RecoveryAttestation{
+		IndependentContainmentVerified: true,
+		Reason:                         "verified no surviving bound socket externally",
+	}); err != nil {
+		t.Fatalf("RecoverUnknown: %v", err)
+	}
+	if _, err := os.Lstat(rec1.AttemptDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("attempt dir should be cleaned after RecoverUnknown: %v", err)
+	}
+
+	gen2, err := sup.StartGeneration(ctx)
+	if err != nil || gen2 != gen1+1 {
+		t.Fatalf("StartGeneration gen2 = (%d, %v), want (%d, nil)", gen2, err, gen1+1)
+	}
 	if err := sup.RetireActive(ctx); err != nil {
 		t.Fatalf("RetireActive gen2: %v", err)
 	}

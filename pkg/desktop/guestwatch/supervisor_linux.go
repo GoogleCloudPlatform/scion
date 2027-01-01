@@ -85,8 +85,11 @@ type SpawnedChild struct {
 
 // ChildSpawner creates and starts a capture child process for spec.
 // Implementations must pass zero inherited listener FDs (ExtraFiles empty and
-// close-on-exec) so Linux SO_PEERCRED reports the exact child PID. If spawning
-// fails before any OS process is created, ChildSpawner returns (nil, err).
+// close-on-exec) so Linux SO_PEERCRED reports the exact child PID. The passed
+// ctx bounds the spawn call only; implementations must not bind the spawned
+// child process's lifetime to ctx (for example, do not use exec.CommandContext).
+// If spawning fails before any OS process is created, ChildSpawner returns
+// (nil, err).
 type ChildSpawner func(ctx context.Context, spec ChildLaunchSpec) (*SpawnedChild, error)
 
 // SupervisorConfig configures a Linux guest capture Supervisor.
@@ -669,9 +672,9 @@ func (s *Supervisor) RetireActive(ctx context.Context) error {
 
 	// Barrier 3: positive kernel-listener disappearance for both capture and
 	// control inodes, then removal of the owned attempt directory.
-	if err := s.verifyListenersAbsent(owned.record); err != nil {
+	if missing, err := s.verifyListenersAbsent(owned.record); err != nil {
 		if errors.Is(err, ErrSupervisorContainmentUnknown) {
-			s.detachActiveToUnknown(owned, false)
+			s.detachActiveToUnknown(owned, missing)
 			return ErrSupervisorContainmentUnknown
 		}
 		s.detachActiveToBlocked(owned)
@@ -734,10 +737,13 @@ func (s *Supervisor) Recover(ctx context.Context) error {
 		}
 	}
 
-	if err := s.verifyListenersAbsent(owned.record); err != nil {
+	if missing, err := s.verifyListenersAbsent(owned.record); err != nil {
 		if errors.Is(err, ErrSupervisorContainmentUnknown) {
 			s.stateMu.Lock()
 			s.containment = ContainmentUnknown
+			if missing {
+				s.missingIdentities = true
+			}
 			s.stateMu.Unlock()
 			return ErrSupervisorContainmentUnknown
 		}
@@ -914,20 +920,28 @@ func (s *Supervisor) detectUnaccountedReplacement(rec GenerationRecord) (bool, e
 	return false, nil
 }
 
-func (s *Supervisor) verifyListenersAbsent(rec GenerationRecord) error {
+func (s *Supervisor) verifyListenersAbsent(rec GenerationRecord) (missingIdentities bool, err error) {
 	if rec.CaptureInode == 0 || rec.ControlInode == 0 || rec.CaptureInode == rec.ControlInode {
-		return ErrSupervisorContainmentUnknown
+		return true, ErrSupervisorContainmentUnknown
 	}
 	entries, err := s.inv.readUnixSockets()
 	if err != nil {
-		return ErrSupervisorContainmentUnknown
+		return false, ErrSupervisorContainmentUnknown
 	}
+	hasRecorded := false
 	for _, entry := range entries {
 		if entry.Inode == rec.CaptureInode || entry.Inode == rec.ControlInode {
-			return ErrSupervisorContainmentBlocked
+			hasRecorded = true
+			continue
+		}
+		if entry.isListeningStream() && (entry.Path == rec.CaptureSocketPath || entry.Path == rec.ControlSocketPath) {
+			return true, ErrSupervisorContainmentUnknown
 		}
 	}
-	return nil
+	if hasRecorded {
+		return false, ErrSupervisorContainmentBlocked
+	}
+	return false, nil
 }
 
 // failStartupUnknown handles Proof 2c (zero or one listener identity recorded):
@@ -935,7 +949,7 @@ func (s *Supervisor) verifyListenersAbsent(rec GenerationRecord) error {
 // call Retire on an unpublished ID, does NOT auto-retry, marks containment
 // UNKNOWN, and blocks further publication until explicit recovery.
 func (s *Supervisor) failStartupUnknown(ctx context.Context, owned *ownedGeneration) error {
-	shutdownCtx, cancel := boundedContext(ctx, s.shutdownTimeout)
+	shutdownCtx, cancel := boundedTeardownContext(ctx, s.shutdownTimeout)
 	defer cancel()
 
 	_ = s.terminateAndReap(shutdownCtx, owned.handle)
@@ -948,16 +962,16 @@ func (s *Supervisor) failStartupUnknown(ctx context.Context, owned *ownedGenerat
 // terminates & reaps child, runs positive listener containment, removes attempt
 // dir only after clean disappearance, or blocks replacement on retained inode.
 func (s *Supervisor) failStartupAfterBothInodes(ctx context.Context, owned *ownedGeneration) error {
-	shutdownCtx, cancel := boundedContext(ctx, s.shutdownTimeout)
+	shutdownCtx, cancel := boundedTeardownContext(ctx, s.shutdownTimeout)
 	defer cancel()
 
 	if err := s.terminateAndReap(shutdownCtx, owned.handle); err != nil {
 		s.markBlocked(owned)
 		return ErrSupervisorShutdownTimeout
 	}
-	if err := s.verifyListenersAbsent(owned.record); err != nil {
+	if missing, err := s.verifyListenersAbsent(owned.record); err != nil {
 		if errors.Is(err, ErrSupervisorContainmentUnknown) {
-			s.markUnknown(owned, false)
+			s.markUnknown(owned, missing)
 			return ErrSupervisorContainmentUnknown
 		}
 		s.markBlocked(owned)
@@ -986,6 +1000,7 @@ func (s *Supervisor) terminateAndReap(ctx context.Context, handle *childHandle) 
 			grace = rem / 2
 		}
 	}
+	killed := false
 	if grace > 0 && handle.child.Kill != nil {
 		timer := time.NewTimer(grace)
 		defer timer.Stop()
@@ -993,12 +1008,14 @@ func (s *Supervisor) terminateAndReap(ctx context.Context, handle *childHandle) 
 		case <-handle.exitCh:
 			return nil
 		case <-timer.C:
+			killed = true
 			_ = handle.child.Kill()
 		case <-ctx.Done():
 			_ = handle.child.Kill()
 			return ErrSupervisorShutdownTimeout
 		}
-	} else if handle.child.Kill != nil && handle.child.Terminate == nil {
+	} else if handle.child.Kill != nil && (handle.child.Terminate == nil || grace == 0) {
+		killed = true
 		_ = handle.child.Kill()
 	}
 
@@ -1006,6 +1023,9 @@ func (s *Supervisor) terminateAndReap(ctx context.Context, handle *childHandle) 
 	case <-handle.exitCh:
 		return nil
 	case <-ctx.Done():
+		if !killed && handle.child.Kill != nil {
+			_ = handle.child.Kill()
+		}
 		return ErrSupervisorShutdownTimeout
 	}
 }
@@ -1074,6 +1094,15 @@ func (s *Supervisor) cleanupAttemptDir(attemptDir string) error {
 func boundedContext(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
 	if parent == nil {
 		parent = context.Background()
+	}
+	return context.WithTimeout(parent, limit)
+}
+
+func boundedTeardownContext(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	} else {
+		parent = context.WithoutCancel(parent)
 	}
 	return context.WithTimeout(parent, limit)
 }
