@@ -236,11 +236,24 @@ async function measureHeader(page: Page) {
     const statusRect = statusBadgeEl?.getBoundingClientRect() ?? null;
     const groupAvatarRect = groupAvatarEl?.getBoundingClientRect() ?? null;
     const dmAvatarRect = dmAvatarEl?.getBoundingClientRect() ?? null;
+    const nameTextEl = header.querySelector<HTMLElement>('.conv-name .conv-text');
+    const dmOrder =
+      dmAvatarEl && nameTextEl && statusBadgeEl
+        ? Boolean(
+            dmAvatarEl.compareDocumentPosition(nameTextEl) & Node.DOCUMENT_POSITION_FOLLOWING
+          ) &&
+          Boolean(
+            nameTextEl.compareDocumentPosition(statusBadgeEl) & Node.DOCUMENT_POSITION_FOLLOWING
+          )
+        : null;
     return {
       compact: header.classList.contains('compact'),
       height: h.height,
+      top: h.top,
+      bottom: h.bottom,
       left: h.left,
       right: h.right,
+      dmOrder,
       paddingLeft: parseFloat(headerCs.paddingLeft),
       paddingRight: parseFloat(headerCs.paddingRight),
       contentWidth: h.width - parseFloat(headerCs.paddingLeft) - parseFloat(headerCs.paddingRight),
@@ -359,17 +372,28 @@ test.describe('agent DM header', () => {
       expect(m.statusBadge?.width, 'icon-only badge is 24px wide').toBe(24);
       expect(m.statusBadge?.height, 'icon-only badge is 24px tall').toBe(24);
       expect(
-        m.statusBadge!.right,
-        'compact DM status badge sits immediately left of the agent name on row 1'
-      ).toBeLessThanOrEqual(m.name!.left + 0.5);
+        m.statusBadge!.left,
+        'compact DM status badge sits immediately right of the agent name on row 1'
+      ).toBeGreaterThanOrEqual(m.name!.right - 0.5);
       expect(
-        m.name!.left - m.statusBadge!.right,
+        m.statusBadge!.left - m.name!.right,
         'compact DM status badge is adjacent to the agent name'
       ).toBeLessThanOrEqual(16);
+      expect(
+        m.statusBadge!.right,
+        'compact DM status badge stays inside the header'
+      ).toBeLessThanOrEqual(m.right + 0.5);
+      expect(
+        m.statusBadge!.right,
+        'compact DM status badge does not overlap header actions'
+      ).toBeLessThanOrEqual(m.actionsLeft + 0.5);
       expect(
         m.statusBadge!.bottom,
         'compact DM status badge sits above the wrapped breadcrumb row'
       ).toBeLessThanOrEqual(m.contextTop! + 0.5);
+      if (peerName === LONG_AGENT_NAME) {
+        expect(m.name!.truncated, 'long agent name truncates with ellipsis').toBe(true);
+      }
       expect(m.hasEmoji, 'no standalone robot emoji in the header').toBe(false);
       expect(m.projectHref, 'project breadcrumb links to project overview').toBe(
         `/projects/${PROJECT_A.id}`
@@ -845,11 +869,11 @@ test.describe('agent DM header on a wide desktop', () => {
       'desktop badge state text has non-zero width'
     ).toBeGreaterThan(0);
     expect(
-      m.statusBadge!.right,
-      'desktop DM activity badge sits immediately left of the agent name'
-    ).toBeLessThanOrEqual(m.name!.left + 0.5);
+      m.statusBadge!.left,
+      'desktop DM activity badge sits immediately right of the agent name'
+    ).toBeGreaterThanOrEqual(m.name!.right - 0.5);
     expect(
-      m.name!.left - m.statusBadge!.right,
+      m.statusBadge!.left - m.name!.right,
       'desktop DM activity badge is adjacent to the agent name'
     ).toBeLessThanOrEqual(20);
     expect(
@@ -1223,7 +1247,7 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
     }
   });
 
-  test('DM header left-aligns activity badge next to agent name and preserves title ellipsis', async ({
+  test('@static DM header orders avatar, agent slug, then activity badge and keeps badge visible when slug truncates', async ({
     page,
   }) => {
     const viewportWidth = page.viewportSize()?.width ?? 0;
@@ -1238,12 +1262,21 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       `long agent name retains readable width (titleWidth=${m.titleWidth}, actionsWidth=${m.actionsWidth})`
     ).toBeGreaterThanOrEqual(24);
     expect(m.name!.truncated, 'long agent name truncates with ellipsis').toBe(true);
+    expect(m.name!.scrollWidth, 'long agent name scrollWidth exceeds clientWidth').toBeGreaterThan(
+      m.name!.clientWidth
+    );
     expect(m.statusBadge?.status, 'DM activity badge rendered').toBe('working');
-    expect(m.statusBadge!.height, 'DM activity badge is 24px tall').toBe(24);
+    expect(m.statusBadge!.height, 'DM activity badge is 24px tall').toBeGreaterThanOrEqual(23.5);
+    expect(m.statusBadge!.height, 'DM activity badge does not wrap').toBeLessThanOrEqual(24.5);
     if (phone) {
       expect(m.statusBadge?.iconOnly, 'phone DM activity badge is icon-only').toBe(true);
       expect(m.statusBadge?.labelText, 'phone DM badge hides state text').toBeNull();
-      expect(m.statusBadge!.width, 'phone DM icon-only badge is 24px wide').toBe(24);
+      expect(m.statusBadge!.width, 'phone DM icon-only badge is 24px wide').toBeGreaterThanOrEqual(
+        23.5
+      );
+      expect(m.statusBadge!.width, 'phone DM icon-only badge is 24px wide').toBeLessThanOrEqual(
+        24.5
+      );
     } else {
       expect(m.statusBadge?.iconOnly, 'desktop DM activity badge shows icon plus state text').toBe(
         false
@@ -1259,22 +1292,28 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       ).toBeGreaterThan(24);
     }
     expect(m.dmAvatar, 'DM hero avatar rendered').not.toBeNull();
+    expect(m.dmOrder, 'DOM order is avatar, agent slug, then activity badge').toBe(true);
     expect(
-      m.statusBadge!.left,
-      'DM activity badge sits immediately right of the DM avatar'
-    ).toBeGreaterThanOrEqual(m.dmAvatar!.right - 0.5);
-    expect(
-      m.statusBadge!.left - m.dmAvatar!.right,
-      'DM activity badge is adjacent to the DM avatar'
-    ).toBeLessThanOrEqual(16);
-    expect(
-      m.statusBadge!.right,
-      'DM activity badge sits immediately left of the agent name'
+      m.dmAvatar!.right,
+      'DM avatar sits immediately left of the agent name'
     ).toBeLessThanOrEqual(m.name!.left + 0.5);
     expect(
-      m.name!.left - m.statusBadge!.right,
+      m.name!.left - m.dmAvatar!.right,
+      'DM avatar is adjacent to the agent name'
+    ).toBeLessThanOrEqual(16);
+    expect(
+      m.statusBadge!.left,
+      'DM activity badge sits immediately right of the agent name without overlapping'
+    ).toBeGreaterThanOrEqual(m.name!.right - 0.5);
+    expect(
+      m.statusBadge!.left - m.name!.right,
       'DM activity badge is adjacent to the agent name'
     ).toBeLessThanOrEqual(16);
+    // Badge bounding box is fully inside the header bounding box.
+    expect(m.statusBadge!.left, 'badge left inside header').toBeGreaterThanOrEqual(m.left - 0.5);
+    expect(m.statusBadge!.right, 'badge right inside header').toBeLessThanOrEqual(m.right + 0.5);
+    expect(m.statusBadge!.top, 'badge top inside header').toBeGreaterThanOrEqual(m.top - 0.5);
+    expect(m.statusBadge!.bottom, 'badge bottom inside header').toBeLessThanOrEqual(m.bottom + 0.5);
 
     if (!phone) {
       expect(
@@ -1292,18 +1331,20 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
     } else {
       if (viewportWidth >= 375) {
         expect(m.height, 'compact DM header with 44px avatar stays 2-row').toBeLessThanOrEqual(84);
-        expect(m.name!.right, 'DM agent name does not overlap header actions').toBeLessThanOrEqual(
-          m.actionsLeft + 0.5
-        );
+        expect(
+          m.statusBadge!.right,
+          'DM activity badge does not overlap header actions'
+        ).toBeLessThanOrEqual(m.actionsLeft + 0.5);
       } else {
         expect(m.height, '320px wrapped DM header height').toBeLessThanOrEqual(125);
         expect(
           m.titleTop,
           'ultra-narrow DM title row wraps below header actions (no overlap)'
         ).toBeGreaterThanOrEqual(m.actionsBottom - 0.5);
-        expect(m.name!.right, 'ultra-narrow DM agent name stays inside header').toBeLessThanOrEqual(
-          m.right + 0.5
-        );
+        expect(
+          m.statusBadge!.right,
+          'ultra-narrow DM activity badge stays inside header'
+        ).toBeLessThanOrEqual(m.right + 0.5);
       }
     }
     expect(
@@ -1317,6 +1358,50 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       for (const b of m.buttons) {
         expect(b.right, `${b.label} ends inside header`).toBeLessThanOrEqual(m.right + 0.5);
       }
+    }
+  });
+
+  test('@static DM activity badge stays visible after truncated slug across state glyph classes', async ({
+    page,
+  }) => {
+    const veryLongAgentName = `${LONG_AGENT_NAME} with-additional-trailing-characters-to-overflow-wide-desktop-headers-0123456789`;
+    await openAgentDM(page, veryLongAgentName, TEST_AVATAR);
+
+    // Exercise each badge variant / glyph class (primary emoji+pulse, warning emoji,
+    // success emoji, danger emoji, neutral sl-icon, neutral emoji) without reloading.
+    const states = ['working', 'waiting_for_input', 'idle', 'error', 'stopped', 'suspended'];
+    for (const status of states) {
+      await page
+        .locator('.v2-thread-header scion-chat-header-status-badge.conv-agent-status')
+        .evaluate(async (el, nextStatus) => {
+          const badge = el as HTMLElement & { status: string; updateComplete: Promise<boolean> };
+          badge.setAttribute('status', nextStatus);
+          await badge.updateComplete;
+        }, status);
+
+      const m = await measureHeader(page);
+      expect(m.dmOrder, `${status}: DOM order is avatar, name, badge`).toBe(true);
+      expect(m.name!.truncated, `${status}: long slug stays truncated`).toBe(true);
+      expect(m.statusBadge?.status, `${status}: badge status updated`).toBe(status);
+      expect(m.statusBadge!.width, `${status}: badge keeps positive width`).toBeGreaterThanOrEqual(
+        23.5
+      );
+      expect(m.statusBadge!.height, `${status}: badge stays single-line`).toBeGreaterThanOrEqual(
+        23.5
+      );
+      expect(m.statusBadge!.height, `${status}: badge does not wrap`).toBeLessThanOrEqual(24.5);
+      expect(m.statusBadge!.left, `${status}: badge follows name`).toBeGreaterThanOrEqual(
+        m.name!.right - 0.5
+      );
+      expect(m.statusBadge!.right, `${status}: badge inside header right`).toBeLessThanOrEqual(
+        m.right + 0.5
+      );
+      expect(m.statusBadge!.top, `${status}: badge inside header top`).toBeGreaterThanOrEqual(
+        m.top - 0.5
+      );
+      expect(m.statusBadge!.bottom, `${status}: badge inside header bottom`).toBeLessThanOrEqual(
+        m.bottom + 0.5
+      );
     }
   });
 
@@ -1442,8 +1527,9 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
       expect(m.statusBadge!.labelText).toBe('suspended · idle (idle)');
       expect(m.statusBadge!.labelWidth).toBeGreaterThan(0);
       expect(m.statusBadge!.width).toBeGreaterThan(24);
-      expect(m.statusBadge!.left).toBeGreaterThanOrEqual(m.dmAvatar!.right - 0.5);
-      expect(m.statusBadge!.right).toBeLessThanOrEqual(m.name!.left + 0.5);
+      expect(m.name!.left).toBeGreaterThanOrEqual(m.dmAvatar!.right - 0.5);
+      expect(m.statusBadge!.left).toBeGreaterThanOrEqual(m.name!.right - 0.5);
+      expect(m.statusBadge!.right).toBeLessThanOrEqual(m.actionsLeft + 0.5);
       expect(m.right).toBeLessThanOrEqual(m.innerWidth + 0.5);
 
       // Verify very long state strings truncate with ellipsis without pushing avatar, title, or actions.
@@ -1463,8 +1549,9 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
         260
       );
       expect(longM.name!.width, 'agent name remains readable').toBeGreaterThanOrEqual(24);
-      expect(longM.statusBadge!.left).toBeGreaterThanOrEqual(longM.dmAvatar!.right - 0.5);
-      expect(longM.statusBadge!.right).toBeLessThanOrEqual(longM.name!.left + 0.5);
+      expect(longM.name!.left).toBeGreaterThanOrEqual(longM.dmAvatar!.right - 0.5);
+      expect(longM.statusBadge!.left).toBeGreaterThanOrEqual(longM.name!.right - 0.5);
+      expect(longM.statusBadge!.right).toBeLessThanOrEqual(longM.actionsLeft + 0.5);
       expect(
         Math.abs(longM.right - longM.paddingRight - longM.actionsRight),
         'actions stay right-aligned with long state label'
@@ -1530,8 +1617,9 @@ test.describe('conversation header activity badge and enlarged group avatar', ()
     expect(at.statusBadge!.width).toBeGreaterThan(24);
     expect(at.statusBadge!.height).toBe(24);
     expect(at.name!.width, 'breakpoint title retains readable width').toBeGreaterThanOrEqual(24);
-    expect(at.statusBadge!.left).toBeGreaterThanOrEqual(at.dmAvatar!.right - 0.5);
-    expect(at.statusBadge!.right).toBeLessThanOrEqual(at.name!.left + 0.5);
+    expect(at.name!.left).toBeGreaterThanOrEqual(at.dmAvatar!.right - 0.5);
+    expect(at.statusBadge!.left).toBeGreaterThanOrEqual(at.name!.right - 0.5);
+    expect(at.statusBadge!.right).toBeLessThanOrEqual(at.actionsLeft + 0.5);
     expect(at.right).toBeLessThanOrEqual(at.innerWidth + 0.5);
     expect(
       Math.abs(at.right - at.paddingRight - at.actionsRight),
