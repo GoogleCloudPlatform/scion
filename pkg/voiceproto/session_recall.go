@@ -312,7 +312,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		}
 		if s.catchupRecapV1 && s.canEmitAudioLocked() && s.activePlayback == nil && len(s.eligibleCatchupRecapRecordsLocked()) >= 2 {
 			// Speak the grouped Live recap: no Inbox read, no send.
-			s.startGroupedCatchupLocked(ctx)
+			s.startForegroundGroupedCatchupLocked(ctx)
 		} else {
 			s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceUnavailableHere, InboxReplyQueueText, nil, s.clock().UTC())
 		}

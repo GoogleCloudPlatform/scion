@@ -1827,6 +1827,11 @@ type PlaybackStartMessage struct {
 	// reply playback stream. Emitted only when play_retry_v1 is negotiated.
 	AttemptID string        `json:"attempt_id,omitempty"`
 	Rendition RenditionKind `json:"rendition,omitempty"`
+	// UserInitiated marks a PlaybackKindReply or PlaybackKindCatchupRecap stream
+	// explicitly initiated by user action (card Play, spoken Play, or foreground
+	// recap request) rather than automatic delivery. Emitted only on
+	// scion.voice.v1.ext so legacy strict v1 clients never see an unknown field.
+	UserInitiated bool `json:"user_initiated,omitempty"`
 }
 
 func (m PlaybackStartMessage) MessageType() MessageType { return TypePlaybackStart }

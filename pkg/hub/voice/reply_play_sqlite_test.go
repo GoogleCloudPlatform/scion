@@ -17,11 +17,13 @@
 package voice
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
@@ -42,6 +44,15 @@ func TestRehearsal12607_Req2_MonitorResponsiveDuringStalledSynth_SQLiteLeaseAndP
 
 		proactiveWakeCh := make(chan ProactiveWakeEvent, 8)
 		proactiveStore := entadapter.NewVoiceProactiveStore(client)
+		if _, err := proactiveStore.SaveDevicePermission(context.Background(), &store.VoiceDevicePermission{
+			OwnerUserID:        userID,
+			InstallationID:     "vi_rehearsal_1",
+			DeviceLabel:        "Rehearsal Workstation",
+			AllowAnnouncements: true,
+			Muted:              false,
+		}, 0); err != nil {
+			t.Fatalf("SaveDevicePermission: %v", err)
+		}
 
 		cfg := DefaultConfig()
 		cfg.ContinuityStore = st
@@ -76,10 +87,11 @@ func TestRehearsal12607_Req2_MonitorResponsiveDuringStalledSynth_SQLiteLeaseAndP
 				voiceproto.CapabilityReplyStateV1,
 				voiceproto.CapabilityProactive,
 			},
-			DeviceID:      "vd_rehearsal_1",
-			ClaimPlayback: true,
-			Visible:       true,
-			AudioReady:    true,
+			DeviceID:       "vd_rehearsal_1",
+			InstallationID: "vi_rehearsal_1",
+			ClaimPlayback:  true,
+			Visible:        true,
+			AudioReady:     true,
 		})
 		_ = readControl(t, conn).(voiceproto.SessionReadyMessage)
 		_ = conn.SetReadDeadline(time.Time{})
