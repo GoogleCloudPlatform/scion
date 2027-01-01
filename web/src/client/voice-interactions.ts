@@ -40,6 +40,7 @@
 import type { VoiceFeedReplyEntry, VoiceReplyMeta } from './voice-feed.js';
 import type { VoiceFeedHistoryEntry } from './voice-feed-classify.js';
 import type { VoiceProactiveUpdate } from './voice-proactive.js';
+import { normalizeSourceRef, type AuthorizedSourceRef } from './voice-protocol.js';
 
 export type UnifiedInteractionSource = 'reply' | 'proactive' | 'sent';
 
@@ -47,6 +48,10 @@ export interface UnifiedReplyInteraction {
   readonly kind: 'reply';
   /** Stable canonical keyed identity (`msg:<message_id>`). */
   readonly key: string;
+  /** Canonical Live message ID used to re-authorize cross-conversation source refs. */
+  readonly liveMessageId: string;
+  /** Hub-resolved cross-conversation source reference, normalized once across lifecycle transitions. */
+  readonly sourceRef?: AuthorizedSourceRef;
   readonly entry: VoiceFeedReplyEntry;
   readonly section: 'pending' | 'played';
   readonly isPending: boolean;
@@ -62,6 +67,10 @@ export interface UnifiedProactiveInteraction {
   readonly kind: 'proactive';
   /** Stable canonical keyed identity (`msg:<source_message_id>` when unique, else `update:<id>`). */
   readonly key: string;
+  /** Canonical Live message ID (`update.source_message_id`), required to expose `"In reply to"`. */
+  readonly liveMessageId?: string;
+  /** Hub-resolved cross-conversation source reference (suppressed if `liveMessageId` is absent). */
+  readonly sourceRef?: AuthorizedSourceRef;
   readonly update: VoiceProactiveUpdate;
   readonly isPending: boolean;
   readonly isUnread: boolean;
@@ -94,6 +103,8 @@ export interface BuildUnifiedInteractionsInput {
   readonly proactiveUpdates: readonly VoiceProactiveUpdate[];
   /** Optional sent-via-delegate accepted dispatches interleaved chronologically with received rows. */
   readonly sentDispatches?: readonly VoiceFeedHistoryEntry[];
+  /** Live message IDs whose source_ref was cleared after a 404/revocation. */
+  readonly clearedSourceRefIds?: ReadonlySet<string>;
 }
 
 export interface UnifiedInteractionsProjection {
@@ -169,7 +180,30 @@ export function isSpokenTextMateriallyDifferent(body: string, spoken: string): b
 export function buildUnifiedInteractions(
   input: BuildUnifiedInteractionsInput
 ): UnifiedInteractionsProjection {
-  const { pendingReplies, playedReplies, replyMeta, proactiveUpdates, sentDispatches = [] } = input;
+  const {
+    pendingReplies,
+    playedReplies,
+    replyMeta,
+    proactiveUpdates,
+    sentDispatches = [],
+    clearedSourceRefIds,
+  } = input;
+
+  const resolveSourceRef = (
+    liveMessageId: string,
+    ...candidates: ReadonlyArray<
+      AuthorizedSourceRef | import('./voice-protocol.js').SourceRefWire | null | undefined
+    >
+  ): AuthorizedSourceRef | undefined => {
+    if (!liveMessageId || clearedSourceRefIds?.has(liveMessageId)) {
+      return undefined;
+    }
+    for (const c of candidates) {
+      const normalized = normalizeSourceRef(c);
+      if (normalized) return normalized;
+    }
+    return undefined;
+  };
 
   const replyRowsByMsgId = new Map<string, UnifiedReplyInteraction>();
 
@@ -188,9 +222,12 @@ export function buildUnifiedInteractions(
       parseIsoMs(entry.firstCompletedAt) ||
       0;
     const tieSeq = meta?.orderSeq ?? entry.card.arrival_seq;
+    const sourceRef = resolveSourceRef(msgId, entry.card.source_ref);
     replyRowsByMsgId.set(msgId, {
       kind: 'reply',
       key: `msg:${msgId}`,
+      liveMessageId: msgId,
+      ...(sourceRef ? { sourceRef } : {}),
       entry,
       section,
       isPending: section === 'pending',
@@ -239,8 +276,14 @@ export function buildUnifiedInteractions(
           existing.eventTimeMs > 0 && (updateMs === 0 || existing.eventTimeMs <= updateMs)
             ? existing.eventTimeIso
             : update.created_at || existing.eventTimeIso;
+        const mergedSourceRef = resolveSourceRef(
+          sharedMsgId,
+          existing.entry.card.source_ref,
+          update.source_ref
+        );
         replyRowsByMsgId.set(sharedMsgId, {
           ...existing,
+          ...(mergedSourceRef ? { sourceRef: mergedSourceRef } : {}),
           section: combinedPending ? 'pending' : 'played',
           isPending: combinedPending,
           coalescedUpdate: update,
@@ -260,9 +303,12 @@ export function buildUnifiedInteractions(
       usedStandaloneMsgKeys.add(sharedMsgId);
       key = `msg:${sharedMsgId}`;
     }
+    const standaloneSourceRef = resolveSourceRef(sharedMsgId, update.source_ref);
     standaloneProactiveRows.push({
       kind: 'proactive',
       key,
+      ...(sharedMsgId ? { liveMessageId: sharedMsgId } : {}),
+      ...(standaloneSourceRef ? { sourceRef: standaloneSourceRef } : {}),
       update,
       isPending: isProactiveUpdatePending(update),
       isUnread: isProactiveUpdateUnread(update),

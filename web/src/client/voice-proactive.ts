@@ -21,6 +21,7 @@
  */
 
 import { apiFetch } from './api.js';
+import type { SourceRefWire } from './voice-protocol.js';
 import { stateManager } from './state.js';
 import {
   INSTALLATION_ID_STORAGE_KEY,
@@ -137,6 +138,7 @@ export interface VoiceProactiveUpdate {
   summary: string;
   decision_id?: string;
   decision_status?: string;
+  source_ref?: SourceRefWire;
   idempotency_key?: string;
   delivery_status: VoiceProactiveDeliveryStatus;
   seen_at?: string | null;

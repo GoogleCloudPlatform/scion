@@ -674,6 +674,10 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "POST /api/v1/voice/updates/{id}/action", RouteID: "voice.updates.action",
 		Classification: RouteAuthenticated,
 	},
+	"GET /api/v1/voice/source-ref/{liveMessageId}": {
+		Pattern: "GET /api/v1/voice/source-ref/{liveMessageId}", RouteID: "voice.source_ref.get",
+		Classification: RouteAuthenticated,
+	},
 	"GET /api/v1/voice/memory": {
 		Pattern: "GET /api/v1/voice/memory", RouteID: "voice.memory.list",
 		Classification: RouteAuthenticated,

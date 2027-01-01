@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -88,6 +89,9 @@ func (d *testDelegateDeps) RecordAudit(_ context.Context, _, _, _, _, _ string, 
 func (d *testDelegateDeps) PublishReplyWake(_ string, _ ReplyWakeEvent) {}
 func (d *testDelegateDeps) PublishReplyStateChanged(_ string, evt ReplyStateChangedEvent) {
 	d.stateChangedEvents = append(d.stateChangedEvents, evt)
+}
+func (d *testDelegateDeps) ResolveAuthorizedSourceRef(_ context.Context, _ principal.Identity, _ *store.Message) (*sourceref.View, bool) {
+	return nil, false
 }
 
 func newTestDelegateStore(t *testing.T) store.Store {

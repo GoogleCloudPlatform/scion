@@ -36,6 +36,7 @@ import (
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -199,6 +200,14 @@ type routingResult struct {
 	// Proactive update specific (ptone/scion#12549). Non-empty only when
 	// DeliveryPath == deliveryProactiveUpdate.
 	ProactiveOwnerUserID string
+
+	// Pre-validated reply / cross-conversation source reference (ptone/scion#13359).
+	// Populated by resolveProactiveOutboundRouting before any conversation row
+	// is created so unauthorized references leave zero persisted rows.
+	ReplyRefPrevalidated bool
+	SameConvReplyToID    string
+	SourceConversationID string
+	SourceMessageID      string
 
 	// Group addressing metadata (S6 DEF-160).
 	// Recipients is the JSON-encoded map of participant IDs for group messages.
@@ -1264,6 +1273,170 @@ func validateConversationReplyTo(ctx context.Context, st store.Store, w http.Res
 	return true
 }
 
+// deriveNativeSourceChatKey validates that conv is a non-deleted native chat
+// conversation (either a non-delegate direct DM or a project space thread) and
+// returns its canonical kind ("thread" | "dm"), native chat key, and projectID
+// (populated for threads; empty for DMs).
+func deriveNativeSourceChatKey(conv *store.Conversation) (kind, key, projectID string, ok bool) {
+	if conv == nil || (conv.DeletedAt != nil && !conv.DeletedAt.IsZero()) {
+		return "", "", "", false
+	}
+	if conv.Surface != "" && conv.Surface != "native" {
+		return "", "", "", false
+	}
+	switch conv.Kind {
+	case "direct":
+		if !strings.HasPrefix(conv.ExternalRef, "dm:") {
+			return "", "", "", false
+		}
+		kA, _, kB, _, err := messages.ParseDMKey(conv.ExternalRef)
+		if err != nil || kA == "delegate" || kB == "delegate" {
+			return "", "", "", false
+		}
+		return sourceref.KindDM, conv.ExternalRef, "", true
+	case "group":
+		projID, topicID, err := messaging.ParseThreadConversationExternalRef(conv.ExternalRef)
+		if err != nil || projID == "" || topicID == "" {
+			return "", "", "", false
+		}
+		return sourceref.KindThread, topicID, projID, true
+	default:
+		return "", "", "", false
+	}
+}
+
+// resolveOutboundReplyReference validates req.ReplyToMessageID for an outbound
+// agent message. Same-conversation references preserve existing behavior and
+// return sameConvReplyTo != "". On Live targets (deliveryDelegateDirect and
+// deliveryProactiveUpdate), cross-conversation references to an authorized
+// native non-delegate chat message return (sourceConvID, sourceMsgID) with
+// sameConvReplyTo == "". On any refusal, writes the HTTP error response and
+// returns ok == false with zero writes performed.
+func resolveOutboundReplyReference(
+	ctx context.Context,
+	s *Server,
+	w http.ResponseWriter,
+	path deliveryPath,
+	conversationID string,
+	delegateID string,
+	proactiveOwnerUserID string,
+	agent *store.Agent,
+	replyToMessageID string,
+) (sameConvReplyTo, sourceConvID, sourceMsgID string, ok bool) {
+	isLiveTarget := path == deliveryDelegateDirect || path == deliveryProactiveUpdate
+	denyMsg := "reply_to_message_id is not authorized for this conversation"
+	if isLiveTarget {
+		denyMsg = "reply_to_message_id is not authorized for this reply"
+	}
+
+	if _, parseErr := uuid.Parse(replyToMessageID); parseErr != nil {
+		ValidationError(w, "reply_to_message_id must be a valid UUID", map[string]any{"field": "reply_to_message_id"})
+		return "", "", "", false
+	}
+	if !isLiveTarget && conversationID == "" {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"reply_to_message_id requires a resolved conversation", nil)
+		return "", "", "", false
+	}
+	if path == deliveryDelegateDirect && conversationID == "" {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+		return "", "", "", false
+	}
+
+	sourceMsg, sourceErr := s.store.GetMessage(ctx, replyToMessageID)
+	if sourceErr != nil || sourceMsg == nil || sourceMsg.ConversationID == "" {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+		return "", "", "", false
+	}
+	if sourceMsg.Type == messages.TypeReaction || sourceMsg.Type == messages.TypeReactionNotice {
+		ValidationError(w, "cannot reply to a reaction", map[string]any{"field": "reply_to_message_id"})
+		return "", "", "", false
+	}
+
+	// Same-conversation branch: preserve exact existing behavior.
+	if conversationID != "" && sourceMsg.ConversationID == conversationID {
+		if path == deliveryDelegateDirect {
+			del, delErr := s.store.GetPersonalDelegate(ctx, delegateID)
+			if delErr != nil || del == nil {
+				writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+				return "", "", "", false
+			}
+			if valErr := s.delegateArea().ValidateReplyParent(ctx, del, conversationID, agent, replyToMessageID); valErr != nil {
+				if errors.Is(valErr, hubdelegate.ErrInvalidReplyParent) {
+					ValidationError(w, "reply_to_message_id must be a valid UUID", map[string]any{"field": "reply_to_message_id"})
+					return "", "", "", false
+				}
+				writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+				return "", "", "", false
+			}
+		}
+		return sourceMsg.ID, "", "", true
+	}
+
+	// Cross-conversation branch: permitted only on Live targets.
+	if !isLiveTarget {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+		return "", "", "", false
+	}
+
+	// Fail closed on soft-deleted source messages (or store errors).
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+	if wcs != nil {
+		ext, extErr := wcs.GetMessageExt(ctx, sourceMsg.ID)
+		if extErr != nil || (ext != nil && ext.DeletedAt != nil) {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+			return "", "", "", false
+		}
+	}
+
+	// Source conversation must exist, be non-deleted, and be a native
+	// non-delegate chat conversation (project space thread or DM).
+	sourceConv, convErr := s.store.GetConversation(ctx, sourceMsg.ConversationID)
+	if convErr != nil || sourceConv == nil {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+		return "", "", "", false
+	}
+	if _, _, _, nativeOK := deriveNativeSourceChatKey(sourceConv); !nativeOK {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+		return "", "", "", false
+	}
+
+	// Sender (agent) must have read access to the source conversation.
+	if !s.recipientCanReadConversation(ctx, sourceConv, agent) {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+		return "", "", "", false
+	}
+
+	// Recipient (owning human) must be active and authorized to read the source message.
+	ownerUserID := proactiveOwnerUserID
+	if path == deliveryDelegateDirect {
+		del, delErr := s.store.GetPersonalDelegate(ctx, delegateID)
+		if delErr != nil || del == nil {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+			return "", "", "", false
+		}
+		ownerUserID = del.OwnerUserID
+	}
+	if ownerUserID == "" {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+		return "", "", "", false
+	}
+	owner, ownerErr := s.store.GetUser(ctx, ownerUserID)
+	if ownerErr != nil || owner == nil || owner.Status != store.UserStatusActive {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+		return "", "", "", false
+	}
+	ownerIdent := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "")
+	if !s.canUserReadMessage(ctx, ownerIdent, sourceMsg) {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, denyMsg, nil)
+		return "", "", "", false
+	}
+
+	return "", sourceConv.ID, sourceMsg.ID, true
+}
+
 // handleAgentOutboundMessage handles POST /api/v1/agents/{id}/outbound-message.
 // Agents use this to send messages to human inboxes. Authenticated via agent
 // token (self-access only). An explicit addressee is required — a recipient,
@@ -1422,26 +1595,25 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	}
 
 	replyToMessageID := strings.TrimSpace(req.ReplyToMessageID)
-	if replyToMessageID != "" {
-		if result.DeliveryPath == deliveryDelegateDirect {
-			del, delErr := s.store.GetPersonalDelegate(ctx, result.DelegateID)
-			if delErr != nil {
-				writeError(w, http.StatusForbidden, ErrCodeForbidden,
-					"reply_to_message_id is not authorized for this reply", nil)
-				return
-			}
-			if valErr := s.delegateArea().ValidateReplyParent(ctx, del, result.ConversationID, agent, replyToMessageID); valErr != nil {
-				if errors.Is(valErr, hubdelegate.ErrInvalidReplyParent) {
-					ValidationError(w, "reply_to_message_id must be a valid UUID", map[string]any{"field": "reply_to_message_id"})
-					return
-				}
-				writeError(w, http.StatusForbidden, ErrCodeForbidden,
-					"reply_to_message_id is not authorized for this reply", nil)
-				return
-			}
-		} else if !validateConversationReplyTo(ctx, s.store, w, result.ConversationID, replyToMessageID) {
+	var (
+		sourceConversationID string
+		sourceMessageID      string
+	)
+	if result.ReplyRefPrevalidated {
+		replyToMessageID = result.SameConvReplyToID
+		sourceConversationID = result.SourceConversationID
+		sourceMessageID = result.SourceMessageID
+	} else if replyToMessageID != "" {
+		sameConvReplyTo, srcConvID, srcMsgID, refOK := resolveOutboundReplyReference(
+			ctx, s, w, result.DeliveryPath, result.ConversationID,
+			result.DelegateID, result.ProactiveOwnerUserID, agent, replyToMessageID,
+		)
+		if !refOK {
 			return
 		}
+		replyToMessageID = sameConvReplyTo
+		sourceConversationID = srcConvID
+		sourceMessageID = srcMsgID
 	}
 
 	// ── Agent DM path: delegate to shared operation (#1688) ─────────────
@@ -1690,22 +1862,24 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	// Ent defaults dispatch_state to "pending" if left unset (nc-promote-busy).
 	// A no-op on the deliveryUserBroker path, which persists its own row.
 	storeMsg := &store.Message{
-		ID:               outboundMessageID,
-		ProjectID:        agent.ProjectID,
-		Sender:           "agent:" + agent.Slug,
-		SenderID:         agent.ID,
-		Recipient:        result.Recipient,
-		RecipientID:      result.RecipientID,
-		Msg:              req.Msg,
-		Type:             req.Type,
-		Urgent:           req.Urgent,
-		AgentID:          agent.ID,
-		Channel:          result.Channel,
-		ConversationID:   result.ConversationID,
-		GroupID:          result.GroupID,
-		DispatchState:    store.MessageDispatchDispatched,
-		ReplyToMessageID: replyToMessageID,
-		CreatedAt:        time.Now(),
+		ID:                   outboundMessageID,
+		ProjectID:            agent.ProjectID,
+		Sender:               "agent:" + agent.Slug,
+		SenderID:             agent.ID,
+		Recipient:            result.Recipient,
+		RecipientID:          result.RecipientID,
+		Msg:                  req.Msg,
+		Type:                 req.Type,
+		Urgent:               req.Urgent,
+		AgentID:              agent.ID,
+		Channel:              result.Channel,
+		ConversationID:       result.ConversationID,
+		GroupID:              result.GroupID,
+		DispatchState:        store.MessageDispatchDispatched,
+		ReplyToMessageID:     replyToMessageID,
+		SourceConversationID: sourceConversationID,
+		SourceMessageID:      sourceMessageID,
+		CreatedAt:            time.Now(),
 	}
 
 	// ptone/scion#2100: stamp Version and the row's CreatedAt (RFC3339 UTC)

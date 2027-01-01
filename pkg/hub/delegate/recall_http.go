@@ -24,6 +24,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
@@ -68,6 +69,7 @@ type SourceViewResponse struct {
 	ParentStatus     string                  `json:"parentStatus,omitempty"`
 	ReplyToMessageID string                  `json:"replyToMessageId,omitempty"`
 	Parent           *PendingReplyParentView `json:"parent,omitempty"`
+	SourceRef        *sourceref.View         `json:"sourceRef,omitempty"`
 
 	// Sent-specific fields (present when Kind == "sent"):
 	Delivery string `json:"delivery,omitempty"`
@@ -345,6 +347,9 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp.VerifiedLink = false
 		resp.ParentStatus = SourceParentUnlinked
+	}
+	if srcRef, ok := h.deps.ResolveAuthorizedSourceRef(ctx, callerIdent, msg); ok {
+		resp.SourceRef = srcRef
 	}
 
 	writeJSON(w, http.StatusOK, resp)

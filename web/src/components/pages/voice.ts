@@ -95,11 +95,14 @@ import {
   replyInteractionRef,
   validInteractionRef,
 } from '../../client/voice-interaction-ref.js';
-import type {
-  AnswerSourceEntry,
-  AnswerSourceMessage,
-  ReplyCardMessage,
-  UnresolvedIntentSummary,
+import {
+  isValidAuthorizedSourceRefPermalink,
+  normalizeSourceRef,
+  type AnswerSourceEntry,
+  type AnswerSourceMessage,
+  type AuthorizedSourceRef,
+  type ReplyCardMessage,
+  type UnresolvedIntentSummary,
 } from '../../client/voice-protocol.js';
 import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
 import { hasRenderedCaptionSpan } from '../../client/voice-feed.js';
@@ -241,7 +244,20 @@ export class ScionPageVoice extends LitElement {
   private pendingChatNavConfirm: {
     readonly href: string;
     readonly openerSelector: string;
+    readonly liveMessageId?: string;
+    readonly fallbackFocusSelector?: string;
   } | null = null;
+
+  /** Live message IDs whose cross-conversation source_ref was cleared after 404/revocation. */
+  @state()
+  private clearedSourceRefIds: ReadonlySet<string> = new Set();
+
+  /** Accessible status notice when a cross-conversation source ref is no longer available. */
+  @state()
+  private sourceRefUnavailableNotice: string | null = null;
+
+  /** Pending Live row ID to scroll and focus on Back navigation from chat without reconnecting. */
+  private pendingSourceRefReturnId: string | null = null;
 
   /** Legacy ?tab=updates deep-link: focus/scroll the unified Interactions heading once after mount. */
   private legacyTabUpdatesPendingFocus = false;
@@ -1193,6 +1209,17 @@ export class ScionPageVoice extends LitElement {
       color: var(--scion-text-muted);
       margin: 0 0 0.375rem;
       overflow-wrap: anywhere;
+    }
+
+    .source-ref-row {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      margin: 0 0 0.375rem;
+      overflow-wrap: anywhere;
+    }
+
+    .source-ref-meta {
+      color: var(--scion-text-muted);
     }
 
     .bulk-status-banner {
@@ -2689,6 +2716,15 @@ export class ScionPageVoice extends LitElement {
       if (params.get('tab') === 'updates') {
         this.legacyTabUpdatesPendingFocus = true;
       }
+      try {
+        const returnId = window.sessionStorage?.getItem('scion:voice:source-ref-return-id')?.trim();
+        if (returnId) {
+          this.pendingSourceRefReturnId = returnId;
+          window.sessionStorage.removeItem('scion:voice:source-ref-return-id');
+        }
+      } catch {
+        // Ignore storage errors in restricted environments.
+      }
     }
     const pStore = this.activeProactiveStore();
     this.unsubscribeProactive = pStore.subscribe((next) => {
@@ -3007,6 +3043,19 @@ export class ScionPageVoice extends LitElement {
     this.restoreHistoryFocus();
     this.maybeConfirmCatchupRecapPresented();
     this.syncProactiveVisibilityObserver();
+    if (this.pendingSourceRefReturnId) {
+      const id = this.pendingSourceRefReturnId;
+      const target =
+        this.renderRoot.querySelector<HTMLElement>(
+          `[data-interaction-heading="msg:${CSS.escape(id)}"]`
+        ) ??
+        this.renderRoot.querySelector<HTMLElement>(`[data-reply-card-heading="${CSS.escape(id)}"]`);
+      if (target) {
+        this.pendingSourceRefReturnId = null;
+        target.scrollIntoView?.({ block: 'nearest' });
+        target.focus();
+      }
+    }
     if (this.legacyTabUpdatesPendingFocus) {
       const heading = this.renderRoot.querySelector<HTMLElement>('[data-interactions-heading]');
       if (heading) {
@@ -3596,6 +3645,90 @@ export class ScionPageVoice extends LitElement {
     this.pendingChatNavConfirm = { href, openerSelector };
   }
 
+  private handleSourceRefLinkClick(
+    e: MouseEvent,
+    liveMessageId: string,
+    href: string,
+    openerSelector: string,
+    fallbackFocusSelector: string
+  ): void {
+    e.preventDefault();
+    this.sourceRefUnavailableNotice = null;
+    if (this.voiceState.connectionState === 'connected') {
+      this.pendingChatNavConfirm = {
+        href,
+        openerSelector,
+        liveMessageId,
+        fallbackFocusSelector,
+      };
+      return;
+    }
+    void this.reauthorizeAndNavigateSourceRef(liveMessageId, fallbackFocusSelector, false);
+  }
+
+  private clearStaleSourceRefAcrossCopies(liveMessageId: string): void {
+    const id = liveMessageId.trim();
+    if (!id) return;
+    const next = new Set(this.clearedSourceRefIds);
+    next.add(id);
+    this.clearedSourceRefIds = next;
+    this.activeController().clearSourceRef(id);
+    let updatesChanged = false;
+    const cleanedUpdates = this.proactiveUpdates.map((u) => {
+      if (u.source_message_id === id && u.source_ref) {
+        updatesChanged = true;
+        const { source_ref: _dropped, ...rest } = u;
+        return rest;
+      }
+      return u;
+    });
+    if (updatesChanged) {
+      this.proactiveUpdates = cleanedUpdates;
+    }
+  }
+
+  private async reauthorizeAndNavigateSourceRef(
+    liveMessageId: string,
+    fallbackFocusSelector: string | undefined,
+    disconnectOnSuccess: boolean
+  ): Promise<void> {
+    try {
+      const res = await apiFetch(`/api/v1/voice/source-ref/${encodeURIComponent(liveMessageId)}`, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const body = (await res.json()) as AuthorizedSourceRef;
+        const ref = normalizeSourceRef(body);
+        if (ref && isValidAuthorizedSourceRefPermalink(ref)) {
+          try {
+            window.sessionStorage?.setItem('scion:voice:source-ref-return-id', liveMessageId);
+          } catch {
+            // Ignore storage errors in restricted environments.
+          }
+          if (disconnectOnSuccess) {
+            this.activeController().disconnect();
+          }
+          navigateTo(ref.permalink);
+          return;
+        }
+      }
+    } catch {
+      // Network or parse failure fails closed: stay in Live and clear stale link.
+    }
+
+    // Fail closed on 404/error/invalid route: stay in Live (do not disconnect),
+    // clear stale links across all coalesced copies, announce unavailability,
+    // and recover focus to the originating Live row.
+    this.clearStaleSourceRefAcrossCopies(liveMessageId);
+    this.sourceRefUnavailableNotice = 'Original message is no longer available.';
+    if (fallbackFocusSelector) {
+      void this.updateComplete.then(() => {
+        this.renderRoot.querySelector<HTMLElement>(fallbackFocusSelector)?.focus();
+      });
+    }
+  }
+
   private cancelChatNavConfirm(): void {
     const opener = this.pendingChatNavConfirm?.openerSelector ?? null;
     this.pendingChatNavConfirm = null;
@@ -3607,11 +3740,20 @@ export class ScionPageVoice extends LitElement {
   }
 
   private confirmChatNav(): void {
-    const target = this.pendingChatNavConfirm?.href;
+    const pending = this.pendingChatNavConfirm;
     this.pendingChatNavConfirm = null;
-    if (!target) return;
+    if (!pending) return;
+    if (pending.liveMessageId) {
+      void this.reauthorizeAndNavigateSourceRef(
+        pending.liveMessageId,
+        pending.fallbackFocusSelector,
+        true
+      );
+      return;
+    }
+    if (!pending.href) return;
     this.activeController().disconnect();
-    navigateTo(target);
+    navigateTo(pending.href);
   }
 
   private hasPreparingPlayback(): boolean {
@@ -5257,12 +5399,47 @@ export class ScionPageVoice extends LitElement {
       </ul>
     `;
   }
+  private renderSourceRefLink(
+    liveMessageId: string | undefined,
+    sourceRef: AuthorizedSourceRef | undefined,
+    rowHeadingKey: string
+  ): TemplateResult | typeof nothing {
+    if (!liveMessageId || !sourceRef || this.clearedSourceRefIds.has(liveMessageId)) {
+      return nothing;
+    }
+    const metaParts = [sourceRef.conversationName, sourceRef.senderName].filter(Boolean);
+    const metaLabel = metaParts.join(' · ');
+    return html`
+      <p class="source-ref-row" data-source-ref-row=${liveMessageId}>
+        <a
+          class="card-link source-ref-link"
+          href=${sourceRef.permalink}
+          data-source-ref-link=${liveMessageId}
+          @click=${(e: MouseEvent): void =>
+            this.handleSourceRefLinkClick(
+              e,
+              liveMessageId,
+              sourceRef.permalink,
+              `[data-source-ref-link="${CSS.escape(liveMessageId)}"]`,
+              `[data-interaction-heading="${CSS.escape(rowHeadingKey)}"]`
+            )}
+          >In reply to</a
+        >${metaLabel
+          ? html`<span class="source-ref-meta" data-source-ref-meta=${liveMessageId}>
+              · ${metaLabel}</span
+            >`
+          : nothing}
+      </p>
+    `;
+  }
+
   private renderReplyCardBody(
     entry: VoiceFeedReplyEntry,
     standalone: boolean,
     section: 'pending' | 'played' = 'pending',
     coalescedUpdate?: VoiceProactiveUpdate,
-    isUnread = false
+    isUnread = false,
+    sourceRef?: AuthorizedSourceRef
   ): TemplateResult {
     const { card, captions, linkedQuestion, historyOnly } = entry;
     const isPlayed = section === 'played';
@@ -5425,6 +5602,7 @@ export class ScionPageVoice extends LitElement {
               </p>
             `
           : nothing}
+        ${this.renderSourceRefLink(card.message_id, sourceRef, `msg:${card.message_id}`)}
         <p
           class="item-body"
           data-reply-body=${card.message_id}
@@ -7072,6 +7250,7 @@ export class ScionPageVoice extends LitElement {
         <p class="legacy-preview-label" data-legacy-preview-label=${update.id}>
           Preview · Full message in thread
         </p>
+        ${this.renderSourceRefLink(item.liveMessageId, item.sourceRef, item.key)}
         <p class="item-body" data-update-body=${update.id} .textContent=${summaryText}></p>
 
         ${showSpokenDisclosure && spokenCaption && spokenCaptionMeta
@@ -7315,7 +7494,8 @@ export class ScionPageVoice extends LitElement {
           !replyItem.entry.linkedQuestion,
           replyItem.section,
           replyItem.coalescedUpdate,
-          replyItem.isUnread
+          replyItem.isUnread,
+          replyItem.sourceRef
         )}
       </li>
     `;
@@ -7363,6 +7543,7 @@ export class ScionPageVoice extends LitElement {
       replyMeta: {},
       proactiveUpdates: this.proactiveUpdates,
       sentDispatches: projection.historyEntries,
+      clearedSourceRefIds: this.clearedSourceRefIds,
     });
     const totalPendingCount = Math.max(
       unified.pendingCount,
@@ -8039,6 +8220,13 @@ export class ScionPageVoice extends LitElement {
             ? html`
                 <p class="scoped-warning" data-spoken-send-unavailable-notice role="status">
                   ${this.voiceState.spokenSendUnavailableNotice}
+                </p>
+              `
+            : nothing}
+          ${this.sourceRefUnavailableNotice
+            ? html`
+                <p class="scoped-warning" data-source-ref-unavailable-notice role="status">
+                  ${this.sourceRefUnavailableNotice}
                 </p>
               `
             : nothing}

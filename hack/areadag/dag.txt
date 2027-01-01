@@ -52,6 +52,7 @@ leaf        internal/portview
 leaf        internal/principal      # imports permissions
 leaf        internal/schedcron
 leaf        internal/sessionstall
+leaf        internal/sourceref
 leaf        internal/upstreamtext   # imports internal/principal
 leaf        jiraapp
 leaf        messagepolicypresets    # imports apierr

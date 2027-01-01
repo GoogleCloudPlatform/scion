@@ -10372,6 +10372,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/voice/proactive/devices/{installationId}", s.guarded("PUT /api/v1/voice/proactive/devices/{installationId}", s.requireExperiment(experiments.VoiceMode, s.handleVoiceProactiveDevice)))
 	s.mux.HandleFunc("GET /api/v1/voice/updates", s.guarded("GET /api/v1/voice/updates", s.requireExperiment(experiments.VoiceMode, s.handleVoiceUpdatesList)))
 	s.mux.HandleFunc("POST /api/v1/voice/updates/{id}/action", s.guarded("POST /api/v1/voice/updates/{id}/action", s.requireExperiment(experiments.VoiceMode, s.handleVoiceUpdateAction)))
+	voiceSourceRefH := newVoiceSourceRefHandler(s)
+	s.mux.HandleFunc("GET /api/v1/voice/source-ref/{liveMessageId}", s.guarded("GET /api/v1/voice/source-ref/{liveMessageId}", s.requireExperiment(experiments.VoiceMode, voiceSourceRefH.HandleGetSourceRef)))
 
 	// Voice Mode sparse long-term user memory endpoints (ptone/scion#12551).
 	// Gated behind hub.voice_mode inside MemoryHandler;

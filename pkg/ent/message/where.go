@@ -250,6 +250,16 @@ func ReplyToMessageID(v uuid.UUID) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldReplyToMessageID, v))
 }
 
+// SourceConversationID applies equality check predicate on the "source_conversation_id" field. It's identical to SourceConversationIDEQ.
+func SourceConversationID(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldSourceConversationID, v))
+}
+
+// SourceMessageID applies equality check predicate on the "source_message_id" field. It's identical to SourceMessageIDEQ.
+func SourceMessageID(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldSourceMessageID, v))
+}
+
 // Created applies equality check predicate on the "created" field. It's identical to CreatedEQ.
 func Created(v time.Time) predicate.Message {
 	return predicate.Message(sql.FieldEQ(FieldCreated, v))
@@ -2493,6 +2503,106 @@ func ReplyToMessageIDIsNil() predicate.Message {
 // ReplyToMessageIDNotNil applies the NotNil predicate on the "reply_to_message_id" field.
 func ReplyToMessageIDNotNil() predicate.Message {
 	return predicate.Message(sql.FieldNotNull(FieldReplyToMessageID))
+}
+
+// SourceConversationIDEQ applies the EQ predicate on the "source_conversation_id" field.
+func SourceConversationIDEQ(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldSourceConversationID, v))
+}
+
+// SourceConversationIDNEQ applies the NEQ predicate on the "source_conversation_id" field.
+func SourceConversationIDNEQ(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldNEQ(FieldSourceConversationID, v))
+}
+
+// SourceConversationIDIn applies the In predicate on the "source_conversation_id" field.
+func SourceConversationIDIn(vs ...uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldIn(FieldSourceConversationID, vs...))
+}
+
+// SourceConversationIDNotIn applies the NotIn predicate on the "source_conversation_id" field.
+func SourceConversationIDNotIn(vs ...uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldNotIn(FieldSourceConversationID, vs...))
+}
+
+// SourceConversationIDGT applies the GT predicate on the "source_conversation_id" field.
+func SourceConversationIDGT(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldGT(FieldSourceConversationID, v))
+}
+
+// SourceConversationIDGTE applies the GTE predicate on the "source_conversation_id" field.
+func SourceConversationIDGTE(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldGTE(FieldSourceConversationID, v))
+}
+
+// SourceConversationIDLT applies the LT predicate on the "source_conversation_id" field.
+func SourceConversationIDLT(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldLT(FieldSourceConversationID, v))
+}
+
+// SourceConversationIDLTE applies the LTE predicate on the "source_conversation_id" field.
+func SourceConversationIDLTE(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldLTE(FieldSourceConversationID, v))
+}
+
+// SourceConversationIDIsNil applies the IsNil predicate on the "source_conversation_id" field.
+func SourceConversationIDIsNil() predicate.Message {
+	return predicate.Message(sql.FieldIsNull(FieldSourceConversationID))
+}
+
+// SourceConversationIDNotNil applies the NotNil predicate on the "source_conversation_id" field.
+func SourceConversationIDNotNil() predicate.Message {
+	return predicate.Message(sql.FieldNotNull(FieldSourceConversationID))
+}
+
+// SourceMessageIDEQ applies the EQ predicate on the "source_message_id" field.
+func SourceMessageIDEQ(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldEQ(FieldSourceMessageID, v))
+}
+
+// SourceMessageIDNEQ applies the NEQ predicate on the "source_message_id" field.
+func SourceMessageIDNEQ(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldNEQ(FieldSourceMessageID, v))
+}
+
+// SourceMessageIDIn applies the In predicate on the "source_message_id" field.
+func SourceMessageIDIn(vs ...uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldIn(FieldSourceMessageID, vs...))
+}
+
+// SourceMessageIDNotIn applies the NotIn predicate on the "source_message_id" field.
+func SourceMessageIDNotIn(vs ...uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldNotIn(FieldSourceMessageID, vs...))
+}
+
+// SourceMessageIDGT applies the GT predicate on the "source_message_id" field.
+func SourceMessageIDGT(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldGT(FieldSourceMessageID, v))
+}
+
+// SourceMessageIDGTE applies the GTE predicate on the "source_message_id" field.
+func SourceMessageIDGTE(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldGTE(FieldSourceMessageID, v))
+}
+
+// SourceMessageIDLT applies the LT predicate on the "source_message_id" field.
+func SourceMessageIDLT(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldLT(FieldSourceMessageID, v))
+}
+
+// SourceMessageIDLTE applies the LTE predicate on the "source_message_id" field.
+func SourceMessageIDLTE(v uuid.UUID) predicate.Message {
+	return predicate.Message(sql.FieldLTE(FieldSourceMessageID, v))
+}
+
+// SourceMessageIDIsNil applies the IsNil predicate on the "source_message_id" field.
+func SourceMessageIDIsNil() predicate.Message {
+	return predicate.Message(sql.FieldIsNull(FieldSourceMessageID))
+}
+
+// SourceMessageIDNotNil applies the NotNil predicate on the "source_message_id" field.
+func SourceMessageIDNotNil() predicate.Message {
+	return predicate.Message(sql.FieldNotNull(FieldSourceMessageID))
 }
 
 // CreatedEQ applies the EQ predicate on the "created" field.

@@ -538,6 +538,34 @@ func (_c *MessageCreate) SetNillableReplyToMessageID(v *uuid.UUID) *MessageCreat
 	return _c
 }
 
+// SetSourceConversationID sets the "source_conversation_id" field.
+func (_c *MessageCreate) SetSourceConversationID(v uuid.UUID) *MessageCreate {
+	_c.mutation.SetSourceConversationID(v)
+	return _c
+}
+
+// SetNillableSourceConversationID sets the "source_conversation_id" field if the given value is not nil.
+func (_c *MessageCreate) SetNillableSourceConversationID(v *uuid.UUID) *MessageCreate {
+	if v != nil {
+		_c.SetSourceConversationID(*v)
+	}
+	return _c
+}
+
+// SetSourceMessageID sets the "source_message_id" field.
+func (_c *MessageCreate) SetSourceMessageID(v uuid.UUID) *MessageCreate {
+	_c.mutation.SetSourceMessageID(v)
+	return _c
+}
+
+// SetNillableSourceMessageID sets the "source_message_id" field if the given value is not nil.
+func (_c *MessageCreate) SetNillableSourceMessageID(v *uuid.UUID) *MessageCreate {
+	if v != nil {
+		_c.SetSourceMessageID(*v)
+	}
+	return _c
+}
+
 // SetCreated sets the "created" field.
 func (_c *MessageCreate) SetCreated(v time.Time) *MessageCreate {
 	_c.mutation.SetCreated(v)
@@ -928,6 +956,14 @@ func (_c *MessageCreate) createSpec() (*Message, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ReplyToMessageID(); ok {
 		_spec.SetField(message.FieldReplyToMessageID, field.TypeUUID, value)
 		_node.ReplyToMessageID = &value
+	}
+	if value, ok := _c.mutation.SourceConversationID(); ok {
+		_spec.SetField(message.FieldSourceConversationID, field.TypeUUID, value)
+		_node.SourceConversationID = &value
+	}
+	if value, ok := _c.mutation.SourceMessageID(); ok {
+		_spec.SetField(message.FieldSourceMessageID, field.TypeUUID, value)
+		_node.SourceMessageID = &value
 	}
 	if value, ok := _c.mutation.Created(); ok {
 		_spec.SetField(message.FieldCreated, field.TypeTime, value)
@@ -1508,6 +1544,12 @@ func (u *MessageUpsertOne) UpdateNewValues() *MessageUpsertOne {
 		}
 		if _, exists := u.create.mutation.ReplyToMessageID(); exists {
 			s.SetIgnore(message.FieldReplyToMessageID)
+		}
+		if _, exists := u.create.mutation.SourceConversationID(); exists {
+			s.SetIgnore(message.FieldSourceConversationID)
+		}
+		if _, exists := u.create.mutation.SourceMessageID(); exists {
+			s.SetIgnore(message.FieldSourceMessageID)
 		}
 		if _, exists := u.create.mutation.Created(); exists {
 			s.SetIgnore(message.FieldCreated)
@@ -2312,6 +2354,12 @@ func (u *MessageUpsertBulk) UpdateNewValues() *MessageUpsertBulk {
 			}
 			if _, exists := b.mutation.ReplyToMessageID(); exists {
 				s.SetIgnore(message.FieldReplyToMessageID)
+			}
+			if _, exists := b.mutation.SourceConversationID(); exists {
+				s.SetIgnore(message.FieldSourceConversationID)
+			}
+			if _, exists := b.mutation.SourceMessageID(); exists {
+				s.SetIgnore(message.FieldSourceMessageID)
 			}
 			if _, exists := b.mutation.Created(); exists {
 				s.SetIgnore(message.FieldCreated)

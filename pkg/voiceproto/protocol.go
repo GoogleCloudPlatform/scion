@@ -1716,6 +1716,44 @@ func (m ToolResultMessage) Validate() error {
 	return nil
 }
 
+// SourceRefView carries a Hub-authorized cross-conversation source reference
+// attached to a Live WebSocket reply.card or proactive.card (ptone/scion#13359).
+type SourceRefView struct {
+	ConversationID   string `json:"conversation_id"`
+	MessageID        string `json:"message_id"`
+	ConversationKind string `json:"conversation_kind"`
+	ConversationKey  string `json:"conversation_key"`
+	ProjectID        string `json:"project_id,omitempty"`
+	ProjectSlug      string `json:"project_slug,omitempty"`
+	ConversationName string `json:"conversation_name"`
+	SenderName       string `json:"sender_name"`
+	CreatedAt        string `json:"created_at"`
+	Permalink        string `json:"permalink"`
+	Excerpt          string `json:"excerpt,omitempty"`
+}
+
+func (sr *SourceRefView) validate() error {
+	if sr == nil {
+		return nil
+	}
+	if sr.ConversationID == "" || len(sr.ConversationID) > MaxIdentifierLen {
+		return fmt.Errorf("source_ref.conversation_id must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if sr.MessageID == "" || len(sr.MessageID) > MaxIdentifierLen {
+		return fmt.Errorf("source_ref.message_id must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if sr.ConversationKind != "thread" && sr.ConversationKind != "dm" {
+		return fmt.Errorf("source_ref.conversation_kind must be thread or dm")
+	}
+	if sr.ConversationKey == "" || len(sr.ConversationKey) > MaxIdentifierLen {
+		return fmt.Errorf("source_ref.conversation_key must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if sr.Permalink == "" || len(sr.Permalink) > MaxReasonLen {
+		return fmt.Errorf("source_ref.permalink must be 1-%d bytes", MaxReasonLen)
+	}
+	return nil
+}
+
 // ReplyCardMessage delivers a visual reply card for a delayed or attributed agent reply.
 type ReplyCardMessage struct {
 	V                int               `json:"v"`
@@ -1727,6 +1765,7 @@ type ReplyCardMessage struct {
 	Project          string            `json:"project"`
 	Summary          string            `json:"summary"`
 	Link             string            `json:"link,omitempty"`
+	SourceRef        *SourceRefView    `json:"source_ref,omitempty"`
 	ArrivalSeq       uint64            `json:"arrival_seq"`
 	PlaybackState    CardPlaybackState `json:"playback_state"`
 	HasRemainder     bool              `json:"has_remainder,omitempty"`
@@ -1776,6 +1815,9 @@ func (m ReplyCardMessage) Validate() error {
 	}
 	if len(m.SpeechFailedReason) > MaxIdentifierLen {
 		return fmt.Errorf("speech_failed_reason exceeds max length %d", MaxIdentifierLen)
+	}
+	if err := m.SourceRef.validate(); err != nil {
+		return err
 	}
 	if m.Sender == "" {
 		return errors.New("sender is required")
@@ -2192,24 +2234,26 @@ func (m TurnCommittedMessage) Validate() error {
 // ProactiveCardMessage pushes a proactive update card projection to the client
 // under SubprotocolV1Ext with CapabilityProactive.
 type ProactiveCardMessage struct {
-	V              int         `json:"v"`
-	Type           MessageType `json:"type"`
-	Epoch          uint64      `json:"epoch"`
-	UpdateID       string      `json:"update_id"`
-	CursorSeq      int64       `json:"cursor_seq"`
-	Revision       int64       `json:"revision"`
-	Sender         string      `json:"sender"`
-	Project        string      `json:"project"`
-	Category       string      `json:"category"`
-	Topic          string      `json:"topic,omitempty"`
-	TopicRevision  int64       `json:"topic_revision,omitempty"`
-	TopicState     string      `json:"topic_state"`
-	DeliveryStatus string      `json:"delivery_status"`
-	AttemptState   string      `json:"attempt_state,omitempty"`
-	Summary        string      `json:"summary"`
-	DecisionID     string      `json:"decision_id,omitempty"`
-	ReplayOffered  bool        `json:"replay_offered,omitempty"`
-	CreatedAt      string      `json:"created_at"`
+	V               int            `json:"v"`
+	Type            MessageType    `json:"type"`
+	Epoch           uint64         `json:"epoch"`
+	UpdateID        string         `json:"update_id"`
+	SourceMessageID string         `json:"source_message_id,omitempty"`
+	CursorSeq       int64          `json:"cursor_seq"`
+	Revision        int64          `json:"revision"`
+	Sender          string         `json:"sender"`
+	Project         string         `json:"project"`
+	Category        string         `json:"category"`
+	Topic           string         `json:"topic,omitempty"`
+	TopicRevision   int64          `json:"topic_revision,omitempty"`
+	TopicState      string         `json:"topic_state"`
+	DeliveryStatus  string         `json:"delivery_status"`
+	AttemptState    string         `json:"attempt_state,omitempty"`
+	Summary         string         `json:"summary"`
+	DecisionID      string         `json:"decision_id,omitempty"`
+	SourceRef       *SourceRefView `json:"source_ref,omitempty"`
+	ReplayOffered   bool           `json:"replay_offered,omitempty"`
+	CreatedAt       string         `json:"created_at"`
 }
 
 func (m ProactiveCardMessage) MessageType() MessageType { return TypeProactiveCard }
@@ -2224,6 +2268,12 @@ func (m ProactiveCardMessage) Validate() error {
 	}
 	if m.UpdateID == "" || len(m.UpdateID) > MaxIdentifierLen {
 		return fmt.Errorf("update_id must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if len(m.SourceMessageID) > MaxIdentifierLen {
+		return fmt.Errorf("source_message_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if err := m.SourceRef.validate(); err != nil {
+		return err
 	}
 	if m.CursorSeq < 0 {
 		return errors.New("cursor_seq must be >= 0")

@@ -497,14 +497,23 @@ on `ask_user` status notifications to deliver the request.
   in the same conversation (direct conversations, group conversations, and
   agent-to-agent DMs; not valid with `group[...]` fan-out). Use the incoming
   envelope's `message_id` (or `id` from `scion conversation messages --json`).
-  Recipients see the reply link in web chat previews, conversation history, and
-  inbound agent envelopes (`reply_to`). Validation failures refuse the send
-  without storing a message:
+  On Live targets (personal-delegate DMs and `voice-delegate:<user-id>`
+  proactive updates), `--reply-to <original-message-id>` may also reference an
+  authorized message from another native chat conversation (project thread or
+  DM) that both you and the recipient can read; the Hub resolves and
+  re-authorizes the deep link without copying transcript content or requiring a
+  second send. Recipients see same-conversation reply links in web chat
+  previews, conversation history, and inbound agent envelopes (`reply_to`), and
+  cross-conversation Live source links as `"In reply to"` in Live. Validation
+  failures refuse the send without storing a message:
   - `reply_to_message_id must be a valid UUID` (HTTP 400): the value is not a
     UUID (for example a conversation ref or thread name).
   - `reply_to_message_id is not authorized for this conversation` (HTTP 403):
-    the message does not exist, belongs to another conversation, or is not
-    accessible to the sender.
+    on non-Live targets, the message does not exist, belongs to another
+    conversation, or is not accessible to the sender.
+  - `reply_to_message_id is not authorized for this reply` (HTTP 403): on Live
+    targets, the source message does not exist, is deleted, is in a non-native
+    or delegate conversation, or is not readable by both sender and recipient.
   - `reply_to_message_id requires a resolved conversation` (HTTP 403): the
     target could not be resolved to a conversation.
   - `cannot reply to a reaction` (HTTP 400): the ID names a reaction row.

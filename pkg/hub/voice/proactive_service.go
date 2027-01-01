@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -122,6 +123,7 @@ type SourceAccessResult struct {
 	ProjectSlug        string
 	DecisionStatus     string
 	Sensitive          bool
+	SourceRef          *sourceref.View
 	FullBodyAuthorized bool   `json:"-"`
 	SourceMessageBody  string `json:"-"`
 }

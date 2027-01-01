@@ -242,6 +242,19 @@ func (Message) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			Immutable(),
+		// source_conversation_id and source_message_id record a Hub-authorized
+		// cross-conversation source reference for a Live message (ptone/scion#13359).
+		// Distinct from same-conversation reply_to_message_id: both are set together
+		// or both are NULL, never written to webchat_message_ext.reply_to_id, and
+		// never copy transcript content. Immutable once stamped.
+		field.UUID("source_conversation_id", uuid.UUID{}).
+			Optional().
+			Nillable().
+			Immutable(),
+		field.UUID("source_message_id", uuid.UUID{}).
+			Optional().
+			Nillable().
+			Immutable(),
 		field.Time("created").
 			Default(time.Now).
 			Immutable(),
