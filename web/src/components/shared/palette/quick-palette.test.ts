@@ -1893,3 +1893,140 @@ describe('scion-quick-palette: mobile bottom search bar and wide layout contract
     expect(el.shadowRoot!.activeElement).toBe(afterInput);
   });
 });
+
+describe('scion-quick-palette: Documents rankPriority scoping and late artifact arrival', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  function threadGroup(
+    candidates: Array<{ id: string; label: string; activityMs: number; searchFields?: string[] }>
+  ): GroupState {
+    return {
+      status: 'ready',
+      candidates: candidates.map((c) => ({
+        id: JSON.stringify(['thread', 'p1', c.id]),
+        group: 'threads',
+        label: c.label,
+        secondaryLabel: 'Alpha',
+        searchFields: c.searchFields ?? [c.label, 'Alpha'],
+        activityMs: c.activityMs,
+        target: { kind: 'thread', projectId: 'p1', threadId: c.id, threadName: c.label },
+      })),
+    };
+  }
+
+  function docsGroup(
+    candidates: Array<{
+      id: string;
+      label: string;
+      activityMs: number;
+      rankPriority?: number;
+      searchFields?: string[];
+    }>
+  ): GroupState {
+    return {
+      status: 'ready',
+      candidates: candidates.map((c) => ({
+        id: JSON.stringify(['artifact', c.id]),
+        group: 'documents',
+        label: c.label,
+        secondaryLabel: c.rankPriority ? 'Alpha — Artifact' : 'Alpha — /workspace/file',
+        searchFields: c.searchFields ?? [c.label, 'Alpha'],
+        activityMs: c.activityMs,
+        ...(c.rankPriority !== undefined ? { rankPriority: c.rankPriority } : {}),
+        target: { kind: 'artifact', artifactId: c.id, scopeRef: 'p1' },
+      })),
+    };
+  }
+
+  it('scopes rankPriority to Documents: stale artifact does not steal default selection from Thread/Agent/Person, while still beating equal-tier path in Documents', async () => {
+    const T = 1_800_000_000_000;
+    const el = await mountPalette({
+      threads: threadGroup([{ id: 't1', label: 'alpha-general', activityMs: T }]),
+      agents: agentsGroup([{ peerId: 'a1', label: 'alpha-bot', activityMs: T - 1000 }]).agents,
+      documents: docsGroup([
+        { id: 'path-1', label: 'alpha-path.md', activityMs: T - 500 },
+        { id: 'art-1', label: 'alpha-notes', activityMs: T - 50_000_000, rankPriority: 1 },
+      ]),
+    });
+
+    await typeQuery(el, 'alpha');
+
+    // Global default selection picks the active Thread, not the stale artifact.
+    const active = el.shadowRoot?.querySelector('.palette-option.active');
+    expect(active?.textContent).toContain('alpha-general');
+
+    // Within Documents, the equal-tier artifact still renders ahead of the path document.
+    const docRows = Array.from(
+      el.shadowRoot!.querySelectorAll(
+        '[aria-labelledby="palette-heading-documents"] .palette-option .palette-label-row'
+      )
+    ).map((n) => n.textContent?.trim());
+    expect(docRows).toEqual(['alpha-notes', 'alpha-path.md']);
+  });
+
+  it('when Documents wins globally (no other group matches), selects Documents top row (artifact ahead of equal-tier path)', async () => {
+    const el = await mountPalette({
+      threads: threadGroup([{ id: 't1', label: 'general', activityMs: 9_000_000 }]),
+      documents: docsGroup([
+        { id: 'path-1', label: 'spec-draft.md', activityMs: 9_000_000 },
+        { id: 'art-1', label: 'spec-v1', activityMs: 1_000, rankPriority: 1 },
+      ]),
+    });
+
+    await typeQuery(el, 'spec');
+    const active = el.shadowRoot?.querySelector('.palette-option.active');
+    expect(active?.textContent).toContain('spec-v1');
+  });
+
+  it('late Documents-only artifact arrival does not jump activeId away from an already-selected Thread, but selects when nothing was selected yet', async () => {
+    const threads = threadGroup([{ id: 't1', label: 'alpha-general', activityMs: 1_000 }]);
+    const el = await mountPalette({
+      threads,
+      documents: docsGroup([]),
+    });
+
+    await typeQuery(el, 'alpha');
+    expect(el.shadowRoot?.querySelector('.palette-option.active')?.textContent).toContain(
+      'alpha-general'
+    );
+
+    // Late artifact arrives in a Documents-only update (even with exact match + newer timestamp).
+    el.groups = {
+      threads,
+      documents: docsGroup([
+        { id: 'art-late', label: 'alpha', activityMs: 9_000_000, rankPriority: 1 },
+      ]),
+    };
+    await el.updateComplete;
+
+    // Selection must stay on alpha-general rather than jumping under the cursor.
+    expect(el.shadowRoot?.querySelector('.palette-option.active')?.textContent).toContain(
+      'alpha-general'
+    );
+
+    // Now type a query that matches nothing yet, then deliver a late artifact:
+    // because nothing was selected (activeId === null), the newly arrived artifact IS selected.
+    await typeQuery(el, 'release-plan');
+    expect(el.shadowRoot?.querySelector('.palette-option.active')).toBeNull();
+
+    el.groups = {
+      threads,
+      documents: docsGroup([
+        {
+          id: 'art-release',
+          label: 'Release Plan',
+          searchFields: ['Release Plan', 'release-plan'],
+          activityMs: 5_000,
+          rankPriority: 1,
+        },
+      ]),
+    };
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelector('.palette-option.active')?.textContent).toContain(
+      'Release Plan'
+    );
+  });
+});

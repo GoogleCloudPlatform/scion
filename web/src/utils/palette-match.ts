@@ -473,13 +473,20 @@ function compareByCodePoint(a: string, b: string): number {
 }
 
 /**
+ * Global cross-group comparator: orders candidates by
+ * `(tier asc, activityMs desc, groupRank asc, normalizedLabel asc, id asc)`.
+ *
+ * Intentionally ignores `rankPriority` so within-group preferences (such as
+ * Documents preferring artifacts over equal-tier path documents) cannot
+ * distort cross-group order or steal the default `Enter` selection from
+ * Threads, Agents, or People. Because every key is a total order on its own
+ * domain, this lexicographic tuple is a strict weak ordering.
+ *
  * `normalizedLabels` maps candidate ID -> `normalizeMatchText(candidate.label)`,
- * precomputed once per {@link rankCandidates} call — a naive
- * `normalizeMatchText(candidate.label)` inline here would re-normalize the
- * same label on every comparison a candidate takes part in during `.sort()`
- * (O(N log N) calls total, not O(N)).
+ * precomputed once per sort call — normalizing inline would re-normalize the
+ * same label O(N log N) times instead of O(N).
  */
-function compareRanked(
+function compareGlobal(
   a: RankedCandidate,
   b: RankedCandidate,
   normalizedLabels: Map<string, string>
@@ -499,12 +506,43 @@ function compareRanked(
 }
 
 /**
- * Rank candidates against a query: filter out non-matches, classify each
- * remaining candidate's best tier and highlight ranges, and sort by
- * (tier asc, activityMs desc, group order, normalized label asc, id asc).
+ * Within-group comparator: orders candidates belonging to one group, applying
+ * `rankPriority` so higher-priority kinds (e.g. artifacts in Documents)
+ * outrank equal-tier peers without ever crossing a match-tier boundary:
+ * - Non-empty query: `(tier asc, rankPriority desc, activityMs desc, normalizedLabel asc, id asc)`
+ * - Empty query: `(activityMs desc, rankPriority desc, normalizedLabel asc, id asc)`
  *
- * An empty (or whitespace-only) query matches every candidate at tier 0, so
- * the result is effectively "most recent first" with the same stable ties.
+ * For any fixed `hasQuery`, this lexicographic tuple is a strict weak ordering.
+ */
+function compareWithinGroup(
+  a: RankedCandidate,
+  b: RankedCandidate,
+  normalizedLabels: Map<string, string>,
+  hasQuery: boolean
+): number {
+  if (a.tier !== b.tier) return a.tier - b.tier;
+  const prioA = a.candidate.rankPriority ?? 0;
+  const prioB = b.candidate.rankPriority ?? 0;
+  if (hasQuery && prioA !== prioB) return prioB - prioA;
+  if (a.candidate.activityMs !== b.candidate.activityMs) {
+    return b.candidate.activityMs - a.candidate.activityMs;
+  }
+  if (!hasQuery && prioA !== prioB) return prioB - prioA;
+  const labelA = normalizedLabels.get(a.candidate.id) ?? '';
+  const labelB = normalizedLabels.get(b.candidate.id) ?? '';
+  if (labelA !== labelB) return compareByCodePoint(labelA, labelB);
+  if (a.candidate.id !== b.candidate.id) return a.candidate.id < b.candidate.id ? -1 : 1;
+  return 0;
+}
+
+/**
+ * Rank candidates globally against a query: filter out non-matches, classify
+ * each remaining candidate's best tier and highlight ranges, and sort by
+ * `(tier asc, activityMs desc, group order, normalized label asc, id asc)`.
+ *
+ * Does not apply `rankPriority` — call {@link sortRankedGroup} or
+ * {@link rankGroupCandidates} when ordering rows inside a single group so
+ * within-group preferences stay strictly scoped to that group.
  */
 export function rankCandidates<T extends PaletteCandidate>(
   query: string,
@@ -532,6 +570,40 @@ export function rankCandidates<T extends PaletteCandidate>(
     ranked.push({ candidate, tier: match.tier, highlightField, highlight });
     normalizedLabels.set(candidate.id, normalizeMatchText(candidate.label));
   }
-  ranked.sort((a, b) => compareRanked(a, b, normalizedLabels));
+  ranked.sort((a, b) => compareGlobal(a, b, normalizedLabels));
   return ranked;
+}
+
+/**
+ * Sort already-ranked candidates belonging to a single group using
+ * {@link compareWithinGroup} so `rankPriority` applies strictly within that
+ * group (e.g. artifacts ahead of equal-tier path documents in Documents,
+ * interleaved by recency on an empty query).
+ */
+export function sortRankedGroup<T extends PaletteCandidate>(
+  query: string,
+  ranked: ReadonlyArray<RankedCandidate<T>>
+): Array<RankedCandidate<T>> {
+  const copy = [...ranked];
+  if (copy.length <= 1 || !copy.some((r) => (r.candidate.rankPriority ?? 0) !== 0)) {
+    return copy;
+  }
+  const hasQuery = normalizeQuery(query) !== '';
+  const normalizedLabels = new Map<string, string>();
+  for (const r of copy) {
+    normalizedLabels.set(r.candidate.id, normalizeMatchText(r.candidate.label));
+  }
+  copy.sort((a, b) => compareWithinGroup(a, b, normalizedLabels, hasQuery));
+  return copy;
+}
+
+/**
+ * Rank candidates belonging to a single group, applying within-group
+ * `rankPriority` via {@link sortRankedGroup}.
+ */
+export function rankGroupCandidates<T extends PaletteCandidate>(
+  query: string,
+  candidates: T[]
+): Array<RankedCandidate<T>> {
+  return sortRankedGroup(query, rankCandidates(query, candidates));
 }

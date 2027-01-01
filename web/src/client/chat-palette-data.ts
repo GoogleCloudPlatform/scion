@@ -39,7 +39,13 @@ import { activityMsFromTimestamp } from '../utils/palette-match.js';
 import { formatFileSize } from '../utils/chat-file-links.js';
 import { formatInstant } from '../utils/time.js';
 import type { PaletteCandidate, PaletteThreadTarget, RawPaletteAgent } from './palette-types.js';
-import { dmCandidateId, documentCandidateId, threadCandidateId } from './palette-types.js';
+import {
+  artifactCandidateId,
+  dmCandidateId,
+  documentCandidateId,
+  threadCandidateId,
+} from './palette-types.js';
+import { artifactListUrl } from './artifacts.js';
 import { agentRowText, type ProjectSlugLookup } from './agent-palette-candidate.js';
 import type { RecentFile } from './chat-recent-files.js';
 import { loadRecentUsers, searchUsers } from './user-directory.js';
@@ -121,6 +127,42 @@ export interface RawPaletteThread {
 interface ThreadsListResponse {
   threads?: RawPaletteThread[];
 }
+
+/** The subset of a `GET /api/v1/artifacts?mine=1` entry this module reads. */
+export interface RawPaletteArtifact {
+  id: string;
+  title?: string;
+  key?: string;
+  scopeRef: string;
+  updatedAt?: string;
+  createdAt?: string;
+  scopeDeleted?: boolean;
+}
+
+interface ArtifactsListResponse {
+  artifacts?: RawPaletteArtifact[];
+}
+
+/** Resolves a project ID to a human-readable project label for Documents rows. */
+export type ProjectNameLookup = (projectId: string) => string | undefined;
+
+/**
+ * Maximum artifact rows fetched per Documents load (matches pkg/artifacts
+ * MaxListLimit). Returns the 100 most recently updated readable artifacts;
+ * older artifacts beyond this page are not queried via a server-side `?q=`
+ * fallback.
+ */
+export const PALETTE_ARTIFACTS_LIMIT = 100;
+
+/** How long a fetched Documents artifact list is reused before re-fetching. */
+export const PALETTE_ARTIFACTS_CACHE_MS = 30 * 1000;
+
+/**
+ * Within-tier ranking preference for artifact rows in Documents so artifacts
+ * outrank path-based documents at equal match quality without ever beating a
+ * stronger match tier.
+ */
+export const ARTIFACT_DOCUMENT_RANK_PRIORITY = 1;
 
 /** Raised when a group's data cannot be loaded (network failure, bad response shape, or a pagination defect). */
 export class PaletteLoadError extends Error {
@@ -463,6 +505,86 @@ export function buildDocumentCandidates(records: readonly RecentFile[]): Palette
 }
 
 /**
+ * Fetch up to {@link PALETTE_ARTIFACTS_LIMIT} (100) of the caller's most
+ * recently updated readable artifacts (`mine=1` scopes server-side to owned,
+ * visible-project, and explicitly shared artifacts; no server-side `?q=`
+ * fallback is issued for older artifacts beyond that cap). Suppresses
+ * access-denied toasts because Documents degrades silently when artifacts are
+ * disabled or unavailable.
+ */
+export async function fetchPaletteArtifacts(signal?: AbortSignal): Promise<RawPaletteArtifact[]> {
+  const options: ApiFetchOptions = {
+    suppressAccessDeniedToast: true,
+    ...(signal ? { signal } : {}),
+  };
+  const res = await apiFetch(artifactListUrl({}, undefined, PALETTE_ARTIFACTS_LIMIT), options);
+  if (!res.ok) {
+    throw new PaletteLoadError(`artifacts list request failed: ${res.status}`);
+  }
+  let data: ArtifactsListResponse | null;
+  try {
+    data = (await res.json()) as ArtifactsListResponse | null;
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
+    throw new PaletteLoadError('artifacts list response was not valid JSON');
+  }
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    throw new PaletteLoadError('artifacts list response body was not a JSON object');
+  }
+  return Array.isArray(data.artifacts) ? data.artifacts : [];
+}
+
+/**
+ * Build Documents-group palette candidates for readable artifacts. Uses the
+ * artifact's last-update time (`updatedAt`, falling back to `createdAt`) as
+ * `activityMs`, tags rows with {@link ARTIFACT_DOCUMENT_RANK_PRIORITY} so they
+ * outrank equal-tier path documents while remaining interleaved in one ranked
+ * list, and labels the secondary line with `"Artifact"` (prefixed with the
+ * project name when known and not deleted) to distinguish them from path and
+ * attachment documents.
+ */
+export function buildArtifactDocumentCandidates(
+  artifacts: readonly RawPaletteArtifact[],
+  projectName?: ProjectNameLookup
+): PaletteCandidate[] {
+  const candidates: PaletteCandidate[] = [];
+  for (const artifact of artifacts) {
+    if (!artifact.id || !artifact.scopeRef) continue;
+    const key = artifact.key?.trim() ?? '';
+    const label = artifact.title?.trim() || key || artifact.id;
+    const projectLabel = !artifact.scopeDeleted
+      ? projectName?.(artifact.scopeRef)?.trim() || undefined
+      : undefined;
+    const secondaryLabel = projectLabel ? `${projectLabel} — Artifact` : 'Artifact';
+
+    const searchFields = [label];
+    if (key && key !== label) searchFields.push(key);
+    if (projectLabel && projectLabel !== label && !searchFields.includes(projectLabel)) {
+      searchFields.push(projectLabel);
+    }
+
+    candidates.push({
+      id: artifactCandidateId(artifact.id),
+      group: 'documents',
+      label,
+      secondaryLabel,
+      searchFields,
+      activityMs:
+        activityMsFromTimestamp(artifact.updatedAt) || activityMsFromTimestamp(artifact.createdAt),
+      rankPriority: ARTIFACT_DOCUMENT_RANK_PRIORITY,
+      target: {
+        kind: 'artifact',
+        artifactId: artifact.id,
+        scopeRef: artifact.scopeRef,
+      },
+    });
+  }
+  return candidates;
+}
+
+/**
  * Run `fn` over `items` with at most `limit` concurrently in flight at once.
  * Unlike chunking items into fixed-size batches, a worker pool keeps exactly
  * `limit` requests in flight the whole time — a batch boundary never leaves
@@ -590,6 +712,11 @@ export class ChatPaletteDataController {
   private peopleSearchAbort: AbortController | null = null;
   private threadsGeneration = 0;
   private threadsAbort: AbortController | null = null;
+  private artifactsGeneration = 0;
+  private artifactsAbort: AbortController | null = null;
+  private documentArtifacts: RawPaletteArtifact[] | null = null;
+  private documentArtifactsAt = 0;
+  private documentArtifactsUserId: string | null = null;
 
   /**
    * Per-space thread state from the most recent Threads load/retry, kept so
@@ -613,16 +740,21 @@ export class ChatPaletteDataController {
     this.threadsGeneration++;
     this.threadsAbort?.abort();
     this.threadsAbort = null;
+    this.artifactsGeneration++;
+    this.artifactsAbort?.abort();
+    this.artifactsAbort = null;
   }
 
   /**
    * `projectSlug` resolves an agent's project ID to the slug the page
    * already knows; rows of a project whose slug it does not know show the
-   * project name.
+   * project name. `projectName` resolves an artifact's home project ID to
+   * its display name (or slug) for Documents secondary lines.
    */
   constructor(
     private readonly agents: PaletteAgentSource = agentStore,
-    private readonly projectSlug: ProjectSlugLookup = () => undefined
+    private readonly projectSlug: ProjectSlugLookup = () => undefined,
+    private readonly projectName: ProjectNameLookup = () => undefined
   ) {}
 
   /**
@@ -1032,5 +1164,75 @@ export class ChatPaletteDataController {
       candidates.push(...buildThreadCandidates(space, threads));
     }
     return { candidates, incomplete: this.threadsFailedProjectIds.size > 0 };
+  }
+
+  /**
+   * Load readable artifacts for the Documents group, reusing the last
+   * successful response while it is inside {@link PALETTE_ARTIFACTS_CACHE_MS}
+   * and belongs to the same `userId`. Rejects with an AbortError-like error
+   * when cancelled or superseded, and with {@link PaletteLoadError} on
+   * fetch/parse failures so callers can degrade silently without losing
+   * recent-file candidates.
+   */
+  async loadDocumentArtifacts(userId = ''): Promise<PaletteCandidate[]> {
+    if (this.documentArtifactsUserId !== null && this.documentArtifactsUserId !== userId) {
+      this.documentArtifacts = null;
+      this.documentArtifactsAt = 0;
+      this.documentArtifactsUserId = null;
+    }
+    const fresh = this.freshDocumentArtifacts(userId);
+    if (fresh) {
+      return buildArtifactDocumentCandidates(fresh, this.projectName);
+    }
+
+    this.artifactsAbort?.abort();
+    const controller = new AbortController();
+    this.artifactsAbort = controller;
+    const myGeneration = ++this.artifactsGeneration;
+    const isCurrent = (): boolean => myGeneration === this.artifactsGeneration;
+
+    try {
+      const artifacts = await fetchPaletteArtifacts(controller.signal);
+      if (!isCurrent()) {
+        throw new DOMException('superseded by a later load', 'AbortError');
+      }
+      this.documentArtifacts = artifacts;
+      this.documentArtifactsAt = Date.now();
+      this.documentArtifactsUserId = userId;
+      return buildArtifactDocumentCandidates(artifacts, this.projectName);
+    } catch (err) {
+      return reclassifyIfStale(err, controller.signal.aborted, !isCurrent());
+    } finally {
+      if (this.artifactsAbort === controller) this.artifactsAbort = null;
+    }
+  }
+
+  /**
+   * Abort any in-flight artifact load and drop cached artifact rows (e.g. when
+   * the signed-in user identity changes).
+   */
+  clearDocumentArtifacts(): void {
+    this.artifactsGeneration++;
+    this.artifactsAbort?.abort();
+    this.artifactsAbort = null;
+    this.documentArtifacts = null;
+    this.documentArtifactsAt = 0;
+    this.documentArtifactsUserId = null;
+  }
+
+  /**
+   * Re-derive artifact candidates from the last fetched list using the
+   * latest `projectName` lookup, without issuing a network request.
+   */
+  deriveDocumentArtifactCandidates(): PaletteCandidate[] {
+    if (!this.documentArtifacts) return [];
+    return buildArtifactDocumentCandidates(this.documentArtifacts, this.projectName);
+  }
+
+  private freshDocumentArtifacts(userId: string): RawPaletteArtifact[] | null {
+    if (!this.documentArtifacts || this.documentArtifactsUserId !== userId) return null;
+    return Date.now() - this.documentArtifactsAt < PALETTE_ARTIFACTS_CACHE_MS
+      ? this.documentArtifacts
+      : null;
   }
 }

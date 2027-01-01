@@ -47,6 +47,7 @@ import {
 } from '../../../client/palette-types.js';
 import {
   rankCandidates,
+  sortRankedGroup,
   type HighlightRange,
   type RankedCandidate,
 } from '../../../utils/palette-match.js';
@@ -458,21 +459,65 @@ export class ScionQuickPalette extends LitElement {
     queryText: string;
     groups: Partial<Record<PaletteGroup, GroupState>>;
     result: Array<RankedCandidate<PaletteCandidate>>;
+    byGroup: Partial<Record<PaletteGroup, Array<RankedCandidate<PaletteCandidate>>>>;
   } | null = null;
 
-  /** Ranked, filtered candidates for the current query, across every populated group. */
-  private get rankedPaletteCandidates(): Array<RankedCandidate<PaletteCandidate>> {
+  private getRankedCache(): {
+    result: Array<RankedCandidate<PaletteCandidate>>;
+    byGroup: Partial<Record<PaletteGroup, Array<RankedCandidate<PaletteCandidate>>>>;
+  } {
     const cache = this._rankedPaletteCache;
     if (cache && cache.queryText === this.queryText && cache.groups === this.groups) {
-      return cache.result;
+      return cache;
     }
     const all: PaletteCandidate[] = [];
     for (const group of Object.values(this.groups)) {
       if (group) all.push(...group.candidates);
     }
     const result = rankCandidates(this.queryText, all);
-    this._rankedPaletteCache = { queryText: this.queryText, groups: this.groups, result };
-    return result;
+    const partitioned: Partial<Record<PaletteGroup, Array<RankedCandidate<PaletteCandidate>>>> = {};
+    for (const r of result) {
+      const list = partitioned[r.candidate.group];
+      if (list) list.push(r);
+      else partitioned[r.candidate.group] = [r];
+    }
+    const byGroup: Partial<Record<PaletteGroup, Array<RankedCandidate<PaletteCandidate>>>> = {};
+    for (const group of PALETTE_GROUP_ORDER) {
+      const list = partitioned[group];
+      if (list) byGroup[group] = sortRankedGroup(this.queryText, list);
+    }
+    this._rankedPaletteCache = {
+      queryText: this.queryText,
+      groups: this.groups,
+      result,
+      byGroup,
+    };
+    return this._rankedPaletteCache;
+  }
+
+  /** Ranked, filtered candidates for the current query, in global cross-group order (no rankPriority). */
+  private get rankedPaletteCandidates(): Array<RankedCandidate<PaletteCandidate>> {
+    return this.getRankedCache().result;
+  }
+
+  /** Ranked candidates for one group, with within-group `rankPriority` applied. */
+  private rankedCandidatesForGroup(group: PaletteGroup): Array<RankedCandidate<PaletteCandidate>> {
+    return this.getRankedCache().byGroup[group] ?? [];
+  }
+
+  /**
+   * Default active candidate for a non-empty query: the global best match
+   * without `rankPriority` (so Documents artifacts never steal default
+   * selection from Threads, Agents, or People). When Documents itself wins
+   * globally, pick Documents' top within-group row (guaranteed same tier).
+   */
+  private defaultActiveId(ranked: Array<RankedCandidate<PaletteCandidate>>): string | null {
+    const best = ranked[0];
+    if (!best) return null;
+    if (best.candidate.group === 'documents') {
+      return this.rankedCandidatesForGroup('documents')[0]?.candidate.id ?? best.candidate.id;
+    }
+    return best.candidate.id;
   }
 
   /** Stable, DOM-safe option ID for a candidate ID. Never derived from the (user-controlled) label. */
@@ -500,9 +545,14 @@ export class ScionQuickPalette extends LitElement {
    */
   private reconcileActiveId(
     ranked: Array<RankedCandidate<PaletteCandidate>>,
-    queryChanged: boolean
+    queryChanged: boolean,
+    preserveActiveOnRefresh = false
   ): void {
-    if (!queryChanged && this.manualSelection && this.activeId !== null) {
+    if (
+      !queryChanged &&
+      (this.manualSelection || preserveActiveOnRefresh) &&
+      this.activeId !== null
+    ) {
       const stillPresent = ranked.some((r) => r.candidate.id === this.activeId);
       if (stillPresent) {
         // A background refresh (new candidates loaded) may have moved this
@@ -517,7 +567,7 @@ export class ScionQuickPalette extends LitElement {
     }
     this.manualSelection = false;
     const hasQuery = this.queryText.trim() !== '';
-    this.setActiveId(hasQuery ? (ranked[0]?.candidate.id ?? null) : null);
+    this.setActiveId(hasQuery ? this.defaultActiveId(ranked) : null);
   }
 
   override willUpdate(changed: PropertyValues<ScionQuickPalette>): void {
@@ -555,8 +605,15 @@ export class ScionQuickPalette extends LitElement {
       this.expandedGroups = new Set();
     }
     if (changedKeys.has('queryText') || changed.has('groups') || changed.has('open')) {
+      const prevGroups = changed.get('groups');
+      const isDocumentsOnlyUpdate =
+        !changedKeys.has('queryText') &&
+        !changed.has('open') &&
+        prevGroups !== undefined &&
+        prevGroups.documents !== this.groups.documents &&
+        PALETTE_GROUP_ORDER.every((g) => g === 'documents' || prevGroups[g] === this.groups[g]);
       const ranked = this.rankedPaletteCandidates;
-      this.reconcileActiveId(ranked, changedKeys.has('queryText'));
+      this.reconcileActiveId(ranked, changedKeys.has('queryText'), isDocumentsOnlyUpdate);
     }
   }
 
@@ -655,9 +712,9 @@ export class ScionQuickPalette extends LitElement {
     if (!active) return;
     const group = active.candidate.group;
     if (this.expandedGroups.has(group)) return;
-    const indexInGroup = ranked
-      .filter((r) => r.candidate.group === group)
-      .findIndex((r) => r.candidate.id === candidateId);
+    const indexInGroup = this.rankedCandidatesForGroup(group).findIndex(
+      (r) => r.candidate.id === candidateId
+    );
     if (indexInGroup >= PALETTE_GROUP_VISIBLE_LIMIT) {
       this.expandGroup(group);
     }
@@ -718,11 +775,11 @@ export class ScionQuickPalette extends LitElement {
     let groupRanked: Array<RankedCandidate<PaletteCandidate>>;
     let currentIndex: number;
     if (active) {
-      groupRanked = ranked.filter((r) => r.candidate.group === active.candidate.group);
+      groupRanked = this.rankedCandidatesForGroup(active.candidate.group);
       currentIndex = groupRanked.findIndex((r) => r.candidate.id === this.activeId);
     } else {
       const [firstGroup] = this.nonEmptyPaletteGroups(ranked);
-      groupRanked = firstGroup ? ranked.filter((r) => r.candidate.group === firstGroup) : [];
+      groupRanked = firstGroup ? this.rankedCandidatesForGroup(firstGroup) : [];
       currentIndex = -1;
     }
     if (groupRanked.length === 0) return;
@@ -763,7 +820,7 @@ export class ScionQuickPalette extends LitElement {
           : groups.length - 1
         : (currentGroupIndex + delta + groups.length) % groups.length;
     const nextGroup = groups[nextGroupIndex];
-    const firstInGroup = ranked.find((r) => r.candidate.group === nextGroup);
+    const firstInGroup = this.rankedCandidatesForGroup(nextGroup)[0];
     this.manualSelection = true;
     this.setActiveId(firstInGroup?.candidate.id ?? null);
     this.scrollActivePaletteOptionIntoView();
@@ -981,7 +1038,7 @@ export class ScionQuickPalette extends LitElement {
     if (!state) return nothing;
     const label = PALETTE_GROUP_LABELS[group];
 
-    const ranked = this.rankedPaletteCandidates.filter((r) => r.candidate.group === group);
+    const ranked = this.rankedCandidatesForGroup(group);
     const expanded = this.expandedGroups.has(group);
     const visible = expanded ? ranked : ranked.slice(0, PALETTE_GROUP_VISIBLE_LIMIT);
     const hiddenCount = ranked.length - visible.length;
