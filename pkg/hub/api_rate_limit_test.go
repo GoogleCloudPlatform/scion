@@ -881,7 +881,7 @@ func runProjectOverridesCeilingsAndInvalidationScenario(t *testing.T, srv *Serve
 	// cache, the next request reloads rpm=1/burst=1, clamps remaining tokens
 	// from 9 to 1, and consumes that 1 token!
 	// Drive 1st request via bare slug -> 200 (consumes the 1 shared token).
-	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlug.Slug+"/agents", nil)
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlug.Slug, nil)
 	require.Equal(t, http.StatusOK, rec.Code, "1st request via bare slug failed: %s", rec.Body.String())
 
 	// Drive 2nd request via canonical UUID -> 429 rate_limited on the SAME bucket!
@@ -889,15 +889,15 @@ func runProjectOverridesCeilingsAndInvalidationScenario(t *testing.T, srv *Serve
 	assertRateLimited429(t, rec, apiratelimit.ScopeProject, apiratelimit.LimitProject, projSlug.ID, 1)
 
 	// Drive 3rd request via bare slug -> also 429 with scopeId == canonical UUID!
-	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlug.Slug+"/agents", nil)
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlug.Slug, nil)
 	assertRateLimited429(t, rec, apiratelimit.ScopeProject, apiratelimit.LimitProject, projSlug.ID, 1)
 
 	// Verify immediate invalidation of the slug-cached entry on PUT /settings:
 	// create another project, seed its slug cache at rpm=60/burst=10, then
-	// update its override to explicit 0 (unlimited) via PUT /settings and
-	// confirm subsequent bare-slug requests immediately observe unlimited.
+	// update its override to rpm=1/burst=1 via PUT /settings and confirm
+	// subsequent bare-slug requests immediately observe the updated override.
 	projSlugInv := createRateLimitTestProject(t, st, "rl-p2-sluginv", owner)
-	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlugInv.Slug+"/agents", nil)
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlugInv.Slug, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	rec = doRequestAsUser(t, srv, owner, http.MethodPut, "/api/v1/projects/"+projSlugInv.ID+"/settings", map[string]any{
@@ -907,14 +907,14 @@ func runProjectOverridesCeilingsAndInvalidationScenario(t *testing.T, srv *Serve
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	// Immediately after PUT, bare slug sees the new 1-rpm/1-burst override (not stale 10-burst cache!).
-	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlugInv.Slug+"/agents", nil)
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlugInv.Slug, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlugInv.Slug+"/agents", nil)
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlugInv.Slug, nil)
 	assertRateLimited429(t, rec, apiratelimit.ScopeProject, apiratelimit.LimitProject, projSlugInv.ID, 1)
 
 	// Verify DELETE /projects/{id} evicts the slug-cached entry as well.
 	projSlugDel := createRateLimitTestProject(t, st, "rl-p2-slugdel", owner)
-	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlugDel.Slug+"/agents", nil)
+	rec = doRequestAsUser(t, srv, owner, http.MethodGet, "/api/v1/projects/"+projSlugDel.Slug, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	cachedBeforeSlugDel := srv.apiRateLimiter.CachedProjectConfigs()
 	trackedBeforeSlugDel := srv.apiRateLimiter.TrackedProjects()
