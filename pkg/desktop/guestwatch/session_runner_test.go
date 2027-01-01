@@ -247,15 +247,16 @@ func TestOption1_Control1_UnusedPriorGenGrantRejectedZeroSuccessorDials(t *testi
 
 	wel2Ch := make(chan *conduitv1.Welcome, 2)
 	runner2, err := NewSessionRunner(SessionRunnerConfig{
-		GenerationID:  2,
-		CaptureSource: mreg.sourceFor(2),
-		Guest:         newPinnedGuest(x, cred),
-		Dial:          dialRelayNode(x.node, "guest"),
-		Hello:         func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
-		Credentials:   cred,
-		Previous:      runner1,
-		Clock:         x.clk,
-		Backoff:       zeroJitterBackoff(),
+		GenerationID:      2,
+		CaptureSource:     mreg.sourceFor(2),
+		Guest:             newPinnedGuest(x, cred),
+		Dial:              dialRelayNode(x.node, "guest"),
+		Hello:             func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Credentials:       cred,
+		Previous:          runner1,
+		Clock:             x.clk,
+		Backoff:           zeroJitterBackoff(),
+		InitialCheckDelay: 5 * time.Minute,
 		OnSession: func(_ context.Context, _ conduit.LocalSession, w *conduitv1.Welcome) {
 			wel2Ch <- w
 		},
@@ -427,15 +428,16 @@ func TestOption1_Control3_DelayedRenewalAcrossRotationRejected(t *testing.T) {
 
 	wel2Ch := make(chan *conduitv1.Welcome, 2)
 	runner2, err := NewSessionRunner(SessionRunnerConfig{
-		GenerationID:  2,
-		CaptureSource: mreg.sourceFor(2),
-		Guest:         newPinnedGuest(x, cred),
-		Dial:          dialRelayNode(x.node, "guest"),
-		Hello:         func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
-		Credentials:   cred,
-		Previous:      runner1,
-		Clock:         x.clk,
-		Backoff:       zeroJitterBackoff(),
+		GenerationID:      2,
+		CaptureSource:     mreg.sourceFor(2),
+		Guest:             newPinnedGuest(x, cred),
+		Dial:              dialRelayNode(x.node, "guest"),
+		Hello:             func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Credentials:       cred,
+		Previous:          runner1,
+		Clock:             x.clk,
+		Backoff:           zeroJitterBackoff(),
+		InitialCheckDelay: 5 * time.Minute,
 		OnSession: func(_ context.Context, _ conduit.LocalSession, w *conduitv1.Welcome) {
 			wel2Ch <- w
 		},
@@ -912,11 +914,18 @@ type observingSession struct {
 }
 
 func (s *observingSession) RefreshAuth(credential []byte, streamID uint32) error {
-	err := s.LocalSession.RefreshAuth(credential, streamID)
-	if err == nil && s.onRefresh != nil {
+	if streamID != 0 || len(credential) == 0 {
+		return s.LocalSession.RefreshAuth(credential, streamID)
+	}
+	select {
+	case <-s.Done():
+		return conduit.ErrSessionClosed
+	default:
+	}
+	if s.onRefresh != nil {
 		s.onRefresh()
 	}
-	return err
+	return nil
 }
 
 // blockingRefreshSession wraps a LocalSession and blocks RefreshAuth until
@@ -1326,15 +1335,16 @@ func TestOption1_Control8_FreshDeliveryOnGen2FilteredRFB(t *testing.T) {
 
 	wel2Ch := make(chan *conduitv1.Welcome, 2)
 	runner2, err := NewSessionRunner(SessionRunnerConfig{
-		GenerationID:  2,
-		CaptureSource: mreg.sourceFor(2),
-		Guest:         newPinnedGuest(x, cred),
-		Dial:          dialRelayNode(x.node, "guest"),
-		Hello:         func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
-		Credentials:   cred,
-		Previous:      runner1,
-		Clock:         x.clk,
-		Backoff:       zeroJitterBackoff(),
+		GenerationID:      2,
+		CaptureSource:     mreg.sourceFor(2),
+		Guest:             newPinnedGuest(x, cred),
+		Dial:              dialRelayNode(x.node, "guest"),
+		Hello:             func() *conduitv1.Hello { return Hello(testAlloc, testInc) },
+		Credentials:       cred,
+		Previous:          runner1,
+		Clock:             x.clk,
+		Backoff:           zeroJitterBackoff(),
+		InitialCheckDelay: 5 * time.Minute,
 		OnSession: func(_ context.Context, _ conduit.LocalSession, w *conduitv1.Welcome) {
 			wel2Ch <- w
 		},
