@@ -71,6 +71,7 @@ async function selectOverflowItem(page: Page, itemSelector: string): Promise<voi
   await expect(item).not.toHaveAttribute('disabled', '');
   await item.click();
   await expect(dropdown).not.toHaveAttribute('open', '');
+  await expect(item).toBeHidden();
 }
 
 const editor = (page: Page): Locator => page.locator('scion-review-editor .ProseMirror');
@@ -756,228 +757,241 @@ async function assertStickyToolbarMobileLayout(
 ): Promise<void> {
   const bar = toolbar(page);
   await expect(bar).toBeVisible();
-  const metrics = await bar.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    const barRect = el.getBoundingClientRect();
-    const toBox = (
-      node: Element
-    ): {
-      cls: string;
-      tag: string;
-      left: number;
-      right: number;
-      top: number;
-      bottom: number;
-      width: number;
-      height: number;
-      midY: number;
-    } => {
-      const r = node.getBoundingClientRect();
-      return {
-        cls:
-          node.className || node.getAttribute('label') || node.textContent?.trim() || node.tagName,
-        tag: node.tagName.toLowerCase(),
-        left: r.left,
-        right: r.right,
-        top: r.top,
-        bottom: r.bottom,
-        width: r.width,
-        height: r.height,
-        midY: (r.top + r.bottom) / 2,
+  await expect(async () => {
+    const metrics = await bar.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const barRect = el.getBoundingClientRect();
+      const toBox = (
+        node: Element
+      ): {
+        cls: string;
+        tag: string;
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+        midY: number;
+      } => {
+        const r = node.getBoundingClientRect();
+        return {
+          cls:
+            node.className ||
+            node.getAttribute('label') ||
+            node.textContent?.trim() ||
+            node.tagName,
+          tag: node.tagName.toLowerCase(),
+          left: r.left,
+          right: r.right,
+          top: r.top,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+          midY: (r.top + r.bottom) / 2,
+        };
       };
-    };
-    const partStyle = (
-      node: Element | null,
-      part: string
-    ): { borderTopWidth: number; borderTopStyle: string; backgroundColor: string } | null => {
-      const inner = node?.shadowRoot?.querySelector(`[part~="${part}"]`);
-      if (!inner) return null;
-      const s = getComputedStyle(inner);
-      return {
-        borderTopWidth: parseFloat(s.borderTopWidth) || 0,
-        borderTopStyle: s.borderTopStyle,
-        backgroundColor: s.backgroundColor,
+      const partStyle = (
+        node: Element | null,
+        part: string
+      ): { borderTopWidth: number; borderTopStyle: string; backgroundColor: string } | null => {
+        const inner = node?.shadowRoot?.querySelector(`[part~="${part}"]`);
+        if (!inner) return null;
+        const s = getComputedStyle(inner);
+        return {
+          borderTopWidth: parseFloat(s.borderTopWidth) || 0,
+          borderTopStyle: s.borderTopStyle,
+          backgroundColor: s.backgroundColor,
+        };
       };
-    };
-    const toolGroup = Array.from(el.querySelectorAll('.g-tools sl-button'))
-      .map(toBox)
-      .filter((r) => r.width > 0 && r.height > 0);
-    const actions = Array.from(el.querySelectorAll('.g-review-actions sl-button')).map(toBox);
-    const actionGroup = Array.from(
-      el.querySelectorAll('.g-review-actions sl-button, .g-review-actions sl-icon-button')
-    )
-      .map(toBox)
-      .filter((r) => r.width > 0 && r.height > 0);
-    const viewToggleCount = el.querySelectorAll('.view-toggle').length;
-    const saveDraftBtnCount = el.querySelectorAll(
-      '.g-review-actions sl-button.save-draft-btn'
-    ).length;
-    const submitBtnCount = el.querySelectorAll(
-      '.g-review-actions sl-button.submit-review-btn'
-    ).length;
-    const allToolbarButtons = Array.from(el.querySelectorAll('sl-button'))
-      .map(toBox)
-      .filter((r) => r.width > 0 && r.height > 0);
-    const visibleControls = Array.from(
-      el.querySelectorAll('sl-button, sl-radio-button, sl-icon-button')
-    )
-      .map(toBox)
-      .filter((r) => r.width > 0 && r.height > 0);
-    const visibleRowItems = Array.from(
-      el.querySelectorAll('sl-button, sl-radio-button, sl-icon-button, .draft-status-icon')
-    )
-      .map(toBox)
-      .filter((r) => r.width > 0 && r.height > 0);
-    const trackControls = el.querySelectorAll('.track-wrap, sl-switch.track').length;
-    const cancelStyle = partStyle(el.querySelector('sl-button.cancel-review-btn'), 'base');
-    const overflowStyle = partStyle(
-      el.querySelector('sl-icon-button.review-actions-overflow-btn'),
-      'base'
+      const toolGroup = Array.from(el.querySelectorAll('.g-tools sl-button'))
+        .map(toBox)
+        .filter((r) => r.width > 0 && r.height > 0);
+      const actions = Array.from(el.querySelectorAll('.g-review-actions sl-button')).map(toBox);
+      const actionGroup = Array.from(
+        el.querySelectorAll('.g-review-actions sl-button, .g-review-actions sl-icon-button')
+      )
+        .map(toBox)
+        .filter((r) => r.width > 0 && r.height > 0);
+      const viewToggleCount = el.querySelectorAll('.view-toggle').length;
+      const saveDraftBtnCount = el.querySelectorAll(
+        '.g-review-actions sl-button.save-draft-btn'
+      ).length;
+      const submitBtnCount = el.querySelectorAll(
+        '.g-review-actions sl-button.submit-review-btn'
+      ).length;
+      const allToolbarButtons = Array.from(el.querySelectorAll('sl-button'))
+        .map(toBox)
+        .filter((r) => r.width > 0 && r.height > 0);
+      const visibleControls = Array.from(
+        el.querySelectorAll('sl-button, sl-radio-button, sl-icon-button')
+      )
+        .map(toBox)
+        .filter((r) => r.width > 0 && r.height > 0);
+      const visibleRowItems = Array.from(
+        el.querySelectorAll('sl-button, sl-radio-button, sl-icon-button, .draft-status-icon')
+      )
+        .map(toBox)
+        .filter((r) => r.width > 0 && r.height > 0);
+      const trackControls = el.querySelectorAll('.track-wrap, sl-switch.track').length;
+      const cancelStyle = partStyle(el.querySelector('sl-button.cancel-review-btn'), 'base');
+      const overflowStyle = partStyle(
+        el.querySelector('sl-icon-button.review-actions-overflow-btn'),
+        'base'
+      );
+      const downloadStyle = partStyle(el.querySelector('sl-button.draft-download-btn'), 'base');
+      return {
+        display: cs.display,
+        flexWrap: cs.flexWrap,
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+        barLeft: barRect.left,
+        barRight: barRect.right,
+        barTop: barRect.top,
+        barBottom: barRect.bottom,
+        viewportWidth: window.innerWidth,
+        toolGroup,
+        actions,
+        actionGroup,
+        viewToggleCount,
+        saveDraftBtnCount,
+        submitBtnCount,
+        allToolbarButtons,
+        visibleControls,
+        visibleRowItems,
+        trackControls,
+        cancelStyle,
+        overflowStyle,
+        downloadStyle,
+      };
+    });
+
+    expect(metrics.trackControls, `${contextLabel}: no track-changes toggle`).toBe(0);
+    expect(metrics.flexWrap, `${contextLabel}: flex-wrap`).toBe('wrap');
+    expect(metrics.scrollWidth, `${contextLabel}: scrollWidth <= clientWidth`).toBeLessThanOrEqual(
+      metrics.clientWidth
     );
-    const downloadStyle = partStyle(el.querySelector('sl-button.draft-download-btn'), 'base');
-    return {
-      display: cs.display,
-      flexWrap: cs.flexWrap,
-      clientWidth: el.clientWidth,
-      scrollWidth: el.scrollWidth,
-      barLeft: barRect.left,
-      barRight: barRect.right,
-      barTop: barRect.top,
-      barBottom: barRect.bottom,
-      viewportWidth: window.innerWidth,
-      toolGroup,
-      actions,
-      actionGroup,
-      viewToggleCount,
-      saveDraftBtnCount,
-      submitBtnCount,
-      allToolbarButtons,
-      visibleControls,
-      visibleRowItems,
-      trackControls,
-      cancelStyle,
-      overflowStyle,
-      downloadStyle,
-    };
-  });
-
-  expect(metrics.trackControls, `${contextLabel}: no track-changes toggle`).toBe(0);
-  expect(metrics.flexWrap, `${contextLabel}: flex-wrap`).toBe('wrap');
-  expect(metrics.scrollWidth, `${contextLabel}: scrollWidth <= clientWidth`).toBeLessThanOrEqual(
-    metrics.clientWidth
-  );
-  // Moved controls are not rendered in the narrow toolbar.
-  expect(metrics.viewToggleCount, `${contextLabel}: no view-toggle in narrow toolbar`).toBe(0);
-  expect(metrics.saveDraftBtnCount, `${contextLabel}: no Save Draft button in narrow toolbar`).toBe(
-    0
-  );
-  expect(metrics.submitBtnCount, `${contextLabel}: no Submit Review button in narrow toolbar`).toBe(
-    0
-  );
-  // Only Cancel (Close) is an <sl-button> in .g-review-actions; overflow is the icon-button.
-  expect(metrics.actions.length, `${contextLabel}: only Close button in review actions`).toBe(1);
-  expect(metrics.actionGroup.length, `${contextLabel}: Close + overflow trigger`).toBe(2);
-  const expectedToolButtons = options?.expectedToolButtons ?? 1;
-  expect(metrics.toolGroup.length, `${contextLabel}: tool buttons count`).toBe(expectedToolButtons);
-  const expectedTotalButtons = expectedToolButtons + 1 + (options?.expectDownload ? 1 : 0);
-  expect(metrics.allToolbarButtons.length, `${contextLabel}: total toolbar buttons`).toBe(
-    expectedTotalButtons
-  );
-
-  const heights = metrics.visibleControls.map((c) => c.height);
-  expect(
-    Math.max(...heights) - Math.min(...heights),
-    `${contextLabel}: consistent control height`
-  ).toBeLessThanOrEqual(1);
-
-  // Group visible row items (controls + draft status indicator) into visual rows by top edge.
-  const sortedByTop = [...metrics.visibleRowItems].sort((a, b) => a.top - b.top || a.left - b.left);
-  const rows: (typeof metrics.visibleRowItems)[] = [];
-  for (const ctrl of sortedByTop) {
-    const existing = rows.find((row) => Math.abs(row[0].top - ctrl.top) <= 6);
-    if (existing) existing.push(ctrl);
-    else rows.push([ctrl]);
-  }
-  expect(rows.length, `${contextLabel}: at least one toolbar row`).toBeGreaterThanOrEqual(1);
-  if (options?.maxRows !== undefined) {
-    expect(rows.length, `${contextLabel}: at most ${options.maxRows} rows`).toBeLessThanOrEqual(
-      options.maxRows
+    // Moved controls are not rendered in the narrow toolbar.
+    expect(metrics.viewToggleCount, `${contextLabel}: no view-toggle in narrow toolbar`).toBe(0);
+    expect(
+      metrics.saveDraftBtnCount,
+      `${contextLabel}: no Save Draft button in narrow toolbar`
+    ).toBe(0);
+    expect(
+      metrics.submitBtnCount,
+      `${contextLabel}: no Submit Review button in narrow toolbar`
+    ).toBe(0);
+    // Only Cancel (Close) is an <sl-button> in .g-review-actions; overflow is the icon-button.
+    expect(metrics.actions.length, `${contextLabel}: only Close button in review actions`).toBe(1);
+    expect(metrics.actionGroup.length, `${contextLabel}: Close + overflow trigger`).toBe(2);
+    const expectedToolButtons = options?.expectedToolButtons ?? 1;
+    expect(metrics.toolGroup.length, `${contextLabel}: tool buttons count`).toBe(
+      expectedToolButtons
     );
-  }
+    const expectedTotalButtons = expectedToolButtons + 1 + (options?.expectDownload ? 1 : 0);
+    expect(metrics.allToolbarButtons.length, `${contextLabel}: total toolbar buttons`).toBe(
+      expectedTotalButtons
+    );
 
-  // Every control on a row shares the same top edge (no vertical stagger).
-  const rowLefts: number[] = [];
-  for (const [idx, row] of rows.entries()) {
-    const tops = row.map((c) => c.top);
+    const heights = metrics.visibleControls.map((c) => c.height);
     expect(
-      Math.max(...tops) - Math.min(...tops),
-      `${contextLabel} (row ${idx + 1}): controls share a top edge`
-    ).toBeLessThanOrEqual(1.5);
-    rowLefts.push(Math.min(...row.map((c) => c.left)));
-  }
+      Math.max(...heights) - Math.min(...heights),
+      `${contextLabel}: consistent control height`
+    ).toBeLessThanOrEqual(1);
 
-  // Every row starts at the same left edge (no staggered right-shifted row).
-  if (rowLefts.length > 1) {
-    expect(
-      Math.max(...rowLefts) - Math.min(...rowLefts),
-      `${contextLabel}: rows share a left edge (no staggered offset)`
-    ).toBeLessThanOrEqual(1.5);
-  }
+    // Group visible row items (controls + draft status indicator) into visual rows by top edge.
+    const sortedByTop = [...metrics.visibleRowItems].sort(
+      (a, b) => a.top - b.top || a.left - b.left
+    );
+    const rows: (typeof metrics.visibleRowItems)[] = [];
+    for (const ctrl of sortedByTop) {
+      const existing = rows.find((row) => Math.abs(row[0].top - ctrl.top) <= 6);
+      if (existing) existing.push(ctrl);
+      else rows.push([ctrl]);
+    }
+    expect(rows.length, `${contextLabel}: at least one toolbar row`).toBeGreaterThanOrEqual(1);
+    if (options?.maxRows !== undefined) {
+      expect(rows.length, `${contextLabel}: at most ${options.maxRows} rows`).toBeLessThanOrEqual(
+        options.maxRows
+      );
+    }
 
-  // Consistent outline treatment: overflow (and download when visible) match
-  // the bordered secondary button style.
-  expect(metrics.cancelStyle, `${contextLabel}: cancel style`).not.toBeNull();
-  expect(metrics.overflowStyle, `${contextLabel}: overflow style`).not.toBeNull();
-  expect(
-    metrics.cancelStyle!.borderTopWidth,
-    `${contextLabel}: cancel has outline border`
-  ).toBeGreaterThanOrEqual(1);
-  expect(
-    metrics.overflowStyle!.borderTopWidth,
-    `${contextLabel}: overflow has outline border`
-  ).toBeGreaterThanOrEqual(1);
-  expect(metrics.overflowStyle!.borderTopStyle, `${contextLabel}: overflow border style`).toBe(
-    metrics.cancelStyle!.borderTopStyle
-  );
-  if (metrics.downloadStyle) {
+    // Every control on a row shares the same top edge (no vertical stagger).
+    const rowLefts: number[] = [];
+    for (const [idx, row] of rows.entries()) {
+      const tops = row.map((c) => c.top);
+      expect(
+        Math.max(...tops) - Math.min(...tops),
+        `${contextLabel} (row ${idx + 1}): controls share a top edge`
+      ).toBeLessThanOrEqual(1.5);
+      rowLefts.push(Math.min(...row.map((c) => c.left)));
+    }
+
+    // Every row starts at the same left edge (no staggered right-shifted row).
+    if (rowLefts.length > 1) {
+      expect(
+        Math.max(...rowLefts) - Math.min(...rowLefts),
+        `${contextLabel}: rows share a left edge (no staggered offset)`
+      ).toBeLessThanOrEqual(1.5);
+    }
+
+    // Consistent outline treatment: overflow (and download when visible) match
+    // the bordered secondary button style.
+    expect(metrics.cancelStyle, `${contextLabel}: cancel style`).not.toBeNull();
+    expect(metrics.overflowStyle, `${contextLabel}: overflow style`).not.toBeNull();
     expect(
-      metrics.downloadStyle.borderTopWidth,
-      `${contextLabel}: download has outline border`
+      metrics.cancelStyle!.borderTopWidth,
+      `${contextLabel}: cancel has outline border`
     ).toBeGreaterThanOrEqual(1);
-  }
-
-  if (metrics.actionGroup.length > 1) {
-    const midYs = metrics.actionGroup.map((c) => c.midY);
     expect(
-      Math.max(...midYs) - Math.min(...midYs),
-      `${contextLabel} (g-review-actions): vertical alignment`
-    ).toBeLessThanOrEqual(2);
-  }
+      metrics.overflowStyle!.borderTopWidth,
+      `${contextLabel}: overflow has outline border`
+    ).toBeGreaterThanOrEqual(1);
+    expect(metrics.overflowStyle!.borderTopStyle, `${contextLabel}: overflow border style`).toBe(
+      metrics.cancelStyle!.borderTopStyle
+    );
+    if (metrics.downloadStyle) {
+      expect(
+        metrics.downloadStyle.borderTopWidth,
+        `${contextLabel}: download has outline border`
+      ).toBeGreaterThanOrEqual(1);
+    }
 
-  for (const btn of metrics.visibleControls) {
-    expect(btn.width, `${contextLabel} (${btn.cls}): min touch width`).toBeGreaterThanOrEqual(43.5);
-    expect(btn.height, `${contextLabel} (${btn.cls}): min touch height`).toBeGreaterThanOrEqual(
-      43.5
-    );
-    expect(btn.left, `${contextLabel} (${btn.cls}): inside toolbar left`).toBeGreaterThanOrEqual(
-      metrics.barLeft - 0.5
-    );
-    expect(btn.right, `${contextLabel} (${btn.cls}): inside toolbar right`).toBeLessThanOrEqual(
-      metrics.barRight + 0.5
-    );
-    expect(btn.top, `${contextLabel} (${btn.cls}): inside toolbar top`).toBeGreaterThanOrEqual(
-      metrics.barTop - 0.5
-    );
-    expect(btn.bottom, `${contextLabel} (${btn.cls}): inside toolbar bottom`).toBeLessThanOrEqual(
-      metrics.barBottom + 0.5
-    );
-    expect(btn.left, `${contextLabel} (${btn.cls}): inside viewport left`).toBeGreaterThanOrEqual(
-      0
-    );
-    expect(btn.right, `${contextLabel} (${btn.cls}): inside viewport right`).toBeLessThanOrEqual(
-      metrics.viewportWidth + 0.5
-    );
-  }
+    if (metrics.actionGroup.length > 1) {
+      const midYs = metrics.actionGroup.map((c) => c.midY);
+      expect(
+        Math.max(...midYs) - Math.min(...midYs),
+        `${contextLabel} (g-review-actions): vertical alignment`
+      ).toBeLessThanOrEqual(2);
+    }
+
+    for (const btn of metrics.visibleControls) {
+      expect(btn.width, `${contextLabel} (${btn.cls}): min touch width`).toBeGreaterThanOrEqual(
+        43.5
+      );
+      expect(btn.height, `${contextLabel} (${btn.cls}): min touch height`).toBeGreaterThanOrEqual(
+        43.5
+      );
+      expect(btn.left, `${contextLabel} (${btn.cls}): inside toolbar left`).toBeGreaterThanOrEqual(
+        metrics.barLeft - 0.5
+      );
+      expect(btn.right, `${contextLabel} (${btn.cls}): inside toolbar right`).toBeLessThanOrEqual(
+        metrics.barRight + 0.5
+      );
+      expect(btn.top, `${contextLabel} (${btn.cls}): inside toolbar top`).toBeGreaterThanOrEqual(
+        metrics.barTop - 0.5
+      );
+      expect(btn.bottom, `${contextLabel} (${btn.cls}): inside toolbar bottom`).toBeLessThanOrEqual(
+        metrics.barBottom + 0.5
+      );
+      expect(btn.left, `${contextLabel} (${btn.cls}): inside viewport left`).toBeGreaterThanOrEqual(
+        0
+      );
+      expect(btn.right, `${contextLabel} (${btn.cls}): inside viewport right`).toBeLessThanOrEqual(
+        metrics.viewportWidth + 0.5
+      );
+    }
+  }).toPass({ timeout: 5_000 });
 }
 
 test.describe('sticky review toolbar touch-target geometry on phone widths', () => {

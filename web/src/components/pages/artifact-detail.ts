@@ -8991,7 +8991,12 @@ export class ScionPageArtifactDetail extends LitElement {
               </sl-tooltip>`
             : nothing}
         ${showOverflow
-          ? html`<sl-dropdown class="review-actions-overflow" placement="bottom-end" distance="4">
+          ? html`<sl-dropdown
+              class="review-actions-overflow"
+              placement="bottom-end"
+              distance="4"
+              hoist
+            >
               <sl-icon-button
                 slot="trigger"
                 class="review-actions-overflow-btn"
