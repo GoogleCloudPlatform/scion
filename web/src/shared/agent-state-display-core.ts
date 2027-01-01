@@ -56,7 +56,7 @@ export const PHASE_DISPLAY: Record<AgentPhase, StateDisplay> = {
   cloning: { emoji: '📥', icon: 'arrow-down-circle', variant: 'warning', pulse: true },
   starting: { emoji: '🚀', icon: 'arrow-repeat', variant: 'warning', pulse: true },
   running: { emoji: '▶️', icon: 'play-circle', variant: 'success', pulse: false },
-  stopping: { emoji: '⏹️', icon: 'arrow-repeat', variant: 'warning', pulse: true },
+  stopping: { emoji: '🛑', icon: 'arrow-repeat', variant: 'warning', pulse: true },
   stopped: { emoji: '⏹️', icon: 'stop-circle', variant: 'neutral', pulse: false },
   suspended: { emoji: '⏸️', icon: 'pause-circle', variant: 'warning', pulse: false },
   error: { emoji: '❌', icon: 'exclamation-triangle', variant: 'danger', pulse: false },
@@ -71,7 +71,7 @@ export const ACTIVITY_DISPLAY: Record<AgentActivity, StateDisplay> = {
   // container is up but the harness has not shown it reads input yet;
   // messages sent now are held until it is ready (ptone/scion#4482).
   initializing: {
-    emoji: '🚀',
+    emoji: '🔌',
     icon: 'arrow-repeat',
     variant: 'warning',
     pulse: true,
@@ -125,7 +125,7 @@ export const ACTIVITY_DISPLAY: Record<AgentActivity, StateDisplay> = {
   // The harness is alive at its prompt but model calls failed with HTTP 429 /
   // RESOURCE_EXHAUSTED quota or rate-limit exhaustion (ptone/scion#8911).
   quota_exhausted: {
-    emoji: '⏳',
+    emoji: '🪫',
     icon: 'speedometer2',
     variant: 'warning',
     pulse: false,

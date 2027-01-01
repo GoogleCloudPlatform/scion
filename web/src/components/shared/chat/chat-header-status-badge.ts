@@ -32,22 +32,9 @@ import { getStateDisplay } from '../../../shared/agent-state-display-core.js';
 import type { StatusType } from '../status-badge.js';
 
 /**
- * Emoji overrides applied ONLY in the icon-only conversation header badge so
- * every agent phase and activity state is visually distinguishable without
- * words, without altering `agent-state-display-core.ts` for other pages.
- */
-export const ICON_ONLY_EMOJI_OVERRIDES: Partial<Record<StatusType, string>> = {
-  initializing: '🌱',
-  stopping: '🛑',
-  quota_exhausted: '🪫',
-};
-
-/**
  * Return the icon or emoji glyph rendered by the icon-only header badge.
  */
 export function resolveIconOnlyGlyph(status: StatusType): string {
-  const override = ICON_ONLY_EMOJI_OVERRIDES[status];
-  if (override) return override;
   const display = getStateDisplay(status);
   return display.emoji || display.icon || '';
 }
@@ -263,9 +250,7 @@ export class ScionChatHeaderStatusBadge extends LitElement {
   override render() {
     const stateDisplay = getStateDisplay(this.status);
     const displayLabel = this.label || stateDisplay.label || this.status.replace(/_/g, ' ');
-    const emoji = this.iconOnly
-      ? ICON_ONLY_EMOJI_OVERRIDES[this.status] || stateDisplay.emoji
-      : stateDisplay.emoji;
+    const emoji = stateDisplay.emoji;
     const icon = stateDisplay.icon;
     const shouldPulse = this.showPulse && stateDisplay.pulse;
     const tooltipContent = this.tooltip ? `${displayLabel}: ${this.tooltip}` : displayLabel;

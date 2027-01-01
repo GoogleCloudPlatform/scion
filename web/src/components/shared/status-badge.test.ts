@@ -58,6 +58,22 @@ describe('scion-status-badge', () => {
     }
   });
 
+  it('renders canonical glyphs for initializing, stopping, and quota_exhausted', async () => {
+    const cases: Array<{ status: StatusType; emoji: string; label: string }> = [
+      { status: 'initializing', emoji: '🔌', label: 'starting' },
+      { status: 'stopping', emoji: '🛑', label: 'stopping' },
+      { status: 'quota_exhausted', emoji: '🪫', label: 'quota exhausted' },
+    ];
+
+    for (const c of cases) {
+      const el = await mount({ status: c.status });
+      const badge = el.shadowRoot?.querySelector('.badge');
+      expect(badge?.querySelector('.emoji')?.textContent?.trim()).toBe(c.emoji);
+      expect(badge?.textContent).toContain(c.label);
+      document.body.innerHTML = '';
+    }
+  });
+
   it('renders without sl-tooltip or tabindex when tooltip is empty', async () => {
     const el = await mount({ status: 'working' });
     expect(el.shadowRoot?.querySelector('sl-tooltip')).toBeNull();
