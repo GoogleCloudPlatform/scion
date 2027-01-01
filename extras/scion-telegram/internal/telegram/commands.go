@@ -1202,28 +1202,11 @@ func (c *httpHubClient) signRequest(req *http.Request) error {
 	return auth.ApplyAuth(req)
 }
 
-// activityEmoji returns an emoji for an agent activity state, matching the web UI.
+// activityEmoji returns an emoji for an agent state or activity, matching the
+// canonical scion web UI table (web/src/shared/agent-state-display-core.ts).
 func activityEmoji(activity string) string {
-	switch strings.ToLower(activity) {
-	case "initializing":
-		return "🔌"
-	case "idle":
-		return "💤"
-	case "executing":
-		return "⚙️"
-	case "thinking":
-		return "💭"
-	case "blocked":
-		return "🚧"
-	case "completed":
-		return "✅"
-	case "error":
-		return "❌"
-	case "quota_exhausted":
-		return "🪫"
-	case "stalled":
-		return "⏳"
-	default:
-		return "▶️"
+	if emoji, ok := stateEmoji[strings.ToLower(activity)]; ok {
+		return emoji
 	}
+	return "▶️"
 }

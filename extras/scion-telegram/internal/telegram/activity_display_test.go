@@ -90,3 +90,67 @@ func TestStateEmoji_UniqueAndNoBrandSprout(t *testing.T) {
 		seen[glyph] = state
 	}
 }
+
+// canonicalWebStateGlyphs pins the canonical agent phase and activity glyphs
+// defined in web/src/shared/agent-state-display-core.ts (PHASE_DISPLAY and
+// ACTIVITY_DISPLAY). Update this table alongside the web table when canonical
+// glyphs change so Telegram stays in lockstep.
+var canonicalWebStateGlyphs = map[string]string{
+	// Phases (PHASE_DISPLAY)
+	"created":      "🆕",
+	"provisioning": "📦",
+	"cloning":      "📥",
+	"starting":     "🚀",
+	"running":      "▶️",
+	"stopping":     "🛑",
+	"stopped":      "⏹️",
+	"suspended":    "⏸️",
+	"error":        "❌",
+
+	// Activities (ACTIVITY_DISPLAY)
+	"initializing":      "🔌",
+	"working":           "🔄",
+	"thinking":          "💭",
+	"executing":         "⚙️",
+	"waiting_for_input": "💬",
+	"blocked":           "🕓",
+	"idle":              "💤",
+	"completed":         "✅",
+	"limits_exceeded":   "🚫",
+	"harness_error":     "⚠️",
+	"quota_exhausted":   "🪫",
+	"degenerate_output": "🔁",
+	"stalled":           "⏳",
+	"offline":           "📡",
+}
+
+func TestTelegramGlyphTables_MatchCanonicalWebTable(t *testing.T) {
+	for state, want := range canonicalWebStateGlyphs {
+		gotState, ok := stateEmoji[state]
+		if !ok {
+			t.Errorf("stateEmoji missing canonical state %q (want %q)", state, want)
+		} else if gotState != want {
+			t.Errorf("stateEmoji[%q] = %q, want %q", state, gotState, want)
+		}
+
+		if gotActivity := activityEmoji(state); gotActivity != want {
+			t.Errorf("activityEmoji(%q) = %q, want %q", state, gotActivity, want)
+		}
+		if gotUpper := activityEmoji(strings.ToUpper(state)); gotUpper != want {
+			t.Errorf("activityEmoji(%q) = %q, want %q", strings.ToUpper(state), gotUpper, want)
+		}
+	}
+
+	for state := range stateEmoji {
+		if _, ok := canonicalWebStateGlyphs[state]; !ok {
+			t.Errorf("stateEmoji contains non-canonical state %q", state)
+		}
+	}
+
+	if got := activityEmoji(""); got != "▶️" {
+		t.Errorf("activityEmoji(\"\") = %q, want fallback ▶️", got)
+	}
+	if got := activityEmoji("unknown_state"); got != "▶️" {
+		t.Errorf("activityEmoji(\"unknown_state\") = %q, want fallback ▶️", got)
+	}
+}

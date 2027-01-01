@@ -98,26 +98,35 @@ const maxSlugDisplayLength = 64
 // before HTML escaping.
 const maxProjectDisplayLength = 100
 
-// stateEmoji maps agent states to display emoji matching the scion web UI.
+// stateEmoji maps agent states and activities to display emoji matching the
+// canonical scion web UI table (web/src/shared/agent-state-display-core.ts).
 var stateEmoji = map[string]string{
-	"created":         "🆕",
-	"provisioning":    "📦",
-	"cloning":         "📥",
-	"starting":        "🚀",
-	"initializing":    "🔌",
-	"running":         "▶️",
-	"stopping":        "🛑",
-	"stopped":         "⏹️",
-	"suspended":       "⏸️",
-	"error":           "❌",
-	"idle":            "💤",
-	"thinking":        "💭",
-	"executing":       "⚙️",
-	"blocked":         "🚧",
-	"completed":       "✅",
-	"quota_exhausted": "🪫",
-	"stalled":         "⏳",
-	"offline":         "📡",
+	// Phases
+	"created":      "🆕",
+	"provisioning": "📦",
+	"cloning":      "📥",
+	"starting":     "🚀",
+	"running":      "▶️",
+	"stopping":     "🛑",
+	"stopped":      "⏹️",
+	"suspended":    "⏸️",
+	"error":        "❌",
+
+	// Activities
+	"initializing":      "🔌",
+	"working":           "🔄",
+	"thinking":          "💭",
+	"executing":         "⚙️",
+	"waiting_for_input": "💬",
+	"blocked":           "🕓",
+	"idle":              "💤",
+	"completed":         "✅",
+	"limits_exceeded":   "🚫",
+	"harness_error":     "⚠️",
+	"quota_exhausted":   "🪫",
+	"degenerate_output": "🔁",
+	"stalled":           "⏳",
+	"offline":           "📡",
 }
 
 // stateLabel maps agent states to human-readable labels.
