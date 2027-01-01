@@ -209,6 +209,10 @@ const (
 	// hubSourceAutoExposePortsDefault: Server.config.AutoExposePortsDefault,
 	// which is a *bool and therefore presence-faithful.
 	hubSourceAutoExposePortsDefault
+
+	// hubSourceAPIRateLimits: Server.config.APIRateLimits, populated live from
+	// OperationalSettings or startup config (ptone/scion#302, ptone/scion#13349).
+	hubSourceAPIRateLimits
 )
 
 // resolvedSettingDescriptor carries the per-key knowledge that the annotation
@@ -392,6 +396,18 @@ var resolvedSettingDescriptors = map[string]resolvedSettingDescriptor{
 	projectSettingSystemOneEvaluationDefaultInstance: {
 		source: hubSourceNone,
 	},
+
+	// API rate limiting overrides
+	projectSettingAPIRateLimitRequestsPerMinute: {
+		source:            hubSourceAPIRateLimits,
+		path:              []string{"default_project_requests_per_minute"},
+		absentWhenMissing: true,
+	},
+	projectSettingAPIRateLimitBurst: {
+		source:            hubSourceAPIRateLimits,
+		path:              []string{"default_project_burst"},
+		absentWhenMissing: true,
+	},
 }
 
 // handleProjectSettingsResolved serves GET
@@ -462,9 +478,16 @@ func (s *Server) resolvedProjectSettings(project *store.Project) *ResolvedProjec
 
 	trajCaptureOn := s.experimentEnabled(experiments.TokenomicsTrajectoryCapture)
 	templateOverridesOn := s.experimentEnabled(experiments.ProjectTemplateOverrides)
+	apiRateLimitsOn := s.experimentEnabled(experiments.APIRateLimits)
+	s.mu.RLock()
+	apiRateLimitsCfg := s.config.APIRateLimits
+	s.mu.RUnlock()
 	settings := make(map[string]ResolvedProjectSetting, len(projectSettingKeys))
 	for _, key := range projectSettingKeys {
 		if key == projectSettingUsageUnmeasuredPolicy && !s.tokenBudgetsEnabled() {
+			continue
+		}
+		if (key == projectSettingAPIRateLimitRequestsPerMinute || key == projectSettingAPIRateLimitBurst) && !apiRateLimitsOn {
 			continue
 		}
 		entry := ResolvedProjectSetting{
@@ -491,6 +514,9 @@ func (s *Server) resolvedProjectSettings(project *store.Project) *ResolvedProjec
 
 		entry.HubDefault, entry.HubValue = s.hubDefaultFor(desc, agentDefaults, agentDefaultsReadable)
 		entry.Ceiling = limitCeilingForSetting(key, ceilings)
+		if key == projectSettingAPIRateLimitRequestsPerMinute && apiRateLimitsCfg.MaxProjectRequestsPerMinute > 0 {
+			entry.Ceiling = apiRateLimitsCfg.MaxProjectRequestsPerMinute
+		}
 		if key == projectSettingTelemetryEnabled && s.telemetryEnforced() {
 			lockedBy := "hub"
 			entry.LockedBy = &lockedBy
@@ -589,6 +615,26 @@ func (s *Server) hubDefaultFor(
 		// *bool — same presence-faithful pattern as TelemetryDefault.
 		if s.config.AutoExposePortsDefault != nil {
 			return ResolvedHubDefaultPresent, *s.config.AutoExposePortsDefault
+		}
+		return ResolvedHubDefaultAbsent, nil
+
+	case hubSourceAPIRateLimits:
+		s.mu.RLock()
+		rl := s.config.APIRateLimits
+		s.mu.RUnlock()
+		if len(desc.path) == 1 {
+			switch desc.path[0] {
+			case "default_project_requests_per_minute":
+				if rl.DefaultProjectRequestsPerMinute > 0 {
+					return ResolvedHubDefaultPresent, rl.DefaultProjectRequestsPerMinute
+				}
+				return ResolvedHubDefaultAbsent, nil
+			case "default_project_burst":
+				if rl.DefaultProjectBurst > 0 {
+					return ResolvedHubDefaultPresent, rl.DefaultProjectBurst
+				}
+				return ResolvedHubDefaultAbsent, nil
+			}
 		}
 		return ResolvedHubDefaultAbsent, nil
 

@@ -110,6 +110,7 @@ import {
   TELEMETRY_ENFORCEMENT_FLAG,
   TOKENOMICS_TRAJECTORY_CAPTURE_FLAG,
   agentLimitCeilingsEnabled,
+  apiRateLimitsEnabled,
   telemetryEnforcementEnabled,
   trajectoryCaptureEnabled,
   CUSTOM_DEFAULT_USER_ROLE_FLAG,
@@ -221,6 +222,20 @@ interface V1ServerHubConfig {
   gcp_iam_deny_unknown_policy?: string;
   observability?: V1ServerHubObservabilityConfig;
   uploads?: V1ServerHubUploadsConfig;
+  api_rate_limits?: V1ServerHubAPIRateLimitsConfig;
+}
+
+/**
+ * Hub-wide and per-project HTTP API request rate limits
+ * (server.hub.api_rate_limits, ptone/scion#302, ptone/scion#13349).
+ * Per-replica in-memory token buckets; 0 or null means unlimited.
+ */
+interface V1ServerHubAPIRateLimitsConfig {
+  hub_requests_per_minute?: number | null;
+  hub_burst?: number | null;
+  default_project_requests_per_minute?: number | null;
+  default_project_burst?: number | null;
+  max_project_requests_per_minute?: number | null;
 }
 
 /**
@@ -586,6 +601,8 @@ interface ServerConfigResponse {
 
   agent_limits?: { max_turns?: number; max_model_calls?: number; max_duration?: string };
 
+  api_rate_limits?: V1ServerHubAPIRateLimitsConfig;
+
   artifacts?: ArtifactsSettings;
 
   home_storage?: {
@@ -844,6 +861,14 @@ const KOANF_KEY_LABELS: Record<string, string> = {
   'server.hub.uploads.max_sessions_per_user': 'Uploads: Max Sessions Per User',
   'server.hub.uploads.max_pending_bytes_per_user': 'Uploads: Max Pending Bytes Per User',
   'server.hub.uploads.max_pending_bytes_hub': 'Uploads: Max Pending Bytes (Hub)',
+  // api_rate_limits section
+  'server.hub.api_rate_limits.hub_requests_per_minute': 'API Rate Limits: Hub Requests / Minute',
+  'server.hub.api_rate_limits.hub_burst': 'API Rate Limits: Hub Burst',
+  'server.hub.api_rate_limits.default_project_requests_per_minute':
+    'API Rate Limits: Default Project Requests / Minute',
+  'server.hub.api_rate_limits.default_project_burst': 'API Rate Limits: Default Project Burst',
+  'server.hub.api_rate_limits.max_project_requests_per_minute':
+    'API Rate Limits: Max Project Requests / Minute (Ceiling)',
   // auto_expose_ports section
   'auto_expose_ports.enabled': 'Auto-Expose Ports Enabled',
   // quotas section
@@ -1156,6 +1181,90 @@ function hubUploadsFrom(uploads?: V1ServerHubUploadsConfig): Record<HubUploadFie
       out[field.key] = String(val);
     } else if (field.kind === 'duration' && typeof val === 'string' && val.trim()) {
       out[field.key] = val.trim();
+    }
+  }
+  return out;
+}
+
+type HubAPIRateLimitFieldKey = keyof V1ServerHubAPIRateLimitsConfig;
+
+interface HubAPIRateLimitFieldSpec {
+  key: HubAPIRateLimitFieldKey;
+  label: string;
+  defaultLabel: string;
+  placeholder: string;
+  hint: string;
+  min: number;
+  max: number;
+}
+
+const HUB_API_RATE_LIMIT_FIELDS: readonly HubAPIRateLimitFieldSpec[] = [
+  {
+    key: 'hub_requests_per_minute',
+    label: 'Hub Requests / Minute (per replica)',
+    defaultLabel: '0 (unlimited)',
+    placeholder: '0 (unlimited)',
+    hint: 'Hub-wide sustained /api/v1/* request rate per replica (0–1,000,000; 0 = unlimited).',
+    min: 0,
+    max: 1_000_000,
+  },
+  {
+    key: 'hub_burst',
+    label: 'Hub Burst (per replica)',
+    defaultLabel: '0 (equals Hub RPM)',
+    placeholder: '0 (equals Hub RPM)',
+    hint: 'Maximum Hub-wide burst capacity per replica (0–5,000,000; 0 = equals Hub RPM).',
+    min: 0,
+    max: 5_000_000,
+  },
+  {
+    key: 'default_project_requests_per_minute',
+    label: 'Default Project Requests / Minute (per replica)',
+    defaultLabel: '0 (unlimited)',
+    placeholder: '0 (unlimited)',
+    hint: 'Default per-project rate per replica when a project has no override (0–1,000,000; 0 = unlimited).',
+    min: 0,
+    max: 1_000_000,
+  },
+  {
+    key: 'default_project_burst',
+    label: 'Default Project Burst (per replica)',
+    defaultLabel: '0 (equals project RPM)',
+    placeholder: '0 (equals project RPM)',
+    hint: 'Default per-project burst capacity per replica (0–5,000,000; 0 = equals effective project RPM).',
+    min: 0,
+    max: 5_000_000,
+  },
+  {
+    key: 'max_project_requests_per_minute',
+    label: 'Max Project Requests / Minute Ceiling (per replica)',
+    defaultLabel: '0 (no ceiling)',
+    placeholder: '0 (no ceiling)',
+    hint: 'Optional Hub ceiling on per-project overrides (0–1,000,000; 0 = no ceiling). Rejects higher or unlimited project overrides and clamps existing projects immediately.',
+    min: 0,
+    max: 1_000_000,
+  },
+];
+
+function emptyHubAPIRateLimits(): Record<HubAPIRateLimitFieldKey, string> {
+  return {
+    hub_requests_per_minute: '',
+    hub_burst: '',
+    default_project_requests_per_minute: '',
+    default_project_burst: '',
+    max_project_requests_per_minute: '',
+  };
+}
+
+function hubAPIRateLimitsFrom(
+  rl?: V1ServerHubAPIRateLimitsConfig
+): Record<HubAPIRateLimitFieldKey, string> {
+  const out = emptyHubAPIRateLimits();
+  if (!rl) return out;
+  for (const field of HUB_API_RATE_LIMIT_FIELDS) {
+    const val = rl[field.key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      out[field.key] = String(val);
     }
   }
   return out;
@@ -1739,6 +1848,11 @@ export const SERVER_CONFIG_LAYOUT: Record<ServerConfigScope, readonly ServerConf
             'server.mcp.oauth',
             'server.mcp.oauth.static_clients',
           ],
+        },
+        {
+          id: 'hub.api_rate_limits',
+          render: (host) => host.renderHubAPIRateLimitsSection(),
+          payloadKeys: ['server.hub.api_rate_limits'],
         },
       ],
     },
@@ -2380,6 +2494,11 @@ export class ScionPageAdminServerConfig extends LitElement {
   // Empty string = unset (hub default). Sent only when changed; cleared = null.
   @state() private hubUploads: Record<HubUploadFieldKey, string> = emptyHubUploads();
   private loadedHubUploads: Record<HubUploadFieldKey, string> = emptyHubUploads();
+
+  // ── Hub API rate limits (server.hub.api_rate_limits, ptone/scion#302) ──
+  @state() private hubAPIRateLimits: Record<HubAPIRateLimitFieldKey, string> =
+    emptyHubAPIRateLimits();
+  private loadedHubAPIRateLimits: Record<HubAPIRateLimitFieldKey, string> = emptyHubAPIRateLimits();
 
   // ── Hub artifacts (DB-only Layer-1 section `artifacts`) ──
   // Empty string = unset (compiled default). Sent only when changed; cleared = null.
@@ -3766,6 +3885,12 @@ export class ScionPageAdminServerConfig extends LitElement {
     this.hubUploads = hubUploadsFrom(data.server?.hub?.uploads);
     this.loadedHubUploads = { ...this.hubUploads };
 
+    // Hub API rate limits — absent means unset (0 = unlimited).
+    this.hubAPIRateLimits = hubAPIRateLimitsFrom(
+      data.server?.hub?.api_rate_limits ?? data.api_rate_limits
+    );
+    this.loadedHubAPIRateLimits = { ...this.hubAPIRateLimits };
+
     // Hub artifacts (DB-only Layer-1 section) — absent means unset (compiled defaults).
     this.artifactsSettings = artifactsSettingsFrom(data.artifacts);
     this.loadedArtifactsSettings = { ...this.artifactsSettings };
@@ -4350,6 +4475,7 @@ export class ScionPageAdminServerConfig extends LitElement {
       hub.gcp_iam_deny_unknown_policy = this.hubGcpIamDenyUnknownPolicy;
     this.addHubObservability(hub, ok);
     this.addHubUploads(hub, ok);
+    this.addHubAPIRateLimits(hub, ok);
     if (Object.keys(hub).length > 0) server.hub = hub;
 
     // Auth — only Layer-1 auth fields. Defaulted selects are sent only when
@@ -4602,6 +4728,30 @@ export class ScionPageAdminServerConfig extends LitElement {
       }
     }
     if (Object.keys(uploads).length > 0) hub.uploads = uploads;
+  }
+
+  /**
+   * Adds changed `server.hub.api_rate_limits` fields to a hub payload block:
+   * omitted keys keep their stored value, and clearing a field sends `0`
+   * (unlimited).
+   */
+  private addHubAPIRateLimits(hub: Record<string, unknown>, ok: (key: string) => boolean): void {
+    if (!apiRateLimitsEnabled()) return;
+    const rl: Record<string, unknown> = {};
+    for (const field of HUB_API_RATE_LIMIT_FIELDS) {
+      const fullKey = `server.hub.api_rate_limits.${field.key}`;
+      if (!ok(fullKey)) continue;
+      const cur = this.hubAPIRateLimits[field.key].trim();
+      const prev = this.loadedHubAPIRateLimits[field.key].trim();
+      if (cur === prev) continue;
+      if (cur === '') {
+        rl[field.key] = 0;
+      } else {
+        const parsed = Number(cur);
+        rl[field.key] = Number.isFinite(parsed) ? Math.trunc(parsed) : cur;
+      }
+    }
+    if (Object.keys(rl).length > 0) hub.api_rate_limits = rl;
   }
 
   /**
@@ -4952,6 +5102,7 @@ export class ScionPageAdminServerConfig extends LitElement {
       hub.gcp_iam_deny_unknown_policy = this.hubGcpIamDenyUnknownPolicy;
     this.addHubObservability(hub, ok);
     this.addHubUploads(hub, ok);
+    this.addHubAPIRateLimits(hub, ok);
     server.hub = hub;
 
     // Broker
@@ -8140,6 +8291,60 @@ export class ScionPageAdminServerConfig extends LitElement {
                       @sl-input=${(e: Event): void => {
                         this.hubUploads = {
                           ...this.hubUploads,
+                          [field.key]: (e.target as HTMLInputElement).value,
+                        };
+                      }}
+                    ></sl-input>`
+                )}
+              </div>
+            `;
+          })}
+        </div>
+      </div>
+    `;
+  }
+
+  /**
+   * Hub API request rate limits (`server.hub.api_rate_limits`, Layer-1 section
+   * `api_rate_limits`, gated behind `hub.api_rate_limits`).
+   */
+  /** @internal */
+  renderHubAPIRateLimitsSection(): ReturnType<typeof html> | typeof nothing {
+    if (!apiRateLimitsEnabled()) {
+      return nothing;
+    }
+    return html`
+      <div class="section" data-section="api-rate-limits">
+        ${this.renderSectionHeader('API Rate Limits', 'api_rate_limits')}
+        ${this.renderSectionMeta('api_rate_limits')}
+        <p class="hint" style="margin: 0 0 1rem 0;">
+          Synchronous HTTP API request rate limits across <code>/api/v1/*</code>, enforced
+          independently per Hub replica using in-memory token buckets (effective aggregate
+          throughput scales with replica count). Set to <code>0</code> or leave empty for unlimited.
+          Changes apply live across all replicas without restart.
+        </p>
+        <div class="form-grid">
+          ${HUB_API_RATE_LIMIT_FIELDS.map((field) => {
+            const fullKey = `server.hub.api_rate_limits.${field.key}`;
+            const val = this.hubAPIRateLimits[field.key];
+            const display = val || field.defaultLabel;
+            return html`
+              <div class="form-field">
+                <label>${field.label}</label>
+                <span class="hint">${field.hint}</span>
+                ${this.renderFieldValue(
+                  fullKey,
+                  display,
+                  html`${this.renderEnvBadge(fullKey)}<sl-input
+                      data-field=${fullKey}
+                      type="number"
+                      min=${String(field.min)}
+                      max=${String(field.max)}
+                      value=${val}
+                      placeholder=${field.placeholder}
+                      @sl-input=${(e: Event): void => {
+                        this.hubAPIRateLimits = {
+                          ...this.hubAPIRateLimits,
                           [field.key]: (e.target as HTMLInputElement).value,
                         };
                       }}

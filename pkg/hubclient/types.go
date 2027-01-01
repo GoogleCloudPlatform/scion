@@ -353,6 +353,14 @@ type ProjectSettings struct {
 	// SystemOneEvaluationDefaultInstance is an optional default instance name
 	// that must be a member of SystemOneEvaluationInstances.
 	SystemOneEvaluationDefaultInstance string `json:"systemOneEvaluationDefaultInstance,omitempty"`
+
+	// API rate limiting overrides (gated by hub.api_rate_limits, ptone/scion#302).
+	// APIRateLimitRequestsPerMinute and APIRateLimitBurst: nil inherits the
+	// Hub default, 0 is explicit unlimited (refused with 400
+	// limit_exceeds_hub_ceiling when Hub max_project_requests_per_minute > 0),
+	// and n >= 1 sets a project-specific limit. On PUT, null clears to inherit.
+	APIRateLimitRequestsPerMinute *int `json:"apiRateLimitRequestsPerMinute,omitempty"`
+	APIRateLimitBurst             *int `json:"apiRateLimitBurst,omitempty"`
 }
 
 // ProjectTemplateOverride holds per-template default overrides for a project.

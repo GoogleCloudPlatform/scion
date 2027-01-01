@@ -753,9 +753,9 @@ func TestResolvedSettings_RegistryNoDrift(t *testing.T) {
 func TestResolvedSettings_DescriptorsWellFormed(t *testing.T) {
 	for key, desc := range resolvedSettingDescriptors {
 		switch desc.source {
-		case hubSourceAgentDefaults:
+		case hubSourceAgentDefaults, hubSourceAPIRateLimits:
 			assert.NotEmptyf(t, desc.path,
-				"descriptor %q reads agent_defaults but has no path, so it can never "+
+				"descriptor %q reads a structured hub section but has no path, so it can never "+
 					"report anything but unknown", key)
 		case hubSourceNone, hubSourceTelemetryDefault, hubSourceAutoExposePortsDefault:
 			assert.Emptyf(t, desc.path,
@@ -790,7 +790,9 @@ func TestResolvedSettings_ResponseCoversRegistry(t *testing.T) {
 	// every registered key is active for the full-registry coverage check.
 	var activeExps []experiments.Experiment
 	for _, e := range experiments.Default().All() {
-		if e.Name == experiments.TokenomicsUsageLedger || e.Name == experiments.TokenomicsTokenBudgets {
+		if e.Name == experiments.TokenomicsUsageLedger ||
+			e.Name == experiments.TokenomicsTokenBudgets ||
+			e.Name == experiments.APIRateLimits {
 			e.Default = true
 		}
 		activeExps = append(activeExps, e)
@@ -810,17 +812,26 @@ func TestResolvedSettings_ResponseCoversRegistry(t *testing.T) {
 		"the resolved response has %d keys but the registry has %d",
 		len(resp.Settings), len(projectSettingKeys))
 
-	// With tokenomics.token_budgets disabled, the experiment-gated setting
-	// must be omitted from both Settings and Project even when stored.
+	// With tokenomics.token_budgets and hub.api_rate_limits disabled, their
+	// experiment-gated settings must be omitted from both Settings and Project
+	// even when stored.
 	projectWithPolicy := &store.Project{
-		ID:          "p-1",
-		Annotations: map[string]string{projectSettingUsageUnmeasuredPolicy: UsageUnmeasuredPolicyDeny},
+		ID: "p-1",
+		Annotations: map[string]string{
+			projectSettingUsageUnmeasuredPolicy:         UsageUnmeasuredPolicyDeny,
+			projectSettingAPIRateLimitRequestsPerMinute: "120",
+			projectSettingAPIRateLimitBurst:             "240",
+		},
 	}
 	offResp := (&Server{}).resolvedProjectSettings(projectWithPolicy)
 	require.NotNil(t, offResp)
 	assert.NotContains(t, offResp.Settings, projectSettingUsageUnmeasuredPolicy)
-	assert.Len(t, offResp.Settings, len(projectSettingKeys)-1)
+	assert.NotContains(t, offResp.Settings, projectSettingAPIRateLimitRequestsPerMinute)
+	assert.NotContains(t, offResp.Settings, projectSettingAPIRateLimitBurst)
+	assert.Len(t, offResp.Settings, len(projectSettingKeys)-3)
 	assert.Empty(t, offResp.Project.UsageUnmeasuredPolicy)
+	assert.Nil(t, offResp.Project.APIRateLimitRequestsPerMinute)
+	assert.Nil(t, offResp.Project.APIRateLimitBurst)
 }
 
 // TestResolvedSettingsResponseShape_NoEffectiveValue is the negative drift

@@ -50,6 +50,7 @@
         "experiments.hub.admin_managed_brokers:boolean",
         "experiments.hub.agent_edit_held:boolean",
         "experiments.hub.agent_secrets:boolean",
+        "experiments.hub.api_rate_limits:boolean",
         "experiments.hub.artifact_archive:boolean",
         "experiments.hub.artifact_build_packs:boolean",
         "experiments.hub.artifacts_apps:boolean",

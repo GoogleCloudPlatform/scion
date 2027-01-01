@@ -152,6 +152,50 @@ func apiRateLimitConfigFrom(c config.HubAPIRateLimitsConfig) apiratelimit.Config
 	}
 }
 
+func projectAPIRateConfigFromAnnotations(annotations map[string]string) apiratelimit.ProjectRateConfig {
+	var out apiratelimit.ProjectRateConfig
+	if len(annotations) == 0 {
+		return out
+	}
+	if rpm := countLimitAnnotation(annotations, projectSettingAPIRateLimitRequestsPerMinute); rpm != nil {
+		out.HasRPM = true
+		out.RPM = *rpm
+	}
+	if burst := countLimitAnnotation(annotations, projectSettingAPIRateLimitBurst); burst != nil {
+		out.HasBurst = true
+		out.Burst = *burst
+	}
+	return out
+}
+
+func newProjectAPIRateConfigLoader(st store.Store) apiratelimit.ProjectConfigLoader {
+	if st == nil {
+		return nil
+	}
+	return func(ctx context.Context, projectID string) (apiratelimit.ProjectRateConfig, error) {
+		proj, err := st.GetProject(ctx, projectID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				proj, err = st.GetProjectBySlug(ctx, projectID)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return apiratelimit.ProjectRateConfig{}, nil
+					}
+					return apiratelimit.ProjectRateConfig{}, err
+				}
+			} else {
+				return apiratelimit.ProjectRateConfig{}, err
+			}
+		}
+		if proj == nil {
+			return apiratelimit.ProjectRateConfig{}, nil
+		}
+		cfg := projectAPIRateConfigFromAnnotations(proj.Annotations)
+		cfg.CanonicalID = proj.ID
+		return cfg, nil
+	}
+}
+
 // isAPIRateLimitPlatformAdmin reports whether ctx holds an unscoped local
 // platform admin (using real stored admin status so an admin in view-as-member
 // cannot lock themselves out of /api/v1/admin/* rate-limit recovery).

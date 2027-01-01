@@ -359,7 +359,9 @@ func TestResolvedSettings_EndpointReturnsNoEffectiveValue(t *testing.T) {
 	// inspects every key in projectSettingKeys (including scion.io/usage-unmeasured-policy).
 	var exps []experiments.Experiment
 	for _, e := range experiments.Default().All() {
-		if e.Name == experiments.TokenomicsUsageLedger || e.Name == experiments.TokenomicsTokenBudgets {
+		if e.Name == experiments.TokenomicsUsageLedger ||
+			e.Name == experiments.TokenomicsTokenBudgets ||
+			e.Name == experiments.APIRateLimits {
 			e.Default = true
 		}
 		exps = append(exps, e)

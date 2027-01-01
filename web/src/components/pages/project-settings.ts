@@ -86,6 +86,7 @@ import {
 } from '../../shared/template-overrides.js';
 import {
   accessConstraintsEnabled,
+  apiRateLimitsEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
   operationalQuotasEnabled,
   projectSshKeyEnabled,
@@ -179,6 +180,8 @@ interface ProjectSettings {
   defaultMaxTurns?: number | null | undefined;
   defaultMaxModelCalls?: number | null | undefined;
   defaultMaxDuration?: string | undefined;
+  apiRateLimitRequestsPerMinute?: number | null | undefined;
+  apiRateLimitBurst?: number | null | undefined;
   defaultResources?: ProjectResourceSpec | undefined;
   defaultGCPIdentityMode?: string | undefined;
   defaultGCPIdentityServiceAccountID?: string | undefined;
@@ -533,8 +536,16 @@ export class ScionPageProjectSettings extends LitElement {
   @state()
   private configDefaultMaxModelCalls: number | null = null;
 
+  @state()
+  private configAPIRateLimitRPM: number | null = null;
+
+  @state()
+  private configAPIRateLimitBurst: number | null = null;
+
   private loadedDefaultMaxTurns: number | null = null;
   private loadedDefaultMaxModelCalls: number | null = null;
+  private loadedAPIRateLimitRPM: number | null = null;
+  private loadedAPIRateLimitBurst: number | null = null;
 
   /** Per count-limit input error (by annotation key); a save is refused while any is set. */
   @state()
@@ -2289,8 +2300,12 @@ export class ScionPageProjectSettings extends LitElement {
       this.configAutoExposePortsEnabled = this.settings.autoExposePortsEnabled ?? null;
       this.configDefaultMaxTurns = countLimitOrNull(this.settings.defaultMaxTurns);
       this.configDefaultMaxModelCalls = countLimitOrNull(this.settings.defaultMaxModelCalls);
+      this.configAPIRateLimitRPM = countLimitOrNull(this.settings.apiRateLimitRequestsPerMinute);
+      this.configAPIRateLimitBurst = countLimitOrNull(this.settings.apiRateLimitBurst);
       this.loadedDefaultMaxTurns = this.configDefaultMaxTurns;
       this.loadedDefaultMaxModelCalls = this.configDefaultMaxModelCalls;
+      this.loadedAPIRateLimitRPM = this.configAPIRateLimitRPM;
+      this.loadedAPIRateLimitBurst = this.configAPIRateLimitBurst;
       // Reloaded values replace any edit, so its input errors and the last
       // save's warnings no longer apply.
       this.countLimitErrors = {};
@@ -3691,6 +3706,14 @@ export class ScionPageProjectSettings extends LitElement {
       if (this.configDefaultMaxModelCalls !== this.loadedDefaultMaxModelCalls) {
         body.defaultMaxModelCalls = this.configDefaultMaxModelCalls;
       }
+      if (apiRateLimitsEnabled()) {
+        if (this.configAPIRateLimitRPM !== this.loadedAPIRateLimitRPM) {
+          body.apiRateLimitRequestsPerMinute = this.configAPIRateLimitRPM;
+        }
+        if (this.configAPIRateLimitBurst !== this.loadedAPIRateLimitBurst) {
+          body.apiRateLimitBurst = this.configAPIRateLimitBurst;
+        }
+      }
       if (brokerDefaultsDirty) {
         body.defaultGCPIdentityServiceAccountIDByBroker = brokerMapFromRows(this.brokerDefaultRows);
       }
@@ -3743,8 +3766,12 @@ export class ScionPageProjectSettings extends LitElement {
       // against them and sends only what changes after this one.
       this.configDefaultMaxTurns = countLimitOrNull(savedSettings.defaultMaxTurns);
       this.configDefaultMaxModelCalls = countLimitOrNull(savedSettings.defaultMaxModelCalls);
+      this.configAPIRateLimitRPM = countLimitOrNull(savedSettings.apiRateLimitRequestsPerMinute);
+      this.configAPIRateLimitBurst = countLimitOrNull(savedSettings.apiRateLimitBurst);
       this.loadedDefaultMaxTurns = this.configDefaultMaxTurns;
       this.loadedDefaultMaxModelCalls = this.configDefaultMaxModelCalls;
+      this.loadedAPIRateLimitRPM = this.configAPIRateLimitRPM;
+      this.loadedAPIRateLimitBurst = this.configAPIRateLimitBurst;
       const allWarnings: unknown[] = Array.isArray(warnings) ? warnings : [];
       this.countLimitWarnings = allWarnings.filter(isCountLimitWarningValue);
       const otherWarnings = allWarnings.filter(
@@ -4523,6 +4550,28 @@ export class ScionPageProjectSettings extends LitElement {
                 >
               </div>
 
+              ${apiRateLimitsEnabled()
+                ? html`
+                    <div data-testid="project-api-rate-limits-section">
+                      ${this.renderCountLimitField(
+                        'API Rate Limit — Requests / Minute (per replica)',
+                        'scion.dev/api-rate-limit-requests-per-minute',
+                        this.configAPIRateLimitRPM,
+                        (v) => (this.configAPIRateLimitRPM = v),
+                        'Per-replica Hub HTTP API request rate limit for this project (empty inherits Hub default; 0 = unlimited when no Hub ceiling is set).',
+                        canEdit
+                      )}
+                      ${this.renderCountLimitField(
+                        'API Rate Limit — Burst (per replica)',
+                        'scion.dev/api-rate-limit-burst',
+                        this.configAPIRateLimitBurst,
+                        (v) => (this.configAPIRateLimitBurst = v),
+                        'Per-replica maximum burst capacity for this project (empty inherits Hub default; 0 = equals effective RPM).',
+                        canEdit
+                      )}
+                    </div>
+                  `
+                : nothing}
               ${this.tokenBudgetsFlagEnabled
                 ? html`
                     <div class="config-field" data-testid="project-unmeasured-policy-field">
