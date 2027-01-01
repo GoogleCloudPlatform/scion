@@ -435,6 +435,30 @@ Scion retracts such a report and returns the agent to `working` as soon as
 the harness reports a finished step or turn, or a tool call. It never
 retracts a harness error that the harness itself reported.
 
+### Session-start stall detection (experimental)
+
+When the [`lifecycle.session_start_stall_detection`](/scion/reference/experiments/#server-experiments-with-notes)
+experiment is enabled (alpha, off by default), Scion detects agents whose
+hook-capable harness starts its container and tmux session but never confirms
+`SessionStart` before the readiness deadline:
+
+- **Hook-based readiness promotion:** `codex`, `antigravity`, `opencode`, and
+  `muse-code` are promoted from stock `delay` (`8s`) readiness to `hook`
+  readiness (`1.5s` settle, `90s` timeout), while preserving explicit custom
+  readiness overrides and existing pane patterns/diagnostics.
+- **Transition and late-start recovery:** If no `SessionStart` hook marker
+  arrives by `ReadyDeadline`, `sciontool` keeps local activity `initializing`
+  and reports readiness failure (`session_start_timeout`) with a sanitized
+  snippet of the harness tmux pane tail instead of assuming ready. The Hub
+  transitions the agent to `running`/`stalled`
+  (`stalled_from_activity="initializing"`,
+  `stall_reason="session_start_timeout"`) and continues polling for a late
+  `SessionStart` marker, retracting the stall automatically if the session
+  starts late.
+- **Fast-fail message refusal:** Messages and scheduled fires targeting an agent
+  in a session-start stall fail immediately instead of being pasted blindly into
+  an unready terminal.
+
 ## Auto-Suspend of Stalled Agents
 
 To reclaim resources from agents that are no longer making progress, the Hub can
