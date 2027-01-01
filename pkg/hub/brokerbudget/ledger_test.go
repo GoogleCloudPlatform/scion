@@ -131,8 +131,7 @@ func (e *env) confirmAbsent(brokerID string, kind budget.WorkloadKind, id string
 // advance moves the ledger clock forward by d.
 func (e *env) advance(d time.Duration) { e.skew.Add(int64(d)) }
 
-// createBroker registers a Runtime Broker row for id (once per store: a
-// test's envs share one database).
+// createBroker registers a Runtime Broker row for id (idempotent per store).
 func (e *env) createBroker(id string) {
 	e.t.Helper()
 	if _, err := e.st.GetRuntimeBroker(context.Background(), id); err == nil {
