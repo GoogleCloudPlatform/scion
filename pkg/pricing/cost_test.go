@@ -874,53 +874,196 @@ func TestResolver_MutantKillers_CacheRead1hExclusiveEndAndNegativeTokens(t *test
 	}
 }
 
-func TestDefaultResolver_UncataloguedClaude56Fallback(t *testing.T) {
+func TestDefaultResolver_Claude56Priced(t *testing.T) {
 	res, err := NewDefaultResolver()
 	if err != nil {
 		t.Fatalf("NewDefaultResolver: %v", err)
 	}
 	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	for _, model := range []string{"claude-sonnet-5-6", "claude-opus-5-6"} {
-		t.Run(model, func(t *testing.T) {
-			lr := res.Lookup(LookupRequest{Model: model, At: at})
-			if lr.Status != LookupStatusNotFound {
-				t.Fatalf("Lookup(%q) = %s, want not_found before snapshot refresh", model, lr.Status)
+	tests := []struct {
+		query         string
+		wantCanonical string
+		wantInput     string
+		wantOutput    string
+		wantCacheRead string
+		wantCW5m      string
+		wantCW1h      string
+		// Cost for 1000 input + 500 output + 2000 cache_read + 400 cache_write_5m + 100 cache_write_1h
+		// Sonnet 5.6: (1000*2 + 500*10 + 2000*0.1 + 400*2.5 + 100*4) / 1e6 = (2000 + 5000 + 200 + 1000 + 400) / 1e6 = 8600 / 1e6 = 43/5000
+		// Opus 5.6:   (1000*4 + 500*20 + 2000*0.2 + 400*5   + 100*8) / 1e6 = (4000 + 10000 + 400 + 2000 + 800) / 1e6 = 17200 / 1e6 = 43/2500
+		wantTotalRat string
+	}{
+		{
+			query:         "claude-sonnet-5-6",
+			wantCanonical: "claude-sonnet-5-6",
+			wantInput:     "2",
+			wantOutput:    "10",
+			wantCacheRead: "0.1",
+			wantCW5m:      "2.5",
+			wantCW1h:      "4",
+			wantTotalRat:  "43/5000",
+		},
+		{
+			query:         "claude-sonnet-5.6",
+			wantCanonical: "claude-sonnet-5-6",
+			wantInput:     "2",
+			wantOutput:    "10",
+			wantCacheRead: "0.1",
+			wantCW5m:      "2.5",
+			wantCW1h:      "4",
+			wantTotalRat:  "43/5000",
+		},
+		{
+			query:         "anthropic/claude-sonnet-5-6",
+			wantCanonical: "claude-sonnet-5-6",
+			wantInput:     "2",
+			wantOutput:    "10",
+			wantCacheRead: "0.1",
+			wantCW5m:      "2.5",
+			wantCW1h:      "4",
+			wantTotalRat:  "43/5000",
+		},
+		{
+			query:         "claude-sonnet-5-6[1m]",
+			wantCanonical: "claude-sonnet-5-6",
+			wantInput:     "2",
+			wantOutput:    "10",
+			wantCacheRead: "0.1",
+			wantCW5m:      "2.5",
+			wantCW1h:      "4",
+			wantTotalRat:  "43/5000",
+		},
+		{
+			query:         "claude-opus-5-6",
+			wantCanonical: "claude-opus-5-6",
+			wantInput:     "4",
+			wantOutput:    "20",
+			wantCacheRead: "0.2",
+			wantCW5m:      "5",
+			wantCW1h:      "8",
+			wantTotalRat:  "43/2500",
+		},
+		{
+			query:         "claude-opus-5.6",
+			wantCanonical: "claude-opus-5-6",
+			wantInput:     "4",
+			wantOutput:    "20",
+			wantCacheRead: "0.2",
+			wantCW5m:      "5",
+			wantCW1h:      "8",
+			wantTotalRat:  "43/2500",
+		},
+		{
+			query:         "anthropic/claude-opus-5-6",
+			wantCanonical: "claude-opus-5-6",
+			wantInput:     "4",
+			wantOutput:    "20",
+			wantCacheRead: "0.2",
+			wantCW5m:      "5",
+			wantCW1h:      "8",
+			wantTotalRat:  "43/2500",
+		},
+		{
+			query:         "claude-opus-5-6[1m]",
+			wantCanonical: "claude-opus-5-6",
+			wantInput:     "4",
+			wantOutput:    "20",
+			wantCacheRead: "0.2",
+			wantCW5m:      "5",
+			wantCW1h:      "8",
+			wantTotalRat:  "43/2500",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.query, func(t *testing.T) {
+			lr := res.Lookup(LookupRequest{Model: tc.query, At: at})
+			if lr.Status != LookupStatusMatched || lr.Row == nil {
+				t.Fatalf("Lookup(%q) = (%s, %v), want matched", tc.query, lr.Status, lr.Row)
+			}
+			if lr.CanonicalModel != tc.wantCanonical {
+				t.Errorf("CanonicalModel = %q, want %q", lr.CanonicalModel, tc.wantCanonical)
+			}
+			if lr.Row.InputPer1M != tc.wantInput || lr.Row.OutputPer1M != tc.wantOutput {
+				t.Errorf("InputPer1M/OutputPer1M = (%q, %q), want (%q, %q)", lr.Row.InputPer1M, lr.Row.OutputPer1M, tc.wantInput, tc.wantOutput)
+			}
+			if lr.Row.CacheReadPer1M == nil || *lr.Row.CacheReadPer1M != tc.wantCacheRead {
+				t.Errorf("CacheReadPer1M = %v, want %q", lr.Row.CacheReadPer1M, tc.wantCacheRead)
+			}
+			if lr.Row.CacheWrite5mPer1M == nil || *lr.Row.CacheWrite5mPer1M != tc.wantCW5m {
+				t.Errorf("CacheWrite5mPer1M = %v, want %q", lr.Row.CacheWrite5mPer1M, tc.wantCW5m)
+			}
+			if lr.Row.CacheWrite1hPer1M == nil || *lr.Row.CacheWrite1hPer1M != tc.wantCW1h {
+				t.Errorf("CacheWrite1hPer1M = %v, want %q", lr.Row.CacheWrite1hPer1M, tc.wantCW1h)
 			}
 
-			// Without provider-reported cost: explicitly unpriced (nil, never zero).
-			unpriced := res.Price(UsageInput{
-				Model:   model,
-				EventTS: at,
-				Input:   int64Ptr(1000),
-				Output:  int64Ptr(500),
+			priced := res.Price(UsageInput{
+				Model:        tc.query,
+				EventTS:      at,
+				Input:        int64Ptr(1000),
+				Output:       int64Ptr(500),
+				CacheRead:    int64Ptr(2000),
+				CacheWrite:   int64Ptr(500),
+				CacheWrite1h: int64Ptr(100),
 			})
-			if unpriced.CostSource != CostSourceUnpriced {
-				t.Errorf("CostSource = %s, want unpriced", unpriced.CostSource)
+			if priced.CostSource != CostSourceCatalog {
+				t.Fatalf("CostSource = %s (reason=%q), want catalog", priced.CostSource, priced.UnpricedReason)
 			}
-			if unpriced.TotalCostUSD != nil {
-				t.Errorf("TotalCostUSD = %v, want nil", unpriced.TotalCostUSD)
+			if priced.TotalCostUSD == nil || priced.TotalCostUSD.RatString() != tc.wantTotalRat {
+				t.Errorf("TotalCostUSD = %v, want %s", priced.TotalCostUSD, tc.wantTotalRat)
 			}
-			if unpriced.UnpricedTokens != 1500 {
-				t.Errorf("UnpricedTokens = %d, want 1500", unpriced.UnpricedTokens)
-			}
-
-			// With provider-reported USD cost: falls back to reported cost cleanly.
-			reportedMicros := int64(12500) // $0.0125
-			reported := res.Price(UsageInput{
-				Model:                model,
-				EventTS:              at,
-				Input:                int64Ptr(1000),
-				Output:               int64Ptr(500),
-				ReportedCostMicros:   &reportedMicros,
-				ReportedCostCurrency: "USD",
-			})
-			if reported.CostSource != CostSourceReported {
-				t.Errorf("CostSource = %s, want reported", reported.CostSource)
-			}
-			if reported.TotalCostUSD == nil || reported.TotalCostUSD.RatString() != "1/80" {
-				t.Errorf("TotalCostUSD = %v, want 1/80 ($0.0125)", reported.TotalCostUSD)
+			if priced.UnpricedTokens != 0 {
+				t.Errorf("UnpricedTokens = %d, want 0", priced.UnpricedTokens)
 			}
 		})
+	}
+}
+
+func TestDefaultResolver_UnknownModelUnpricedNil(t *testing.T) {
+	res, err := NewDefaultResolver()
+	if err != nil {
+		t.Fatalf("NewDefaultResolver: %v", err)
+	}
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	const model = "claude-unknown-99-9"
+	lr := res.Lookup(LookupRequest{Model: model, At: at})
+	if lr.Status != LookupStatusNotFound {
+		t.Fatalf("Lookup(%q) = %s, want not_found", model, lr.Status)
+	}
+
+	// Without provider-reported cost: explicitly unpriced (nil, never zero).
+	unpriced := res.Price(UsageInput{
+		Model:   model,
+		EventTS: at,
+		Input:   int64Ptr(1000),
+		Output:  int64Ptr(500),
+	})
+	if unpriced.CostSource != CostSourceUnpriced {
+		t.Errorf("CostSource = %s, want unpriced", unpriced.CostSource)
+	}
+	if unpriced.TotalCostUSD != nil {
+		t.Errorf("TotalCostUSD = %v, want nil", unpriced.TotalCostUSD)
+	}
+	if unpriced.UnpricedTokens != 1500 {
+		t.Errorf("UnpricedTokens = %d, want 1500", unpriced.UnpricedTokens)
+	}
+
+	// With provider-reported USD cost: falls back to reported cost cleanly.
+	reportedMicros := int64(12500) // $0.0125
+	reported := res.Price(UsageInput{
+		Model:                model,
+		EventTS:              at,
+		Input:                int64Ptr(1000),
+		Output:               int64Ptr(500),
+		ReportedCostMicros:   &reportedMicros,
+		ReportedCostCurrency: "USD",
+	})
+	if reported.CostSource != CostSourceReported {
+		t.Errorf("CostSource = %s, want reported", reported.CostSource)
+	}
+	if reported.TotalCostUSD == nil || reported.TotalCostUSD.RatString() != "1/80" {
+		t.Errorf("TotalCostUSD = %v, want 1/80 ($0.0125)", reported.TotalCostUSD)
 	}
 }
