@@ -417,17 +417,21 @@ func assertReadyFailure(t *testing.T, cmd *exec.Cmd, sc *startedCmd, err, want e
 	}
 }
 
+// stubHangGuard only stops a hung stub test. It is generous because a -race
+// child can take several seconds to start on a contended host.
+const stubHangGuard = 30 * time.Second
+
 func TestStartCaptureCmdEarlyEOF(t *testing.T) {
 	t.Parallel()
 	cmd := readyStubCmd(t, "eof")
-	sc, err := startCaptureCmd(cmd, time.After(readyBound), nil)
+	sc, err := startCaptureCmd(cmd, time.After(stubHangGuard), nil)
 	assertReadyFailure(t, cmd, sc, err, errReadyEOF)
 }
 
 func TestStartCaptureCmdMalformedReadiness(t *testing.T) {
 	t.Parallel()
 	cmd := readyStubCmd(t, "malformed")
-	sc, err := startCaptureCmd(cmd, time.After(readyBound), nil)
+	sc, err := startCaptureCmd(cmd, time.After(stubHangGuard), nil)
 	assertReadyFailure(t, cmd, sc, err, errReadyMalformed)
 }
 
@@ -451,7 +455,7 @@ func TestStartCaptureCmdTimeoutWithConcurrentStderr(t *testing.T) {
 	go func() {
 		select {
 		case <-tap.wrote:
-		case <-time.After(readyBound):
+		case <-time.After(stubHangGuard):
 		}
 		deadline <- time.Now()
 	}()
@@ -462,7 +466,7 @@ func TestStartCaptureCmdTimeoutWithConcurrentStderr(t *testing.T) {
 func TestStartCaptureCmdReady(t *testing.T) {
 	t.Parallel()
 	cmd := readyStubCmd(t, "ready")
-	sc, err := startCaptureCmd(cmd, time.After(readyBound), nil)
+	sc, err := startCaptureCmd(cmd, time.After(stubHangGuard), nil)
 	if err != nil {
 		t.Fatalf("startCaptureCmd: %v", err)
 	}
