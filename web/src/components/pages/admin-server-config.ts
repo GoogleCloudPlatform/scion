@@ -7460,7 +7460,9 @@ export class ScionPageAdminServerConfig extends LitElement {
   renderMCPSection() {
     const mcpServerFlagOn = isFeatureEnabled(MCP_SERVER_FLAG);
     const oauthVisible = mcpServerFlagOn && isFeatureEnabled(MCP_OAUTH_FLAG);
-    const oauthReadOnly = this.readOnlyReason('server.mcp.oauth.static_clients') !== null;
+    const oauthReadOnly = oauthVisible
+      ? this.readOnlyReason('server.mcp.oauth.static_clients') !== null
+      : true;
 
     return html`
       <div class="section" data-section-id="hub.mcp">
