@@ -1593,51 +1593,57 @@ func TestTriggerDeps_P2d_LiveAdapterAndZeroAllocs(t *testing.T) {
 	}), "zero-alloc P2d triggerDeps methods must allocate 0 bytes")
 
 	// Forwarder allocation parity: *Server forwarder adds 0 allocations over triggerService.
-	directHandleAllocs := testing.AllocsPerRun(100, func() {
-		srv.triggerSvc().HandleTriggers(wDiscard, reqNoIdent, "proj-1", "")
-	})
-	fwdHandleAllocs := testing.AllocsPerRun(100, func() {
-		srv.handleTriggers(wDiscard, reqNoIdent, "proj-1", "")
-	})
-	assert.Equal(t, directHandleAllocs, fwdHandleAllocs, "Server.handleTriggers forwarder must add 0 allocations")
+	// Skip exact allocation parity under -race: these uninitialized-Server calls write
+	// 500 responses via apierr.InternalError (log/slog + encoding/json), whose internal
+	// sync.Pools randomly drop items under the race detector, making per-run allocation
+	// counts non-deterministic.
+	if !raceEnabled {
+		directHandleAllocs := testing.AllocsPerRun(100, func() {
+			srv.triggerSvc().HandleTriggers(wDiscard, reqNoIdent, "proj-1", "")
+		})
+		fwdHandleAllocs := testing.AllocsPerRun(100, func() {
+			srv.handleTriggers(wDiscard, reqNoIdent, "proj-1", "")
+		})
+		assert.Equal(t, directHandleAllocs, fwdHandleAllocs, "Server.handleTriggers forwarder must add 0 allocations")
 
-	directCreateAllocs := testing.AllocsPerRun(100, func() {
-		_, _ = srv.triggerSvc().CreateTriggerCore(wDiscard, reqNoIdent, "proj-1", &CreateTriggerRequest{}, nil, nil)
-	})
-	fwdCreateAllocs := testing.AllocsPerRun(100, func() {
-		_, _ = srv.createTriggerCore(wDiscard, reqNoIdent, "proj-1", &CreateTriggerRequest{}, nil, nil)
-	})
-	assert.Equal(t, directCreateAllocs, fwdCreateAllocs, "Server.createTriggerCore forwarder must add 0 allocations")
+		directCreateAllocs := testing.AllocsPerRun(100, func() {
+			_, _ = srv.triggerSvc().CreateTriggerCore(wDiscard, reqNoIdent, "proj-1", &CreateTriggerRequest{}, nil, nil)
+		})
+		fwdCreateAllocs := testing.AllocsPerRun(100, func() {
+			_, _ = srv.createTriggerCore(wDiscard, reqNoIdent, "proj-1", &CreateTriggerRequest{}, nil, nil)
+		})
+		assert.Equal(t, directCreateAllocs, fwdCreateAllocs, "Server.createTriggerCore forwarder must add 0 allocations")
 
-	directUpdateAllocs := testing.AllocsPerRun(100, func() {
-		_, _ = srv.triggerSvc().UpdateTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, &UpdateTriggerRequest{}, 1, nil)
-	})
-	fwdUpdateAllocs := testing.AllocsPerRun(100, func() {
-		_, _ = srv.updateTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, &UpdateTriggerRequest{}, 1, nil)
-	})
-	assert.Equal(t, directUpdateAllocs, fwdUpdateAllocs, "Server.updateTriggerCore forwarder must add 0 allocations")
+		directUpdateAllocs := testing.AllocsPerRun(100, func() {
+			_, _ = srv.triggerSvc().UpdateTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, &UpdateTriggerRequest{}, 1, nil)
+		})
+		fwdUpdateAllocs := testing.AllocsPerRun(100, func() {
+			_, _ = srv.updateTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, &UpdateTriggerRequest{}, 1, nil)
+		})
+		assert.Equal(t, directUpdateAllocs, fwdUpdateAllocs, "Server.updateTriggerCore forwarder must add 0 allocations")
 
-	directPauseAllocs := testing.AllocsPerRun(100, func() {
-		_, _ = srv.triggerSvc().PauseTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
-	})
-	fwdPauseAllocs := testing.AllocsPerRun(100, func() {
-		_, _ = srv.pauseTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
-	})
-	assert.Equal(t, directPauseAllocs, fwdPauseAllocs, "Server.pauseTriggerCore forwarder must add 0 allocations")
+		directPauseAllocs := testing.AllocsPerRun(100, func() {
+			_, _ = srv.triggerSvc().PauseTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+		})
+		fwdPauseAllocs := testing.AllocsPerRun(100, func() {
+			_, _ = srv.pauseTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+		})
+		assert.Equal(t, directPauseAllocs, fwdPauseAllocs, "Server.pauseTriggerCore forwarder must add 0 allocations")
 
-	directResumeAllocs := testing.AllocsPerRun(100, func() {
-		_, _ = srv.triggerSvc().ResumeTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
-	})
-	fwdResumeAllocs := testing.AllocsPerRun(100, func() {
-		_, _ = srv.resumeTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
-	})
-	assert.Equal(t, directResumeAllocs, fwdResumeAllocs, "Server.resumeTriggerCore forwarder must add 0 allocations")
+		directResumeAllocs := testing.AllocsPerRun(100, func() {
+			_, _ = srv.triggerSvc().ResumeTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+		})
+		fwdResumeAllocs := testing.AllocsPerRun(100, func() {
+			_, _ = srv.resumeTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+		})
+		assert.Equal(t, directResumeAllocs, fwdResumeAllocs, "Server.resumeTriggerCore forwarder must add 0 allocations")
 
-	directDeleteAllocs := testing.AllocsPerRun(100, func() {
-		_ = srv.triggerSvc().DeleteTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
-	})
-	fwdDeleteAllocs := testing.AllocsPerRun(100, func() {
-		_ = srv.deleteTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
-	})
-	assert.Equal(t, directDeleteAllocs, fwdDeleteAllocs, "Server.deleteTriggerCore forwarder must add 0 allocations")
+		directDeleteAllocs := testing.AllocsPerRun(100, func() {
+			_ = srv.triggerSvc().DeleteTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+		})
+		fwdDeleteAllocs := testing.AllocsPerRun(100, func() {
+			_ = srv.deleteTriggerCore(wDiscard, reqNoIdent, "proj-1", sampleTrigger, 1, nil)
+		})
+		assert.Equal(t, directDeleteAllocs, fwdDeleteAllocs, "Server.deleteTriggerCore forwarder must add 0 allocations")
+	}
 }
