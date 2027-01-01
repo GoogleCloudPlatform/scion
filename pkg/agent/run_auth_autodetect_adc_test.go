@@ -20,6 +20,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"gopkg.in/yaml.v3"
 
 	harnessesEmbed "github.com/GoogleCloudPlatform/scion/harnesses"
@@ -113,6 +114,144 @@ func TestAutoDetectAuthSelectedType_AntigravityKeepsVertexFileCredential(t *test
 	autoDetectAuthSelectedType(auth, embeddedHarnessAuthMeta(t, "antigravity"), opts)
 	if auth.SelectedType != "vertex-ai" {
 		t.Errorf("SelectedType = %q, want %q", auth.SelectedType, "vertex-ai")
+	}
+}
+
+// TestAntigravityOAuthTokenAutoDetectAndFilter exercises the full broker auth
+// resolution and secret-filtering seam for Antigravity:
+//   - when only the AGY_TOKEN file is present (or oauth-token is explicitly
+//     selected), oauth-token is resolved and AGY_TOKEN is kept;
+//   - when an AGY_TOKEN file is paired with ADC or GCP signals (gcloud-adc,
+//     GOOGLE_CLOUD_PROJECT, or assigned/passthrough GCP metadata), vertex-ai
+//     is auto-selected and AGY_TOKEN is withheld by the auth-file filter.
+func TestAntigravityOAuthTokenAutoDetectAndFilter(t *testing.T) {
+	data, err := fs.ReadFile(harnessesEmbed.FS, "antigravity/config.yaml")
+	if err != nil {
+		t.Fatalf("read antigravity/config.yaml: %v", err)
+	}
+	entry, err := config.ParseHarnessConfigYAML(data)
+	if err != nil || entry.Auth == nil {
+		t.Fatalf("parse antigravity/config.yaml: %v", err)
+	}
+	h, err := harness.NewContainerScriptHarness(t.TempDir(), entry)
+	if err != nil {
+		t.Fatalf("NewContainerScriptHarness: %v", err)
+	}
+	configKeys := configAuthEnvKeySet(entry.Auth)
+
+	agySecret := api.ResolvedSecret{
+		Name:   "AGY_TOKEN",
+		Type:   "file",
+		Target: "~/.gemini/antigravity-cli/antigravity-oauth-token",
+		Value:  `{"refresh_token":"placeholder-refresh-token"}`,
+	}
+	adcSecret := api.ResolvedSecret{
+		Name:   "gcloud-adc",
+		Type:   "file",
+		Target: "~/.config/gcloud/application_default_credentials.json",
+		Value:  `{"type":"authorized_user"}`,
+	}
+
+	cases := []struct {
+		name         string
+		harnessAuth  string
+		env          map[string]string
+		secrets      []api.ResolvedSecret
+		wantSelected string
+		wantAGYKept  bool
+		wantADCKept  bool
+	}{
+		{
+			name:         "AGY_TOKEN only selects oauth-token and keeps AGY_TOKEN",
+			secrets:      []api.ResolvedSecret{agySecret},
+			wantSelected: "oauth-token",
+			wantAGYKept:  true,
+		},
+		{
+			name:         "AGY_TOKEN plus gcloud-adc selects vertex-ai and withholds AGY_TOKEN",
+			env:          map[string]string{"GOOGLE_CLOUD_PROJECT": "proj", "GOOGLE_CLOUD_LOCATION": "global"},
+			secrets:      []api.ResolvedSecret{agySecret, adcSecret},
+			wantSelected: "vertex-ai",
+			wantAGYKept:  false,
+			wantADCKept:  true,
+		},
+		{
+			name:         "AGY_TOKEN plus gcloud-adc without project env selects vertex-ai and withholds AGY_TOKEN",
+			secrets:      []api.ResolvedSecret{agySecret, adcSecret},
+			wantSelected: "vertex-ai",
+			wantAGYKept:  false,
+			wantADCKept:  true,
+		},
+		{
+			name:         "AGY_TOKEN plus GOOGLE_CLOUD_PROJECT selects vertex-ai and withholds AGY_TOKEN",
+			env:          map[string]string{"GOOGLE_CLOUD_PROJECT": "proj", "GOOGLE_CLOUD_LOCATION": "global"},
+			secrets:      []api.ResolvedSecret{agySecret},
+			wantSelected: "vertex-ai",
+			wantAGYKept:  false,
+		},
+		{
+			name:         "AGY_TOKEN plus assigned GCP SA selects vertex-ai and withholds AGY_TOKEN",
+			env:          map[string]string{"SCION_METADATA_MODE": "assign"},
+			secrets:      []api.ResolvedSecret{agySecret},
+			wantSelected: "vertex-ai",
+			wantAGYKept:  false,
+		},
+		{
+			name:         "AGY_TOKEN plus passthrough GCP SA selects vertex-ai and withholds AGY_TOKEN",
+			env:          map[string]string{"SCION_METADATA_MODE": "passthrough"},
+			secrets:      []api.ResolvedSecret{agySecret},
+			wantSelected: "vertex-ai",
+			wantAGYKept:  false,
+		},
+		{
+			name:         "explicit oauth-token with GCP signals keeps AGY_TOKEN",
+			harnessAuth:  "oauth-token",
+			env:          map[string]string{"SCION_METADATA_MODE": "assign", "GOOGLE_CLOUD_PROJECT": "proj"},
+			secrets:      []api.ResolvedSecret{agySecret},
+			wantSelected: "oauth-token",
+			wantAGYKept:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := &api.StartOptions{
+				BrokerMode:      true,
+				HarnessAuth:     tc.harnessAuth,
+				Env:             tc.env,
+				ResolvedSecrets: append([]api.ResolvedSecret(nil), tc.secrets...),
+			}
+			auth := harness.GatherAuthWithEnv(tc.env, false, entry.Auth)
+			harness.OverlayFileSecrets(&auth, opts.ResolvedSecrets, entry.Auth)
+			if tc.harnessAuth != "" {
+				auth.SelectedType = tc.harnessAuth
+			}
+			autoDetectAuthSelectedType(&auth, entry.Auth, opts)
+
+			if auth.SelectedType != tc.wantSelected {
+				t.Fatalf("SelectedType = %q, want %q", auth.SelectedType, tc.wantSelected)
+			}
+
+			resolved, err := h.ResolveAuth(auth)
+			if err != nil {
+				t.Fatalf("ResolveAuth: %v", err)
+			}
+			if got := resolved.EnvVars["SCION_HARNESS_SELECTED_AUTH"]; got != tc.wantSelected {
+				t.Errorf("SCION_HARNESS_SELECTED_AUTH = %q, want %q", got, tc.wantSelected)
+			}
+
+			filtered := filterResolvedSecretsForResolvedAuth(opts.ResolvedSecrets, resolved, configKeys)
+			gotNames := make(map[string]bool, len(filtered))
+			for _, s := range filtered {
+				gotNames[s.Name] = true
+			}
+			if gotNames["AGY_TOKEN"] != tc.wantAGYKept {
+				t.Errorf("AGY_TOKEN kept = %t, want %t (filtered=%+v)", gotNames["AGY_TOKEN"], tc.wantAGYKept, filtered)
+			}
+			if gotNames["gcloud-adc"] != tc.wantADCKept {
+				t.Errorf("gcloud-adc kept = %t, want %t (filtered=%+v)", gotNames["gcloud-adc"], tc.wantADCKept, filtered)
+			}
+		})
 	}
 }
 

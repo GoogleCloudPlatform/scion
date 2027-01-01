@@ -102,6 +102,30 @@ func TestAutoDetectAuthType_BedrockBeatsAuthFileAndVertexFile(t *testing.T) {
 	})
 }
 
+// TestAutoDetectAuthType_AntigravityVertexAIBeatsOAuthTokenFile pins that for
+// antigravity (default_type oauth-token, whose provisioner ranks vertex-ai
+// first), an AGY_TOKEN file secret yields to vertex-ai whenever ADC or GCP
+// signals are present (gcloud-adc file, GOOGLE_CLOUD_PROJECT env, or an
+// assigned GCP service account), while still selecting oauth-token when no
+// vertex-ai signal is present (alone or alongside GEMINI_API_KEY).
+func TestAutoDetectAuthType_AntigravityVertexAIBeatsOAuthTokenFile(t *testing.T) {
+	runAutodetectCases(t, []autodetectCase{
+		// AGY_TOKEN file paired with each vertex-ai signal -> vertex-ai.
+		{"antigravity", []string{"AGY_TOKEN", "gcloud-adc"}, nil, false, "vertex-ai"},
+		{"antigravity", []string{"AGY_TOKEN", "gcloud-adc"}, []string{"GOOGLE_CLOUD_PROJECT"}, false, "vertex-ai"},
+		{"antigravity", []string{"AGY_TOKEN"}, []string{"GOOGLE_CLOUD_PROJECT"}, false, "vertex-ai"},
+		{"antigravity", []string{"AGY_TOKEN"}, []string{"GOOGLE_CLOUD_PROJECT", "GEMINI_API_KEY"}, false, "vertex-ai"},
+		{"antigravity", []string{"AGY_TOKEN"}, nil, true, "vertex-ai"},
+		{"antigravity", []string{"AGY_TOKEN"}, []string{"GOOGLE_CLOUD_PROJECT"}, true, "vertex-ai"},
+		// AGY_TOKEN file without vertex-ai signals -> oauth-token.
+		{"antigravity", []string{"AGY_TOKEN"}, nil, false, "oauth-token"},
+		{"antigravity", []string{"AGY_TOKEN"}, []string{"GEMINI_API_KEY"}, false, "oauth-token"},
+		// gcloud-adc file with AGY_TOKEN env -> vertex-ai; AGY_TOKEN env with SA -> oauth-token.
+		{"antigravity", []string{"gcloud-adc"}, []string{"AGY_TOKEN"}, false, "vertex-ai"},
+		{"antigravity", nil, []string{"AGY_TOKEN"}, true, "oauth-token"},
+	})
+}
+
 // TestAutoDetectAuthType_OtherFileEnvPairsUnchanged pins that ptone/scion#4559
 // changes nothing beyond the API key over gcloud-adc pair: every other file
 // credential still wins over an env credential.
@@ -163,10 +187,11 @@ func TestAutoDetectAuthType_APIKeyOverVertexFileNeedsAPIKeyDefault(t *testing.T)
 // ranks api-key above vertex-ai before adding it to the expected set.
 func TestAutoDetectAuthType_APIKeyOverVertexFileFiresOnlyForKnownHarnesses(t *testing.T) {
 	expected := map[string]bool{
-		"claude":     true,
-		"gemini-cli": true,
-		"grok-build": true,
-		"hermes":     true,
+		"antigravity": true, // vertex-ai env (GOOGLE_CLOUD_PROJECT) beats AGY_TOKEN file (ptone/scion#13438)
+		"claude":      true,
+		"gemini-cli":  true,
+		"grok-build":  true,
+		"hermes":      true,
 	}
 
 	entries, err := fs.ReadDir(harnessesEmbed.FS, ".")

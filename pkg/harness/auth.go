@@ -589,7 +589,7 @@ func DetectAuthTypeFromGCPIdentityFromConfig(authMeta *config.HarnessAuthMetadat
 // stops resolution there. The GCP-identity leg only runs when neither leg
 // found any autodetect-relevant key at all.
 //
-// The file leg normally wins over the env leg, with two exceptions:
+// The file leg normally wins over the env leg, with three exceptions:
 //   - (ptone/scion#4559) when the harness's default_type is api-key, the file
 //     leg resolves to vertex-ai (a gcloud-adc file credential) and the env leg
 //     resolves to api-key, the API key wins. This matches the provisioners of
@@ -601,6 +601,12 @@ func DetectAuthTypeFromGCPIdentityFromConfig(authMeta *config.HarnessAuthMetadat
 //     Claude's provision.py (api-key > bedrock > oauth-token > auth-file >
 //     vertex-ai) so workstations with ~/.claude/.credentials.json or gcloud
 //     ADC do not shadow an explicit Bedrock token in the environment.
+//   - (ptone/scion#13438) when the harness's default_type is oauth-token and
+//     the file leg resolves to oauth-token (e.g. antigravity's AGY_TOKEN file),
+//     any vertex-ai signal (gcloud-adc file, GOOGLE_CLOUD_PROJECT env, or an
+//     assigned/passthrough GCP service account) wins. This matches
+//     antigravity's provision.py (vertex-ai > oauth-token > api-key) so an
+//     ambient or stale AGY_TOKEN file does not preempt Vertex AI ADC auth.
 //
 // Returns "" only when no file secret, env var, or GCP identity signal
 // resolves anything — callers should apply their own default-type fallback
@@ -620,6 +626,13 @@ func AutoDetectAuthType(authMeta *config.HarnessAuthMetadata, fileSecretNames, e
 		}
 		if envType == "bedrock" && (fileType == "vertex-ai" || fileType == "auth-file") {
 			return envType
+		}
+		if fileType == "oauth-token" && authMeta.DefaultType == "oauth-token" {
+			if hasAutodetectType(authMeta.Autodetect.Files, fileSecretNames, "vertex-ai") ||
+				hasAutodetectType(authMeta.Autodetect.Env, envKeys, "vertex-ai") ||
+				DetectAuthTypeFromGCPIdentityFromConfig(authMeta, gcpSAAssigned) == "vertex-ai" {
+				return "vertex-ai"
+			}
 		}
 		return fileType
 	}
@@ -776,6 +789,20 @@ func resolveAutodetectLeg(defaultType string, autodetect map[string]string, pres
 func hasAutodetectCandidate(autodetect map[string]string, presentKeys map[string]struct{}) bool {
 	for key, authType := range autodetect {
 		if authType == "" {
+			continue
+		}
+		if _, ok := presentKeys[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAutodetectType reports whether any key in presentKeys maps to wantType
+// in the given autodetect table.
+func hasAutodetectType(autodetect map[string]string, presentKeys map[string]struct{}, wantType string) bool {
+	for key, authType := range autodetect {
+		if authType != wantType {
 			continue
 		}
 		if _, ok := presentKeys[key]; ok {
