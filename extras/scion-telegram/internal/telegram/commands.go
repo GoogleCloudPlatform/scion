@@ -1206,7 +1206,7 @@ func (c *httpHubClient) signRequest(req *http.Request) error {
 func activityEmoji(activity string) string {
 	switch strings.ToLower(activity) {
 	case "initializing":
-		return "🚀"
+		return "🔌"
 	case "idle":
 		return "💤"
 	case "executing":
@@ -1219,6 +1219,8 @@ func activityEmoji(activity string) string {
 		return "✅"
 	case "error":
 		return "❌"
+	case "quota_exhausted":
+		return "🪫"
 	case "stalled":
 		return "⏳"
 	default:
