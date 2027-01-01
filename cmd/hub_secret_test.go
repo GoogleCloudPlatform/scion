@@ -594,6 +594,7 @@ func newHubSecretUpdateTestCmd() *cobra.Command {
 	c.Flags().String("type", "", "")
 	c.Flags().String("target", "", "")
 	c.Flags().Bool("allow-progeny", false, "")
+	c.Flags().Bool("allow-auth-refresh", false, "")
 	return c
 }
 

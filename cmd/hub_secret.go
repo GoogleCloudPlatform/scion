@@ -229,6 +229,7 @@ func init() {
 	hubSecretUpdateCmd.Flags().String("type", "", "Secret type: environment, file, on_demand")
 	hubSecretUpdateCmd.Flags().String("target", "", "Projection target (env var name or file path; not supported for on_demand)")
 	hubSecretUpdateCmd.Flags().Bool("allow-progeny", false, "Allow creator's progeny agents to access this secret (user scope only)")
+	hubSecretUpdateCmd.Flags().Bool("allow-auth-refresh", false, "Allow eligible agents to refresh this file secret via key-scoped CAS write-back")
 }
 
 // resolveSecretScope determines the scope and scopeID based on flags.
@@ -705,8 +706,9 @@ func secretUpdateArgs(cmd *cobra.Command, args []string) error {
 
 	// Check that at least one metadata flag is provided
 	if !cmd.Flags().Changed("description") && !cmd.Flags().Changed("injection-mode") &&
-		!cmd.Flags().Changed("type") && !cmd.Flags().Changed("target") && !cmd.Flags().Changed("allow-progeny") {
-		return fmt.Errorf("at least one metadata flag must be provided (--description, --injection-mode, --type, --target, --allow-progeny)")
+		!cmd.Flags().Changed("type") && !cmd.Flags().Changed("target") &&
+		!cmd.Flags().Changed("allow-progeny") && !cmd.Flags().Changed("allow-auth-refresh") {
+		return fmt.Errorf("at least one metadata flag must be provided (--description, --injection-mode, --type, --target, --allow-progeny, --allow-auth-refresh)")
 	}
 
 	// Validate injection-mode if provided
@@ -745,6 +747,7 @@ func runSecretUpdate(cmd *cobra.Command, args []string) error {
 	typeChanged := cmd.Flags().Changed("type")
 	targetChanged := cmd.Flags().Changed("target")
 	progenyChanged := cmd.Flags().Changed("allow-progeny")
+	authRefreshChanged := cmd.Flags().Changed("allow-auth-refresh")
 	injectionMode, _ := cmd.Flags().GetString("injection-mode")
 	secretTypeVal, _ := cmd.Flags().GetString("type")
 
@@ -776,6 +779,10 @@ func runSecretUpdate(cmd *cobra.Command, args []string) error {
 	if progenyChanged {
 		progeny, _ := cmd.Flags().GetBool("allow-progeny")
 		req.AllowProgeny = &progeny
+	}
+	if authRefreshChanged {
+		allowAuthRefresh, _ := cmd.Flags().GetBool("allow-auth-refresh")
+		req.AllowAuthRefresh = &allowAuthRefresh
 	}
 
 	secret, err := client.Secrets().UpdateMeta(ctx, key, req)

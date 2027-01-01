@@ -511,6 +511,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.IdleSuspend:                          testAdminPolicyDeny,
 	experiments.SessionStartStallDetection:           testAdminPolicyDeny,
 	experiments.PreserveRefreshedAuthOnResume:        testAdminPolicyDeny,
+	experiments.AuthSecretRefreshWriteback:           testAdminPolicyDeny,
 	experiments.NativeSuspend:                        testAdminPolicyDeny,
 	experiments.SubstrateSnapshots:                   testAdminPolicyDeny,
 	experiments.ReincarnateHarnessSwitch:             testAdminPolicyDeny,

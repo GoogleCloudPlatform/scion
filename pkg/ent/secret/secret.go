@@ -35,6 +35,8 @@ const (
 	FieldInjectionMode = "injection_mode"
 	// FieldAllowProgeny holds the string denoting the allow_progeny field in the database.
 	FieldAllowProgeny = "allow_progeny"
+	// FieldAllowAuthRefresh holds the string denoting the allow_auth_refresh field in the database.
+	FieldAllowAuthRefresh = "allow_auth_refresh"
 	// FieldVersion holds the string denoting the version field in the database.
 	FieldVersion = "version"
 	// FieldCreatedBy holds the string denoting the created_by field in the database.
@@ -62,6 +64,7 @@ var Columns = []string{
 	FieldDescription,
 	FieldInjectionMode,
 	FieldAllowProgeny,
+	FieldAllowAuthRefresh,
 	FieldVersion,
 	FieldCreatedBy,
 	FieldUpdatedBy,
@@ -86,6 +89,8 @@ var (
 	ScopeValidator func(string) error
 	// DefaultAllowProgeny holds the default value on creation for the "allow_progeny" field.
 	DefaultAllowProgeny bool
+	// DefaultAllowAuthRefresh holds the default value on creation for the "allow_auth_refresh" field.
+	DefaultAllowAuthRefresh bool
 	// DefaultVersion holds the default value on creation for the "version" field.
 	DefaultVersion int
 	// DefaultCreated holds the default value on creation for the "created" field.
@@ -208,6 +213,11 @@ func ByInjectionMode(opts ...sql.OrderTermOption) OrderOption {
 // ByAllowProgeny orders the results by the allow_progeny field.
 func ByAllowProgeny(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAllowProgeny, opts...).ToFunc()
+}
+
+// ByAllowAuthRefresh orders the results by the allow_auth_refresh field.
+func ByAllowAuthRefresh(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAllowAuthRefresh, opts...).ToFunc()
 }
 
 // ByVersion orders the results by the version field.

@@ -66,6 +66,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactpacks"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authrefresh"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	hubbranding "github.com/GoogleCloudPlatform/scion/pkg/hub/branding"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/brokerbudget"
@@ -2307,15 +2308,16 @@ type RemoteCreateAgentRequest struct {
 
 // ResolvedSecret represents a secret resolved by the Hub for projection into an agent container.
 type ResolvedSecret struct {
-	Name            string    `json:"name"`                      // Secret key name
-	Type            string    `json:"type"`                      // environment, variable, file
-	Target          string    `json:"target"`                    // Projection target
-	Value           string    `json:"value"`                     // Decrypted secret value
-	Source          string    `json:"source"`                    // Scope that provided this secret
-	Ref             string    `json:"ref,omitempty"`             // External secret reference: for GCP Secret Manager the resource path "projects/123/secrets/name" (no "gcpsm:" prefix), which brokers mount as <ref>/versions/latest
-	UpdatedAt       time.Time `json:"updatedAt,omitzero"`        // Hub secret last-modified timestamp
-	Version         int       `json:"version,omitempty"`         // Hub secret version
-	PreserveIfNewer bool      `json:"preserveIfNewer,omitempty"` // Preserve newer valid in-container file on resume
+	Name             string    `json:"name"`                       // Secret key name
+	Type             string    `json:"type"`                       // environment, variable, file
+	Target           string    `json:"target"`                     // Projection target
+	Value            string    `json:"value"`                      // Decrypted secret value
+	Source           string    `json:"source"`                     // Scope that provided this secret
+	Ref              string    `json:"ref,omitempty"`              // External secret reference: for GCP Secret Manager the resource path "projects/123/secrets/name" (no "gcpsm:" prefix), which brokers mount as <ref>/versions/latest
+	UpdatedAt        time.Time `json:"updatedAt,omitzero"`         // Hub secret last-modified timestamp
+	Version          int       `json:"version,omitempty"`          // Hub secret version
+	PreserveIfNewer  bool      `json:"preserveIfNewer,omitempty"`  // Preserve newer valid in-container file on resume
+	RefreshWriteback bool      `json:"refreshWriteback,omitempty"` // Layer 2 key-scoped CAS auth-refresh write-back enabled
 }
 
 // RemoteAgentConfig contains agent configuration for remote creation.
@@ -3320,6 +3322,10 @@ type Server struct {
 	// oidcHandlers serves the OIDC endpoints over a live view of this
 	// server (deps_oidckeys.go); set in New before registerRoutes.
 	oidcHandlers *OIDCHandlers
+
+	// authRefreshHandler serves POST /api/v1/agents/{id}/auth-refresh/{key}
+	// (ptone/scion#13098, deps_authrefresh.go); set in New before registerRoutes.
+	authRefreshHandler *authrefresh.Handler
 
 	// pricingProvider caches the compiled pricing.Resolver built from embedded
 	// snapshots plus Hub DB overrides and aliases; pricingHandlers serves the
@@ -5431,6 +5437,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	}
 
 	srv.oidcHandlers = NewOIDCHandlers(oidcDeps{srv})
+	srv.authRefreshHandler = authrefresh.NewHandler(buildAuthRefreshDeps(srv))
 
 	srv.registerFireActions()
 	srv.registerRoutes()
@@ -6008,6 +6015,7 @@ func (s *Server) SetDispatcher(d AgentDispatcher) {
 		hd.SetAttachmentIssuer(s.attachmentDelivery())
 		hd.SetProjectSSHKeyEnabledProvider(func() bool { return s.experimentEnabled(experiments.ProjectSSHKey) })
 		hd.SetPreserveRefreshedAuthOnResumeEnabledProvider(func() bool { return s.experimentEnabled(experiments.PreserveRefreshedAuthOnResume) })
+		hd.SetAuthSecretRefreshWritebackEnabledProvider(func() bool { return s.experimentEnabled(experiments.AuthSecretRefreshWriteback) })
 		hd.SetApplicationsEnabledProvider(func() bool { return s.applicationsEnabled() })
 	}
 	s.mu.Lock()
@@ -7392,6 +7400,7 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	dispatcher.SetDispatchExperimentsProvider(s.dispatchExperiments)
 	dispatcher.SetAgentSecretsEnabledProvider(func() bool { return s.experimentEnabled(experiments.AgentSecrets) })
 	dispatcher.SetPreserveRefreshedAuthOnResumeEnabledProvider(func() bool { return s.experimentEnabled(experiments.PreserveRefreshedAuthOnResume) })
+	dispatcher.SetAuthSecretRefreshWritebackEnabledProvider(func() bool { return s.experimentEnabled(experiments.AuthSecretRefreshWriteback) })
 	dispatcher.SetProjectSSHKeyEnabledProvider(func() bool { return s.experimentEnabled(experiments.ProjectSSHKey) })
 	dispatcher.SetApplicationsEnabledProvider(func() bool { return s.applicationsEnabled() })
 	dispatcher.SetSCMMultiProviderEnabledProvider(func() bool { return s.experimentEnabled(experiments.SCMMultiProvider) })

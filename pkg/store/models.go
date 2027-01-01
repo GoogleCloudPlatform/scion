@@ -3871,10 +3871,11 @@ type Secret struct {
 	ScopeID string `json:"scopeId"` // ID of the scoped entity
 
 	// Metadata
-	Description   string `json:"description,omitempty"`   // Optional description
-	InjectionMode string `json:"injectionMode,omitempty"` // "always" or "as_needed" (default: as_needed)
-	AllowProgeny  bool   `json:"allowProgeny,omitempty"`  // Progeny access opt-in (user scope only)
-	Version       int    `json:"version"`                 // Incremented on each update
+	Description      string `json:"description,omitempty"`      // Optional description
+	InjectionMode    string `json:"injectionMode,omitempty"`    // "always" or "as_needed" (default: as_needed)
+	AllowProgeny     bool   `json:"allowProgeny,omitempty"`     // Progeny access opt-in (user scope only)
+	AllowAuthRefresh bool   `json:"allowAuthRefresh,omitempty"` // Layer 2 key-scoped CAS auth-refresh write-back opt-in (default: false)
+	Version          int    `json:"version"`                    // Incremented on each value update
 
 	// Timestamps
 	Created time.Time `json:"created"`
@@ -3888,12 +3889,13 @@ type Secret struct {
 // SecretMetaUpdate contains fields for a metadata-only secret update.
 // Only non-zero fields are applied. The encrypted value is never modified.
 type SecretMetaUpdate struct {
-	Description   *string // pointer: nil = no change, "" = clear
-	InjectionMode string  // "" = no change
-	SecretType    string  // "" = no change
-	Target        string  // "" = no change
-	AllowProgeny  *bool   // pointer: nil = no change
-	UpdatedBy     string
+	Description      *string // pointer: nil = no change, "" = clear
+	InjectionMode    string  // "" = no change
+	SecretType       string  // "" = no change
+	Target           string  // "" = no change
+	AllowProgeny     *bool   // pointer: nil = no change
+	AllowAuthRefresh *bool   // pointer: nil = no change
+	UpdatedBy        string
 }
 
 // SecretType constants define how a secret is projected into the agent container.

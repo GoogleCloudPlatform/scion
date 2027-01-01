@@ -1350,7 +1350,7 @@ func TestLocalBackend_UpdateMeta_NotFound(t *testing.T) {
 	}
 }
 
-func TestLocalBackend_UpdateMeta_VersionIncrement(t *testing.T) {
+func TestLocalBackend_UpdateMeta_VersionUnchanged(t *testing.T) {
 	backend, _ := createTestBackend(t)
 	ctx := context.Background()
 
@@ -1358,27 +1358,34 @@ func TestLocalBackend_UpdateMeta_VersionIncrement(t *testing.T) {
 	_, meta1, err := backend.Set(ctx, &SetSecretInput{
 		Name:       "VERSION_META",
 		Value:      "value",
-		SecretType: TypeEnvironment,
-		Scope:      ScopeUser,
-		ScopeID:    "user-1",
+		SecretType: TypeFile,
+		Target:     "~/.codex/auth.json",
+		Scope:      ScopeProject,
+		ScopeID:    "project-1",
 	})
 	if err != nil {
 		t.Fatalf("Set failed: %v", err)
 	}
 
-	// Update metadata
+	// Metadata-only update must leave Version unchanged so toggling description
+	// or allowAuthRefresh does not spuriously break Layer 2 CAS writes.
 	newDesc := "Updated"
+	allowRefresh := true
 	meta2, err := backend.UpdateMeta(ctx, &UpdateMetaInput{
-		Name:        "VERSION_META",
-		Scope:       ScopeUser,
-		ScopeID:     "user-1",
-		Description: &newDesc,
+		Name:             "VERSION_META",
+		Scope:            ScopeProject,
+		ScopeID:          "project-1",
+		Description:      &newDesc,
+		AllowAuthRefresh: &allowRefresh,
 	})
 	if err != nil {
 		t.Fatalf("UpdateMeta failed: %v", err)
 	}
-	if meta2.Version <= meta1.Version {
-		t.Errorf("expected version to increment: v1=%d, v2=%d", meta1.Version, meta2.Version)
+	if meta2.Version != meta1.Version {
+		t.Errorf("expected version to stay unchanged on metadata-only update: v1=%d, v2=%d", meta1.Version, meta2.Version)
+	}
+	if !meta2.AllowAuthRefresh {
+		t.Errorf("expected AllowAuthRefresh=true after UpdateMeta")
 	}
 }
 

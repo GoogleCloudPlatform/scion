@@ -174,14 +174,53 @@ func (b *LocalBackend) SetIfNotExists(ctx context.Context, input *SetSecretInput
 	return true, fromStoreSecretMeta(stored), nil
 }
 
+// SetIfVersion atomically replaces an existing secret's encrypted value only
+// when its stored Version equals expectedVersion. On mismatch it returns
+// *VersionConflictError (matching ErrVersionConflict) with the current version.
+func (b *LocalBackend) SetIfVersion(ctx context.Context, input *SetSecretInput, expectedVersion int) (*SecretMeta, error) {
+	encrypted, err := b.cipher.Encrypt(input.Value)
+	if err != nil {
+		return nil, fmt.Errorf("encrypting secret value: %w", err)
+	}
+
+	applied, err := b.store.UpdateSecretValueIfVersion(ctx, input.Name, input.Scope, input.ScopeID, expectedVersion, encrypted)
+	if err != nil {
+		return nil, err
+	}
+	if !applied {
+		cur, getErr := b.store.GetSecret(ctx, input.Name, input.Scope, input.ScopeID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		return nil, &VersionConflictError{CurrentVersion: cur.Version}
+	}
+
+	if input.UpdatedBy != "" {
+		// Record UpdatedBy without bumping Version (UpdateSecretMeta keeps Version unchanged).
+		if _, metaErr := b.store.UpdateSecretMeta(ctx, input.Name, input.Scope, input.ScopeID, &store.SecretMetaUpdate{
+			UpdatedBy: input.UpdatedBy,
+		}); metaErr != nil {
+			slog.Warn("local secret backend: failed to record updatedBy after SetIfVersion",
+				"name", input.Name, "scope", input.Scope, "error", metaErr)
+		}
+	}
+
+	stored, err := b.store.GetSecret(ctx, input.Name, input.Scope, input.ScopeID)
+	if err != nil {
+		return nil, err
+	}
+	return fromStoreSecretMeta(stored), nil
+}
+
 func (b *LocalBackend) UpdateMeta(ctx context.Context, input *UpdateMetaInput) (*SecretMeta, error) {
 	meta := &store.SecretMetaUpdate{
-		Description:   input.Description,
-		InjectionMode: input.InjectionMode,
-		SecretType:    input.SecretType,
-		Target:        input.Target,
-		AllowProgeny:  input.AllowProgeny,
-		UpdatedBy:     input.UpdatedBy,
+		Description:      input.Description,
+		InjectionMode:    input.InjectionMode,
+		SecretType:       input.SecretType,
+		Target:           input.Target,
+		AllowProgeny:     input.AllowProgeny,
+		AllowAuthRefresh: input.AllowAuthRefresh,
+		UpdatedBy:        input.UpdatedBy,
 	}
 	updated, err := b.store.UpdateSecretMeta(ctx, input.Name, input.Scope, input.ScopeID, meta)
 	if err != nil {
@@ -521,21 +560,22 @@ func toStoreFilter(f Filter) store.SecretFilter {
 // fromStoreSecretMeta converts a store.Secret to a SecretMeta.
 func fromStoreSecretMeta(s *store.Secret) *SecretMeta {
 	return &SecretMeta{
-		ID:            s.ID,
-		Name:          s.Key,
-		SecretType:    s.SecretType,
-		Target:        s.Target,
-		Scope:         s.Scope,
-		ScopeID:       s.ScopeID,
-		Description:   s.Description,
-		InjectionMode: s.InjectionMode,
-		SecretRef:     s.SecretRef,
-		AllowProgeny:  s.AllowProgeny,
-		Version:       s.Version,
-		Created:       s.Created,
-		Updated:       s.Updated,
-		CreatedBy:     s.CreatedBy,
-		UpdatedBy:     s.UpdatedBy,
+		ID:               s.ID,
+		Name:             s.Key,
+		SecretType:       s.SecretType,
+		Target:           s.Target,
+		Scope:            s.Scope,
+		ScopeID:          s.ScopeID,
+		Description:      s.Description,
+		InjectionMode:    s.InjectionMode,
+		SecretRef:        s.SecretRef,
+		AllowProgeny:     s.AllowProgeny,
+		AllowAuthRefresh: s.AllowAuthRefresh,
+		Version:          s.Version,
+		Created:          s.Created,
+		Updated:          s.Updated,
+		CreatedBy:        s.CreatedBy,
+		UpdatedBy:        s.UpdatedBy,
 	}
 }
 

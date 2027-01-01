@@ -75,8 +75,8 @@ func TestPatchSecret_ReturnsUpdatedMetadata(t *testing.T) {
 	if result.InjectionMode != "always" {
 		t.Errorf("expected injectionMode %q, got %q", "always", result.InjectionMode)
 	}
-	if result.Version < 2 {
-		t.Errorf("expected version >= 2 after PATCH, got %d", result.Version)
+	if result.Version != 1 {
+		t.Errorf("expected version unchanged (1) after metadata-only PATCH, got %d", result.Version)
 	}
 }
 
@@ -154,5 +154,56 @@ func TestPatchSecret_InvalidType(t *testing.T) {
 	rec = doRequest(t, srv, http.MethodPatch, "/api/v1/secrets/TYPE_CHECK_KEY", patchBody)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("PATCH with invalid type: expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestPatchSecret_AllowAuthRefresh verifies toggling allowAuthRefresh via PATCH:
+// accepted on file secrets (leaving Version unchanged) and rejected on env secrets.
+func TestPatchSecret_AllowAuthRefresh(t *testing.T) {
+	srv, s := testServer(t)
+	srv.SetSecretBackend(secret.NewLocalBackend(s, "test-hub-id", "test-secret"))
+
+	// Create a file secret (user scope).
+	rec := doRequest(t, srv, http.MethodPut, "/api/v1/secrets/CODEX_AUTH", SetSecretRequest{
+		Value:  base64.StdEncoding.EncodeToString([]byte(`{"tokens":{"access_token":"v1"}}`)),
+		Type:   "file",
+		Target: "~/.codex/auth.json",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT file secret expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Enable allowAuthRefresh -> 200, AllowAuthRefresh=true, Version still 1.
+	allow := true
+	rec = doRequest(t, srv, http.MethodPatch, "/api/v1/secrets/CODEX_AUTH", PatchSecretRequest{
+		AllowAuthRefresh: &allow,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH allowAuthRefresh=true expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated store.Secret
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("unmarshal PATCH response: %v", err)
+	}
+	if !updated.AllowAuthRefresh {
+		t.Errorf("expected AllowAuthRefresh=true, got false")
+	}
+	if updated.Version != 1 {
+		t.Errorf("expected Version unchanged (1), got %d", updated.Version)
+	}
+
+	// Create an environment secret and verify allowAuthRefresh=true is rejected (400 validation_error).
+	rec = doRequest(t, srv, http.MethodPut, "/api/v1/secrets/ENV_KEY", SetSecretRequest{
+		Value: base64.StdEncoding.EncodeToString([]byte("secret-val")),
+		Type:  "environment",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT env secret expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doRequest(t, srv, http.MethodPatch, "/api/v1/secrets/ENV_KEY", PatchSecretRequest{
+		AllowAuthRefresh: &allow,
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("PATCH allowAuthRefresh=true on env secret expected 400, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

@@ -89,8 +89,8 @@ func TestPatchSecret_ProjectScope_ReturnsUpdatedMetadata(t *testing.T) {
 	if result.InjectionMode != "always" {
 		t.Errorf("expected injectionMode %q, got %q", "always", result.InjectionMode)
 	}
-	if result.Version < 2 {
-		t.Errorf("expected version >= 2 after PATCH, got %d", result.Version)
+	if result.Version != 1 {
+		t.Errorf("expected version unchanged (1) after metadata-only PATCH, got %d", result.Version)
 	}
 }
 
@@ -187,8 +187,8 @@ func TestPatchSecret_BrokerScope_ReturnsUpdatedMetadata(t *testing.T) {
 	if result.InjectionMode != "always" {
 		t.Errorf("expected injectionMode %q, got %q", "always", result.InjectionMode)
 	}
-	if result.Version < 2 {
-		t.Errorf("expected version >= 2 after PATCH, got %d", result.Version)
+	if result.Version != 1 {
+		t.Errorf("expected version unchanged (1) after metadata-only PATCH, got %d", result.Version)
 	}
 }
 

@@ -3306,6 +3306,11 @@ func buildStaged(containerHome string, secrets []api.ResolvedSecret, extras stag
 			UpdatedAt:       s.UpdatedAt,
 			PreserveIfNewer: s.PreserveIfNewer,
 		}
+		if s.RefreshWriteback && s.Version > 0 {
+			entry.RefreshWriteback = true
+			entry.Version = s.Version
+			entry.Scope = s.Source
+		}
 
 		if idx, exists := targetIndex[target]; exists {
 			slog.Warn("serializeSecrets: duplicate container target, keeping later entry",

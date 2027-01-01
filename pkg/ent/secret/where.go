@@ -95,6 +95,11 @@ func AllowProgeny(v bool) predicate.Secret {
 	return predicate.Secret(sql.FieldEQ(FieldAllowProgeny, v))
 }
 
+// AllowAuthRefresh applies equality check predicate on the "allow_auth_refresh" field. It's identical to AllowAuthRefreshEQ.
+func AllowAuthRefresh(v bool) predicate.Secret {
+	return predicate.Secret(sql.FieldEQ(FieldAllowAuthRefresh, v))
+}
+
 // Version applies equality check predicate on the "version" field. It's identical to VersionEQ.
 func Version(v int) predicate.Secret {
 	return predicate.Secret(sql.FieldEQ(FieldVersion, v))
@@ -653,6 +658,16 @@ func AllowProgenyEQ(v bool) predicate.Secret {
 // AllowProgenyNEQ applies the NEQ predicate on the "allow_progeny" field.
 func AllowProgenyNEQ(v bool) predicate.Secret {
 	return predicate.Secret(sql.FieldNEQ(FieldAllowProgeny, v))
+}
+
+// AllowAuthRefreshEQ applies the EQ predicate on the "allow_auth_refresh" field.
+func AllowAuthRefreshEQ(v bool) predicate.Secret {
+	return predicate.Secret(sql.FieldEQ(FieldAllowAuthRefresh, v))
+}
+
+// AllowAuthRefreshNEQ applies the NEQ predicate on the "allow_auth_refresh" field.
+func AllowAuthRefreshNEQ(v bool) predicate.Secret {
+	return predicate.Secret(sql.FieldNEQ(FieldAllowAuthRefresh, v))
 }
 
 // VersionEQ applies the EQ predicate on the "version" field.

@@ -120,3 +120,37 @@ func TestFilterPreserveIfNewerByAuthMeta(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterRefreshWritebackByAuthMeta(t *testing.T) {
+	codexMeta := &config.HarnessAuthMetadata{
+		Types: map[string]config.HarnessAuthTypeMetadata{
+			"codex-auth": {
+				RequiredFiles: []config.HarnessAuthFileRequirement{
+					{Name: "CODEX_AUTH", TargetSuffix: ".codex/auth.json", Refreshable: true},
+					{Name: "STATIC_CERT", TargetSuffix: ".codex/ca.pem", Refreshable: false},
+				},
+			},
+		},
+	}
+
+	input := []api.ResolvedSecret{
+		{Name: "CODEX_AUTH", Type: "file", Target: "~/.codex/auth.json", Source: "project", Version: 5, RefreshWriteback: true},
+		{Name: "STATIC_CERT", Type: "file", Target: "~/.codex/ca.pem", Source: "project", Version: 1, RefreshWriteback: true},
+		{Name: "OPENAI_API_KEY", Type: "environment", Target: "OPENAI_API_KEY", Source: "project", RefreshWriteback: true},
+	}
+
+	got := filterRefreshWritebackByAuthMeta(input, codexMeta)
+	want := []bool{true, false, false}
+	for i, w := range want {
+		if got[i].RefreshWriteback != w {
+			t.Errorf("secret[%d] (%s): RefreshWriteback = %v, want %v", i, got[i].Name, got[i].RefreshWriteback, w)
+		}
+	}
+
+	gotNil := filterRefreshWritebackByAuthMeta(input, nil)
+	for i, s := range gotNil {
+		if s.RefreshWriteback {
+			t.Errorf("nil authMeta: secret[%d] (%s) still has RefreshWriteback=true", i, s.Name)
+		}
+	}
+}

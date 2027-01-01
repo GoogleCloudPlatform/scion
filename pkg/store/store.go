@@ -3599,7 +3599,9 @@ type SecretStore interface {
 	GetSecretValue(ctx context.Context, key, scope, scopeID string) (encryptedValue string, err error)
 
 	// UpdateSecretMeta updates metadata fields of an existing secret without
-	// modifying the encrypted value. Increments the version automatically.
+	// modifying the encrypted value. Version is intentionally left unchanged
+	// so metadata-only PATCHes (e.g. toggling description or allowAuthRefresh)
+	// do not spuriously break compare-and-swap value updates.
 	// Returns the updated secret. Returns ErrNotFound if the secret doesn't exist.
 	UpdateSecretMeta(ctx context.Context, key, scope, scopeID string, meta *SecretMetaUpdate) (*Secret, error)
 

@@ -76,3 +76,48 @@ func TestBuildStaged_PlumbsUpdatedAtAndPreserveIfNewer(t *testing.T) {
 		t.Errorf("STATIC_FILE UpdatedAt = %v, want %v", static.UpdatedAt, updatedAt)
 	}
 }
+
+func TestBuildStaged_PlumbsRefreshWriteback(t *testing.T) {
+	secrets := []api.ResolvedSecret{
+		{
+			Name:             "CODEX_AUTH",
+			Type:             "file",
+			Target:           "~/.codex/auth.json",
+			Value:            `{"tokens":{"access_token":"hub"}}`,
+			Source:           "project",
+			Version:          5,
+			RefreshWriteback: true,
+		},
+		{
+			Name:             "STATIC_FILE",
+			Type:             "file",
+			Target:           "~/.certs/ca.pem",
+			Value:            "cert-bytes",
+			Source:           "project",
+			Version:          2,
+			RefreshWriteback: false,
+		},
+	}
+
+	encoded, err := serializeSecrets("/home/scion", secrets)
+	if err != nil {
+		t.Fatalf("serializeSecrets: %v", err)
+	}
+	decoded, err := stagedsecrets.Decode(encoded)
+	if err != nil {
+		t.Fatalf("stagedsecrets.Decode: %v", err)
+	}
+	if len(decoded.FileSecrets) != 2 {
+		t.Fatalf("len(FileSecrets) = %d, want 2", len(decoded.FileSecrets))
+	}
+
+	codex := decoded.FileSecrets[0]
+	if !codex.RefreshWriteback || codex.Version != 5 || codex.Scope != "project" {
+		t.Fatalf("CODEX_AUTH staged entry = %+v, want RefreshWriteback=true Version=5 Scope=project", codex)
+	}
+
+	static := decoded.FileSecrets[1]
+	if static.RefreshWriteback || static.Version != 0 || static.Scope != "" {
+		t.Fatalf("STATIC_FILE staged entry = %+v, want RefreshWriteback=false Version=0 Scope=\"\"", static)
+	}
+}

@@ -445,6 +445,10 @@ type HTTPAgentDispatcher struct {
 	// hub.preserve_refreshed_auth_on_resume experiment is enabled, read at
 	// each dispatch. Nil means disabled.
 	preserveRefreshedAuthOnResumeEnabledProvider func() bool
+	// authSecretRefreshWritebackEnabledProvider reports whether the
+	// hub.auth_secret_refresh_writeback experiment is enabled, read at
+	// each dispatch. Nil means disabled.
+	authSecretRefreshWritebackEnabledProvider func() bool
 	// projectSSHKeyEnabledProvider reports whether the git.project_ssh_key
 	// experiment is enabled, read at each dispatch. Nil means disabled.
 	projectSSHKeyEnabledProvider func() bool
@@ -756,6 +760,54 @@ func (d *HTTPAgentDispatcher) preserveRefreshedAuthOnResumeEnabled() bool {
 // a shell execution container.
 func (d *HTTPAgentDispatcher) shouldPreserveRefreshedAuthOnResume(agent *store.Agent, resume bool) bool {
 	return resume && d.preserveRefreshedAuthOnResumeEnabled() && !isShellAgent(agent)
+}
+
+// SetAuthSecretRefreshWritebackEnabledProvider registers the accessor reporting
+// whether hub.auth_secret_refresh_writeback is enabled at dispatch time.
+func (d *HTTPAgentDispatcher) SetAuthSecretRefreshWritebackEnabledProvider(fn func() bool) {
+	d.authSecretRefreshWritebackEnabledProvider = fn
+}
+
+// authSecretRefreshWritebackEnabled reports whether
+// hub.auth_secret_refresh_writeback is enabled for this dispatcher.
+func (d *HTTPAgentDispatcher) authSecretRefreshWritebackEnabled() bool {
+	if d.authSecretRefreshWritebackEnabledProvider == nil {
+		return false
+	}
+	return d.authSecretRefreshWritebackEnabledProvider()
+}
+
+// shouldEnableAuthRefreshWriteback reports whether file secrets opted in via
+// allow_auth_refresh may carry RefreshWriteback=true for this agent: only when
+// hub.auth_secret_refresh_writeback is enabled and the target agent is not a
+// shell execution container.
+func (d *HTTPAgentDispatcher) shouldEnableAuthRefreshWriteback(agent *store.Agent) bool {
+	return d.authSecretRefreshWritebackEnabled() && !isShellAgent(agent)
+}
+
+// applyAuthRefreshWriteback gates RefreshWriteback on resolved file secrets.
+// When enable is false (experiment off or shell agent), RefreshWriteback is
+// cleared on every secret. Non-file secrets never carry RefreshWriteback.
+func applyAuthRefreshWriteback(secrets []ResolvedSecret, enable bool) []ResolvedSecret {
+	if len(secrets) == 0 {
+		return secrets
+	}
+	var cloned []ResolvedSecret
+	for i, s := range secrets {
+		want := enable && s.RefreshWriteback && s.Type == store.SecretTypeFile &&
+			(s.Source == store.ScopeProject || s.Source == store.ScopeUser)
+		if s.RefreshWriteback == want {
+			continue
+		}
+		if cloned == nil {
+			cloned = append([]ResolvedSecret(nil), secrets...)
+		}
+		cloned[i].RefreshWriteback = want
+	}
+	if cloned != nil {
+		return cloned
+	}
+	return secrets
 }
 
 // applyPreserveIfNewerForResume returns secrets with PreserveIfNewer=true on
@@ -4689,7 +4741,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	injRes := d.runCredentialInjectors(ctx, &injReq)
 	resolvedEnv = injReq.ResolvedEnv
 	envClassifications = injReq.EnvClassifications
-	resolvedSecrets = injReq.ResolvedSecrets
+	resolvedSecrets = applyAuthRefreshWriteback(injReq.ResolvedSecrets, d.shouldEnableAuthRefreshWriteback(agent))
 	availableAsNeededKeys = injReq.AvailableAsNeededKeys
 	inlineConfig = injReq.InlineConfig
 	projectToken := gitToken.projectBound()
@@ -7320,6 +7372,10 @@ func (d *HTTPAgentDispatcher) resolveSecrets(ctx context.Context, agent *store.A
 		if sv.SecretType == store.SecretTypeFile {
 			rs.UpdatedAt = sv.Updated
 			rs.Version = sv.Version
+			if sv.AllowAuthRefresh && d.shouldEnableAuthRefreshWriteback(agent) &&
+				(sv.Scope == store.ScopeProject || sv.Scope == store.ScopeUser) {
+				rs.RefreshWriteback = true
+			}
 		}
 		result = append(result, rs)
 	}

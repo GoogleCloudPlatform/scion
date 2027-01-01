@@ -5334,6 +5334,7 @@ var (
 		{Name: "description", Type: field.TypeString, Nullable: true},
 		{Name: "injection_mode", Type: field.TypeEnum, Enums: []string{"always", "as_needed"}, Default: "as_needed"},
 		{Name: "allow_progeny", Type: field.TypeBool, Default: false},
+		{Name: "allow_auth_refresh", Type: field.TypeBool, Default: false},
 		{Name: "version", Type: field.TypeInt, Default: 1},
 		{Name: "created_by", Type: field.TypeString, Nullable: true},
 		{Name: "updated_by", Type: field.TypeString, Nullable: true},

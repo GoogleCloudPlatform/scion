@@ -54,6 +54,7 @@ var authzInternalSetters = map[string]authzSetterPolicy{
 		declFile: "pkg/hub/internal/authz/authz.go",
 		allowed: []authzSetterCaller{
 			{file: "pkg/hub/material_runtime.go", fn: "(*Server).authorizeRuntimeUserItem"},
+			{file: "pkg/hub/deps_authrefresh.go", fn: "buildAuthRefreshDeps"},
 		},
 	},
 	"setDevLocalAuthorityForCensus": {
