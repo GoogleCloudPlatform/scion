@@ -263,10 +263,10 @@ func TestHopServerTLSReloadsRewrittenCertificate(t *testing.T) {
 // (accepted by the hop rule, as net/url lower-cases it) still opens stream
 // hops, over wss for HTTPS:// and ws for HTTP://.
 func TestHopUpperCaseSchemeEndpoint(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	roundTrip := func(t *testing.T, rs *relay.RemoteSession) {
 		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 		st, err := rs.OpenStream(ctx, &conduitv1.StreamOpen{Kind: conduitv1.StreamKind_STREAM_KIND_PTY})
 		if err != nil {
 			t.Fatalf("OpenStream: %v", err)
