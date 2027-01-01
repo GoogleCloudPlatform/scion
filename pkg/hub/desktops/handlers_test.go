@@ -26,7 +26,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2893,23 +2892,30 @@ func TestSeedCapturingBroker_CleanupStopsCaptureLoopsBoundedly(t *testing.T) {
 	})
 
 	t.Run("NoUnboundedGoroutineAccumulation", func(t *testing.T) {
+		countCaptureStarts := func() int {
+			t.Helper()
+			n, err := countStackMatches("(*SyntheticCaptureSource).Start", 256<<10, defaultStackSampleMaxBytes)
+			require.NoError(t, err)
+			return n
+		}
+		before := countCaptureStarts()
 		for i := range 10 {
+			var tracked *trackedCaptureSource
 			t.Run(fmt.Sprintf("iter-%d", i), func(t *testing.T) {
 				env := newComponentEnv(t, true)
 				proj := env.seedProject(t, fmt.Sprintf("cleanup-accum-%d", i), map[string]string{ProjectExperimentOptInLabel: "true"})
-				_, src, _ := env.seedCapturingBroker(t, proj.ID)
+				var src *desktop.SyntheticCaptureSource
+				_, src, _, tracked = env.seedCapturingBrokerTracked(t, proj.ID)
 				resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Accum"})
 				require.Equal(t, http.StatusCreated, resp.StatusCode)
 				_ = resp.Body.Close()
 				src.WaitStarted()
 			})
+			require.Equal(t, 1, tracked.startedCount())
+			require.NoError(t, tracked.waitAllStopped(time.Millisecond), "iter-%d capture loop must have exited before cleanup returned", i)
 		}
-		// Verify with a modest fixed buffer (256 KiB, not relying on a larger
-		// stack buffer) that zero SyntheticCaptureSource.Start goroutines remain.
-		buf := make([]byte, 256<<10)
-		n := runtime.Stack(buf, true)
-		require.Less(t, n, len(buf), "stack dump should fit easily in 256 KiB without leaked goroutines")
-		assert.Zero(t, strings.Count(string(buf[:n]), "(*SyntheticCaptureSource).Start"),
-			"all SyntheticCaptureSource.Start goroutines must exit via seedCapturingBroker cleanup")
+		after := countCaptureStarts()
+		assert.Equal(t, before, after,
+			"seedCapturingBroker cleanup must leave zero net accumulated SyntheticCaptureSource.Start goroutines")
 	})
 }
