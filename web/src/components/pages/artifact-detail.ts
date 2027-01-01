@@ -2282,8 +2282,8 @@ export class ScionPageArtifactDetail extends LitElement {
         .g-toolbar sl-button::part(label) {
           padding: 0;
         }
-        /* Keep only Comment, Close, and the overflow menu on one row on narrow
-           screens; view switch, Save Draft, and Submit live inside the menu. */
+        /* Keep Comment, Close, Submit, and the overflow menu on one row on
+           narrow screens; view switch, Save Draft, and Abandon live inside the menu. */
         .g-review-actions {
           display: inline-flex;
           align-items: center;
@@ -8951,45 +8951,45 @@ export class ScionPageArtifactDetail extends LitElement {
         </sl-tooltip>
         ${!narrow && this.reviewDraftsEnabled
           ? html`<sl-tooltip content="Save Draft">
-                <sl-button
-                  size="small"
-                  class="save-draft-btn"
-                  ?loading=${saveDraftLoading}
-                  ?disabled=${saveDraftDisabled}
-                  @click=${(): void => void this.saveDraftNow()}
-                >
-                  <sl-icon slot="prefix" name="floppy"></sl-icon>
-                  <span class="lbl">Save Draft</span>
-                </sl-button>
-              </sl-tooltip>
-              <sl-tooltip content="Submit Review">
-                <sl-button
-                  size="small"
-                  variant="primary"
-                  class="submit-review-btn"
-                  ?loading=${this.reviewBusy}
-                  ?disabled=${submitDisabled}
-                  @click=${(): void => void this.saveReview()}
-                >
-                  <sl-icon slot="prefix" name="send"></sl-icon>
-                  <span class="lbl">Submit Review</span>
-                </sl-button>
-              </sl-tooltip>`
-          : !narrow
-            ? html`<sl-tooltip content="Save review">
-                <sl-button
-                  size="small"
-                  variant="primary"
-                  class="submit-review-btn"
-                  ?loading=${this.reviewBusy}
-                  ?disabled=${submitDisabled}
-                  @click=${(): void => void this.saveReview()}
-                >
-                  <sl-icon slot="prefix" name="floppy"></sl-icon>
-                  <span class="lbl">Save review</span>
-                </sl-button>
-              </sl-tooltip>`
-            : nothing}
+              <sl-button
+                size="small"
+                class="save-draft-btn"
+                ?loading=${saveDraftLoading}
+                ?disabled=${saveDraftDisabled}
+                @click=${(): void => void this.saveDraftNow()}
+              >
+                <sl-icon slot="prefix" name="floppy"></sl-icon>
+                <span class="lbl">Save Draft</span>
+              </sl-button>
+            </sl-tooltip>`
+          : nothing}
+        ${this.reviewDraftsEnabled
+          ? html`<sl-tooltip content="Submit Review">
+              <sl-button
+                size="small"
+                variant="primary"
+                class="submit-review-btn"
+                ?loading=${this.reviewBusy}
+                ?disabled=${submitDisabled}
+                @click=${(): void => void this.saveReview()}
+              >
+                <sl-icon slot="prefix" name="send"></sl-icon>
+                <span class="lbl">Submit Review</span>
+              </sl-button>
+            </sl-tooltip>`
+          : html`<sl-tooltip content="Save review">
+              <sl-button
+                size="small"
+                variant="primary"
+                class="submit-review-btn"
+                ?loading=${this.reviewBusy}
+                ?disabled=${submitDisabled}
+                @click=${(): void => void this.saveReview()}
+              >
+                <sl-icon slot="prefix" name="floppy"></sl-icon>
+                <span class="lbl">Save review</span>
+              </sl-button>
+            </sl-tooltip>`}
         ${showOverflow
           ? html`<sl-dropdown
               class="review-actions-overflow"
@@ -9018,8 +9018,6 @@ export class ScionPageArtifactDetail extends LitElement {
                     item.checked = this.reviewView === targetView;
                   } else if (val === 'save-draft') {
                     if (!saveDraftDisabled && !saveDraftLoading) void this.saveDraftNow();
-                  } else if (val === 'submit-review') {
-                    if (!submitDisabled && !this.reviewBusy) void this.saveReview();
                   } else if (val === 'abandon') {
                     if (!this.reviewBusy) this.openAbandonReviewDialog();
                   }
@@ -9046,9 +9044,9 @@ export class ScionPageArtifactDetail extends LitElement {
                         <sl-icon slot="prefix" name="code-slash"></sl-icon>
                         Source
                       </sl-menu-item>
-                      <sl-divider></sl-divider>
                       ${this.reviewDraftsEnabled
-                        ? html`<sl-menu-item
+                        ? html`<sl-divider></sl-divider>
+                            <sl-menu-item
                               class="save-draft-menu-item"
                               value="save-draft"
                               ?loading=${saveDraftLoading}
@@ -9057,25 +9055,8 @@ export class ScionPageArtifactDetail extends LitElement {
                               <sl-icon slot="prefix" name="floppy"></sl-icon>
                               Save Draft
                             </sl-menu-item>
-                            <sl-menu-item
-                              class="submit-review-menu-item"
-                              value="submit-review"
-                              ?loading=${this.reviewBusy}
-                              ?disabled=${submitDisabled}
-                            >
-                              <sl-icon slot="prefix" name="send"></sl-icon>
-                              Submit Review
-                            </sl-menu-item>
                             <sl-divider></sl-divider>`
-                        : html`<sl-menu-item
-                            class="submit-review-menu-item"
-                            value="submit-review"
-                            ?loading=${this.reviewBusy}
-                            ?disabled=${submitDisabled}
-                          >
-                            <sl-icon slot="prefix" name="floppy"></sl-icon>
-                            Save review
-                          </sl-menu-item>`}`
+                        : nothing}`
                   : nothing}
                 ${this.reviewDraftsEnabled
                   ? html`<sl-menu-item

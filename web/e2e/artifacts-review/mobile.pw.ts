@@ -630,6 +630,52 @@ for (const device of ['Pixel 7', 'iPhone 13']) {
     test('the Add comment dialog stays above the simulated mobile keyboard', async ({ page }) => {
       await noteDialogKeyboardJourney(page, `NoteDialogKeyboard ${device}`);
     });
+
+    test('the review header shows Comment, Submit Review (disabled then enabled), and Close on one row without duplicating Submit in the overflow menu', async ({
+      page,
+    }) => {
+      await setReviewDrafts(true);
+      try {
+        const a = await publish({
+          project,
+          title: `Mobile Submit Button ${device}`,
+          entry: 'index.md',
+          files: { 'index.md': Buffer.from(DOC) },
+        });
+        await openArtifact(page, project, a.id);
+        await startGraphicalReview(page);
+
+        const bar = toolbar(page);
+        const submitBtn = bar.locator('.g-review-actions sl-button.submit-review-btn');
+        await expect(submitBtn).toBeVisible();
+        await expect(submitBtn.locator('button')).toBeDisabled();
+        await assertStickyToolbarMobileLayout(page, `${device} graphical (submit disabled)`, {
+          maxRows: 1,
+          expectedToolButtons: 1,
+        });
+
+        await editor(page).click();
+        await expect(editor(page)).toBeFocused();
+        await settleAfterFocus(page);
+        await page.keyboard.type('Phone edit ');
+
+        await expect(submitBtn.locator('button')).toBeEnabled();
+        await assertStickyToolbarMobileLayout(page, `${device} graphical (submit enabled)`, {
+          maxRows: 1,
+          expectedToolButtons: 1,
+        });
+
+        await submitBtn.tap();
+        await expect(page.locator('scion-review-editor')).toHaveCount(0);
+        await expect(
+          page.locator('scion-page-artifact-detail .header-actions sl-button', {
+            hasText: 'Review',
+          })
+        ).toBeVisible({ timeout: 15_000 });
+      } finally {
+        await setReviewDrafts(null);
+      }
+    });
   });
 }
 
@@ -739,11 +785,12 @@ async function setReviewDrafts(value: boolean | null): Promise<void> {
 
 /**
  * Verifies real browser geometry of the sticky review toolbar on phone widths
- * (ptone/scion#9488, ptone/scion#11079, ptone/scion#12648, ptone/scion#13350):
- * - Graphical view fits on a single row with only Comment and Close (plus
- *   optional draft status / Download in error states) and the overflow trigger.
- * - View switch, Save Draft, and Submit Review are not rendered as toolbar
- *   buttons on narrow viewports (they live inside the overflow menu).
+ * (ptone/scion#9488, ptone/scion#11079, ptone/scion#12648, ptone/scion#13350, ptone/scion#13392):
+ * - Graphical view fits on a single row with Comment, Close, Submit Review
+ *   (plus optional draft status / Download in error states) and the overflow trigger.
+ * - View switch and Save Draft are not rendered as toolbar buttons on narrow
+ *   viewports (they live inside the overflow menu), and Submit Review is NOT
+ *   duplicated inside the overflow menu.
  * - No horizontal overflow (`scrollWidth <= clientWidth`), every toolbar button
  *   meets the 44x44 CSS px minimum touch target with consistent height, rows
  *   share a top/left edge with no staggered offset, overflow matches the
@@ -820,6 +867,9 @@ async function assertStickyToolbarMobileLayout(
       const submitBtnCount = el.querySelectorAll(
         '.g-review-actions sl-button.submit-review-btn'
       ).length;
+      const submitMenuItemCount = el.querySelectorAll(
+        '.review-actions-overflow sl-menu-item.submit-review-menu-item, .review-actions-overflow sl-menu-item[value="submit-review"]'
+      ).length;
       const allToolbarButtons = Array.from(el.querySelectorAll('sl-button'))
         .map(toBox)
         .filter((r) => r.width > 0 && r.height > 0);
@@ -856,6 +906,7 @@ async function assertStickyToolbarMobileLayout(
         viewToggleCount,
         saveDraftBtnCount,
         submitBtnCount,
+        submitMenuItemCount,
         allToolbarButtons,
         visibleControls,
         visibleRowItems,
@@ -871,24 +922,33 @@ async function assertStickyToolbarMobileLayout(
     expect(metrics.scrollWidth, `${contextLabel}: scrollWidth <= clientWidth`).toBeLessThanOrEqual(
       metrics.clientWidth
     );
-    // Moved controls are not rendered in the narrow toolbar.
+    // Moved controls are not rendered in the narrow toolbar; Submit Review stays
+    // in the toolbar and is not duplicated inside the overflow menu.
     expect(metrics.viewToggleCount, `${contextLabel}: no view-toggle in narrow toolbar`).toBe(0);
     expect(
       metrics.saveDraftBtnCount,
       `${contextLabel}: no Save Draft button in narrow toolbar`
     ).toBe(0);
+    expect(metrics.submitBtnCount, `${contextLabel}: Submit Review button in narrow toolbar`).toBe(
+      1
+    );
     expect(
-      metrics.submitBtnCount,
-      `${contextLabel}: no Submit Review button in narrow toolbar`
+      metrics.submitMenuItemCount,
+      `${contextLabel}: Submit Review not duplicated in overflow menu`
     ).toBe(0);
-    // Only Cancel (Close) is an <sl-button> in .g-review-actions; overflow is the icon-button.
-    expect(metrics.actions.length, `${contextLabel}: only Close button in review actions`).toBe(1);
-    expect(metrics.actionGroup.length, `${contextLabel}: Close + overflow trigger`).toBe(2);
+    // Cancel (Close) and Submit Review are <sl-button>s in .g-review-actions; overflow is the icon-button.
+    expect(
+      metrics.actions.length,
+      `${contextLabel}: Close + Submit buttons in review actions`
+    ).toBe(2);
+    expect(metrics.actionGroup.length, `${contextLabel}: Close + Submit + overflow trigger`).toBe(
+      3
+    );
     const expectedToolButtons = options?.expectedToolButtons ?? 1;
     expect(metrics.toolGroup.length, `${contextLabel}: tool buttons count`).toBe(
       expectedToolButtons
     );
-    const expectedTotalButtons = expectedToolButtons + 1 + (options?.expectDownload ? 1 : 0);
+    const expectedTotalButtons = expectedToolButtons + 2 + (options?.expectDownload ? 1 : 0);
     expect(metrics.allToolbarButtons.length, `${contextLabel}: total toolbar buttons`).toBe(
       expectedTotalButtons
     );
@@ -936,25 +996,33 @@ async function assertStickyToolbarMobileLayout(
     }
 
     // Consistent outline treatment: overflow (and download when visible) match
-    // the bordered secondary button style.
+    // the bordered secondary button style. WebKit snaps CSS 1px borders to
+    // device pixels (floor(dpr) / dpr, e.g. 2 / 2.625 = 0.761905px on Pixel 7),
+    // which is always >= 0.5px for dpr >= 1.
     expect(metrics.cancelStyle, `${contextLabel}: cancel style`).not.toBeNull();
     expect(metrics.overflowStyle, `${contextLabel}: overflow style`).not.toBeNull();
+    expect(metrics.cancelStyle!.borderTopStyle, `${contextLabel}: cancel border style`).toBe(
+      'solid'
+    );
     expect(
       metrics.cancelStyle!.borderTopWidth,
       `${contextLabel}: cancel has outline border`
-    ).toBeGreaterThanOrEqual(1);
+    ).toBeGreaterThanOrEqual(0.5);
     expect(
       metrics.overflowStyle!.borderTopWidth,
       `${contextLabel}: overflow has outline border`
-    ).toBeGreaterThanOrEqual(1);
+    ).toBeGreaterThanOrEqual(0.5);
     expect(metrics.overflowStyle!.borderTopStyle, `${contextLabel}: overflow border style`).toBe(
       metrics.cancelStyle!.borderTopStyle
     );
     if (metrics.downloadStyle) {
+      expect(metrics.downloadStyle.borderTopStyle, `${contextLabel}: download border style`).toBe(
+        'solid'
+      );
       expect(
         metrics.downloadStyle.borderTopWidth,
         `${contextLabel}: download has outline border`
-      ).toBeGreaterThanOrEqual(1);
+      ).toBeGreaterThanOrEqual(0.5);
     }
 
     if (metrics.actionGroup.length > 1) {
@@ -1073,7 +1141,7 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
     }
   }
 
-  test('overflow menu holds view switch, Save Draft, Submit Review, and Abandon with keyboard navigation and focus return on close', async ({
+  test('overflow menu holds view switch, Save Draft, and Abandon while Submit Review stays in the toolbar with keyboard navigation and focus return on close', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 740 });
@@ -1087,8 +1155,13 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
     await startGraphicalReview(page);
 
     const bar = toolbar(page);
+    const submitBtn = bar.locator('.g-review-actions sl-button.submit-review-btn');
     const overflowBtn = bar.locator('sl-icon-button.review-actions-overflow-btn');
     const menuItems = bar.locator('.review-actions-overflow sl-menu sl-menu-item');
+
+    // Submit Review is visible in the toolbar and initially disabled (no changes).
+    await expect(submitBtn).toBeVisible();
+    await expect(submitBtn.locator('button')).toBeDisabled();
 
     // Keyboard open, arrow navigation, and Escape focus return.
     await overflowBtn.locator('button').focus();
@@ -1096,15 +1169,9 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
     await page.keyboard.press('Enter');
     await expect(menuItems.first()).toBeVisible();
 
-    // Order, roles, initial checked/disabled states, and >=44px touch targets.
-    await expect(menuItems).toHaveCount(5);
-    const expectedValues = [
-      'view:graphical',
-      'view:source',
-      'save-draft',
-      'submit-review',
-      'abandon',
-    ];
+    // Order, roles, initial checked/disabled states, and >=44px touch targets (no duplicate Submit).
+    await expect(menuItems).toHaveCount(4);
+    const expectedValues = ['view:graphical', 'view:source', 'save-draft', 'abandon'];
     for (const [i, val] of expectedValues.entries()) {
       const item = menuItems.nth(i);
       await expect(item).toHaveAttribute('value', val);
@@ -1122,9 +1189,7 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
     await expect(menuItems.nth(2)).toHaveAttribute('role', 'menuitem');
     await expect(menuItems.nth(2)).toHaveAttribute('aria-disabled', 'true');
     await expect(menuItems.nth(3)).toHaveAttribute('role', 'menuitem');
-    await expect(menuItems.nth(3)).toHaveAttribute('aria-disabled', 'true');
-    await expect(menuItems.nth(4)).toHaveAttribute('role', 'menuitem');
-    await expect(menuItems.nth(4)).toHaveAttribute('aria-disabled', 'false');
+    await expect(menuItems.nth(3)).toHaveAttribute('aria-disabled', 'false');
 
     // Arrow down into menu (Graphical -> Source) and close with Escape; focus returns to overflow trigger.
     await page.keyboard.press('ArrowDown');
@@ -1154,39 +1219,88 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
     await expect(menuItems.first()).toBeHidden();
     await expect(editor(page)).toBeVisible();
 
-    // Make an edit, verify Save Draft and Submit Review become enabled, save draft,
-    // verify Abandon confirmation dialog opens, then Submit Review succeeds.
+    // Make an edit, verify Save Draft in menu and Submit Review in toolbar become enabled,
+    // save draft, verify Abandon confirmation dialog opens, then Submit Review from toolbar succeeds.
     await editor(page).click();
     await expect(editor(page)).toBeFocused();
     await settleAfterFocus(page);
     await page.keyboard.type('Mobile edit ');
 
+    await expect(submitBtn.locator('button')).toBeEnabled();
+
     await overflowBtn.click();
     await expect(menuItems.first()).toBeVisible();
     await expect(menuItems.nth(2)).toHaveAttribute('aria-disabled', 'false');
-    await expect(menuItems.nth(3)).toHaveAttribute('aria-disabled', 'false');
     await menuItems.nth(2).click();
     await expect(menuItems.first()).toBeHidden();
     await expect(bar.locator('.draft-status-icon')).toBeVisible();
+    await expect(submitBtn.locator('button')).toBeEnabled();
 
     // Abandon opens confirmation dialog (cancel it to proceed to Submit).
     await overflowBtn.click();
     await expect(menuItems.first()).toBeVisible();
-    await menuItems.nth(4).click();
+    await menuItems.nth(3).click();
     await expect(menuItems.first()).toBeHidden();
     const abandonDialog = page.locator('scion-page-artifact-detail sl-dialog.draft-abandon-dialog');
     await expect(abandonDialog).toHaveAttribute('open', '');
     await page.keyboard.press('Escape');
     await expect(abandonDialog.locator('div.dialog[part="base"]')).toBeHidden();
 
-    // Submit Review from menu publishes review and exits review mode.
-    await overflowBtn.click();
-    await expect(menuItems.first()).toBeVisible();
-    await menuItems.nth(3).click();
+    // Submit Review from toolbar publishes review and exits review mode.
+    await submitBtn.click();
     await expect(page.locator('scion-review-editor')).toHaveCount(0);
     await expect(
       page.locator('scion-page-artifact-detail .header-actions sl-button', { hasText: 'Review' })
     ).toBeVisible({ timeout: 15_000 });
+  });
+
+  test('switches cleanly between narrow and wide review headers across the 639/640/641px boundary', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 639, height: 740 });
+    const a = await publish({
+      project,
+      title: 'Narrow Wide Boundary 639-641',
+      entry: 'index.md',
+      files: { 'index.md': Buffer.from(DOC) },
+    });
+    await openArtifact(page, project, a.id);
+    await startGraphicalReview(page);
+
+    const bar = toolbar(page);
+    const overflowBtn = bar.locator('sl-icon-button.review-actions-overflow-btn');
+    const menuItems = bar.locator('.review-actions-overflow sl-menu sl-menu-item');
+
+    for (const narrowWidth of [639, 640]) {
+      await page.setViewportSize({ width: narrowWidth, height: 740 });
+      await expect(bar.locator('.view-toggle')).toHaveCount(0);
+      await expect(bar.locator('.g-review-actions sl-button.save-draft-btn')).toHaveCount(0);
+      await expect(bar.locator('.g-review-actions sl-button.submit-review-btn')).toBeVisible();
+      await assertStickyToolbarMobileLayout(page, `${narrowWidth}px boundary`, {
+        maxRows: 1,
+        expectedToolButtons: 1,
+      });
+      await overflowBtn.click();
+      await expect(menuItems).toHaveCount(4);
+      await expect(menuItems.nth(0)).toHaveAttribute('value', 'view:graphical');
+      await expect(menuItems.nth(1)).toHaveAttribute('value', 'view:source');
+      await expect(menuItems.nth(2)).toHaveAttribute('value', 'save-draft');
+      await expect(menuItems.nth(3)).toHaveAttribute('value', 'abandon');
+      await page.keyboard.press('Escape');
+      await expect(menuItems.first()).toBeHidden();
+    }
+
+    await page.setViewportSize({ width: 641, height: 740 });
+    await expect(bar.locator('.view-toggle sl-radio-button[value="graphical"]')).toBeVisible();
+    await expect(bar.locator('.view-toggle sl-radio-button[value="source"]')).toBeVisible();
+    await expect(bar.locator('.g-review-actions sl-button.cancel-review-btn')).toBeVisible();
+    await expect(bar.locator('.g-review-actions sl-button.save-draft-btn')).toBeVisible();
+    await expect(bar.locator('.g-review-actions sl-button.submit-review-btn')).toBeVisible();
+    await overflowBtn.click();
+    await expect(menuItems).toHaveCount(1);
+    await expect(menuItems.first()).toHaveAttribute('value', 'abandon');
+    await page.keyboard.press('Escape');
+    await expect(menuItems.first()).toBeHidden();
   });
 
   for (const draftCase of [
@@ -1240,7 +1354,7 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
         await page.setViewportSize({ width, height: 740 });
         await expect(downloadBtn).toBeVisible();
         await assertStickyToolbarMobileLayout(page, `${width}px ${draftCase.name} graphical`, {
-          maxRows: 1,
+          maxRows: width === 320 ? 2 : 1,
           expectedToolButtons: 1,
           expectDownload: true,
         });

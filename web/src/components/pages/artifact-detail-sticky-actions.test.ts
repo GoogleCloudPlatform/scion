@@ -637,19 +637,20 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
       );
     }
 
-    it('keeps only Comment and Close as toolbar buttons and moves view switch, Save Draft, Submit Review, and Abandon into the overflow menu in order', async () => {
+    it('keeps Comment, Close, and Submit Review as toolbar buttons and moves view switch, Save Draft, and Abandon into the overflow menu in order', async () => {
       stubNarrowViewport(true);
       const state: MockServerState = { draft: null, currentSeq: 1, requests: [] };
       mockHub(state);
       const el = await mountAndStartReview(true);
 
-      // Only Comment and Cancel (Close) appear as <sl-button>s in the toolbar.
+      // Comment, Cancel (Close), and Submit Review appear as <sl-button>s in the toolbar.
       const toolbarButtons = Array.from(
         el.shadowRoot!.querySelectorAll<HTMLElement>('.g-sticky .g-toolbar sl-button')
       );
       expect(toolbarButtons.map((b) => b.querySelector('.lbl')?.textContent?.trim())).toEqual([
         'Comment',
         'Cancel',
+        'Submit Review',
       ]);
       expect(el.shadowRoot!.querySelector('.g-sticky .g-toolbar .view-toggle')).toBeNull();
       expect(
@@ -657,9 +658,9 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
       ).toBeNull();
       expect(
         el.shadowRoot!.querySelector('.g-sticky .g-review-actions .submit-review-btn')
-      ).toBeNull();
+      ).not.toBeNull();
 
-      // Overflow menu trigger is present and holds the moved controls + Abandon in order.
+      // Overflow menu trigger is present and holds view switch, Save Draft, and Abandon (no duplicate Submit).
       const overflowBtn = el.shadowRoot!.querySelector<HTMLElement>(
         '.g-sticky .g-review-actions sl-icon-button.review-actions-overflow-btn'
       );
@@ -675,9 +676,11 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
         'view:graphical',
         'view:source',
         'save-draft',
-        'submit-review',
         'abandon',
       ]);
+      expect(
+        el.shadowRoot!.querySelector('.g-sticky .review-actions-overflow .submit-review-menu-item')
+      ).toBeNull();
 
       // View switch items use checkbox type and reflect the active view.
       const graphicalItem = menuItems[0]!;
@@ -708,7 +711,7 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
       expect(el.shadowRoot!.querySelector('scion-code-editor.review-editor')).not.toBeNull();
     });
 
-    it('mirrors disabled and loading states and executes Save Draft, Submit Review, and Abandon from the narrow overflow menu', async () => {
+    it('mirrors disabled and loading states across narrow toolbar Submit Review and overflow menu Save Draft / Abandon', async () => {
       stubNarrowViewport(true);
       let releasePut: (() => void) | null = null;
       let releaseFinalize: (() => void) | null = null;
@@ -734,33 +737,38 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
         el.shadowRoot!.querySelector<HTMLElement>(
           '.g-sticky .review-actions-overflow sl-menu-item.save-draft-menu-item'
         )!;
-      const submitItem = (): HTMLElement =>
+      const submitBtn = (): HTMLElement =>
         el.shadowRoot!.querySelector<HTMLElement>(
-          '.g-sticky .review-actions-overflow sl-menu-item.submit-review-menu-item'
+          '.g-sticky .g-review-actions sl-button.submit-review-btn'
         )!;
       const abandonItem = (): HTMLElement =>
         el.shadowRoot!.querySelector<HTMLElement>(
           '.g-sticky .review-actions-overflow sl-menu-item.abandon-review-menu-item'
         )!;
 
+      expect(submitBtn()).not.toBeNull();
+      expect(
+        el.shadowRoot!.querySelector('.g-sticky .review-actions-overflow .submit-review-menu-item')
+      ).toBeNull();
+
       // Initial: Save Draft and Submit disabled; Abandon enabled.
       expect(saveDraftItem().hasAttribute('disabled')).toBe(true);
-      expect(submitItem().hasAttribute('disabled')).toBe(true);
+      expect(submitBtn().hasAttribute('disabled')).toBe(true);
       expect(abandonItem().hasAttribute('disabled')).toBe(false);
 
       // Unmarked edit: Save Draft enabled, Submit still disabled.
       emitGraphicalEdit(el, 'Unmarked edit.\n');
       await el.updateComplete;
       expect(saveDraftItem().hasAttribute('disabled')).toBe(false);
-      expect(submitItem().hasAttribute('disabled')).toBe(true);
+      expect(submitBtn().hasAttribute('disabled')).toBe(true);
 
       // Marked edit: both enabled.
       emitGraphicalEdit(el, MARKED_TEXT);
       await el.updateComplete;
       expect(saveDraftItem().hasAttribute('disabled')).toBe(false);
-      expect(submitItem().hasAttribute('disabled')).toBe(false);
+      expect(submitBtn().hasAttribute('disabled')).toBe(false);
 
-      // Trigger Save Draft from menu: loading state carries over and Submit is disabled while saving.
+      // Trigger Save Draft from menu: loading state carries over and toolbar Submit is disabled while saving.
       menu().dispatchEvent(
         new CustomEvent('sl-select', {
           detail: { item: { value: saveDraftItem().getAttribute('value') } },
@@ -768,13 +776,13 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
       );
       await settle(el, 3);
       expect(saveDraftItem().hasAttribute('loading')).toBe(true);
-      expect(submitItem().hasAttribute('disabled')).toBe(true);
+      expect(submitBtn().hasAttribute('disabled')).toBe(true);
 
       releasePut!();
       await settle(el);
       expect(state.draft?.rev).toBe(1);
       expect(saveDraftItem().hasAttribute('loading')).toBe(false);
-      expect(submitItem().hasAttribute('disabled')).toBe(false);
+      expect(submitBtn().hasAttribute('disabled')).toBe(false);
 
       // Abandon from menu still opens the confirmation dialog.
       menu().dispatchEvent(
@@ -790,14 +798,10 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
       )!.click();
       await el.updateComplete;
 
-      // Trigger Submit Review from menu: loading state carries over and Cancel/overflow disabled.
-      menu().dispatchEvent(
-        new CustomEvent('sl-select', {
-          detail: { item: { value: submitItem().getAttribute('value') } },
-        })
-      );
+      // Trigger Submit Review from toolbar button: loading state carries over and Cancel/overflow disabled.
+      submitBtn().click();
       await settle(el, 4);
-      expect(submitItem().hasAttribute('loading')).toBe(true);
+      expect(submitBtn().hasAttribute('loading')).toBe(true);
       expect(
         el
           .shadowRoot!.querySelector<HTMLElement>('.g-sticky .cancel-review-btn')!
@@ -815,7 +819,7 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
       expect(el.shadowRoot!.querySelector('.g-sticky')).toBeNull();
     });
 
-    it('keeps legacy Save review and view switch in the narrow overflow menu when review drafts experiment is off', async () => {
+    it('keeps legacy Save review as a toolbar button and only view switch in the narrow overflow menu when review drafts experiment is off', async () => {
       stubNarrowViewport(true);
       const state: MockServerState = { draft: null, currentSeq: 1, requests: [] };
       mockHub(state);
@@ -827,6 +831,7 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
       expect(toolbarButtons.map((b) => b.querySelector('.lbl')?.textContent?.trim())).toEqual([
         'Comment',
         'Cancel',
+        'Save review',
       ]);
 
       const menuItems = Array.from(
@@ -837,23 +842,19 @@ describe('ScionPageArtifactDetail sticky review header actions', () => {
       expect(menuItems.map((m) => m.getAttribute('value'))).toEqual([
         'view:graphical',
         'view:source',
-        'submit-review',
       ]);
-      expect(menuItems[2]!.textContent?.trim()).toBe('Save review');
-      expect(menuItems[2]!.hasAttribute('disabled')).toBe(true);
+
+      const submitBtn = el.shadowRoot!.querySelector<HTMLElement>(
+        '.g-sticky .g-review-actions sl-button.submit-review-btn'
+      )!;
+      expect(submitBtn).not.toBeNull();
+      expect(submitBtn.hasAttribute('disabled')).toBe(true);
 
       emitGraphicalEdit(el, MARKED_TEXT);
       await el.updateComplete;
-      expect(menuItems[2]!.hasAttribute('disabled')).toBe(false);
+      expect(submitBtn.hasAttribute('disabled')).toBe(false);
 
-      const menu = el.shadowRoot!.querySelector<HTMLElement>(
-        '.g-sticky .review-actions-overflow sl-menu'
-      )!;
-      menu.dispatchEvent(
-        new CustomEvent('sl-select', {
-          detail: { item: { value: menuItems[2]!.getAttribute('value') } },
-        })
-      );
+      submitBtn.click();
       await settle(el);
       expect(state.currentSeq).toBe(2);
       expect(el.shadowRoot!.querySelector('.g-sticky')).toBeNull();
