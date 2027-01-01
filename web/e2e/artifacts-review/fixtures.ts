@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 
 import { expect } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { signInWithDevLink } from '../harness/auth.js';
 import { readHubState } from '../harness/hub.js';
@@ -227,6 +227,22 @@ export async function editorText(page: Page): Promise<string> {
   return page
     .locator('scion-review-editor')
     .evaluate((el) => (el as HTMLElement & { flush(): string | null }).flush() ?? '');
+}
+
+/**
+ * Scrolls an element inside a sandboxed HTML review iframe into view and waits
+ * for two animation frames on the parent page so Chromium commits the parent
+ * scroll container's compositor frame and updates the OOPIF hit-test rect
+ * before dispatching pointer input.
+ */
+export async function scrollFrameTargetIntoView(page: Page, target: Locator): Promise<void> {
+  await target.scrollIntoViewIfNeeded();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  );
 }
 
 /**
