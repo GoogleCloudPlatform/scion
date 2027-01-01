@@ -225,8 +225,9 @@ class ModelResolutionTest(unittest.TestCase):
                 env: dict[str, str] = {}
                 model = provision._apply_model(ctx, env)
 
-        self.assertEqual(model, provision.DEFAULT_MODEL)
-        self.assertEqual(env["ANTHROPIC_MODEL"], provision.DEFAULT_MODEL)
+        self.assertEqual(provision.DEFAULT_MODEL, "claude-sonnet-5-6")
+        self.assertEqual(model, "claude-sonnet-5-6")
+        self.assertEqual(env["ANTHROPIC_MODEL"], "claude-sonnet-5-6")
 
     def test_claude_settings_json_is_left_untouched(self) -> None:
         """The provisioner must not rewrite the file that holds the deny list.
@@ -298,8 +299,14 @@ class ModelResolutionTest(unittest.TestCase):
         self.assertEqual(warnings, [])
 
     def test_opus_5_5_falls_back_to_opus_4_8_on_old_claude_code(self) -> None:
-        """Claude Code < 2.1.280 rejects claude-opus-5-5* and opus with 400."""
-        for requested in ("claude-opus-5-5", "claude-opus-5-5@default", "opus"):
+        """Claude Code < 2.1.280 rejects claude-opus-5-5*, claude-opus-5-6*, and opus with 400."""
+        for requested in (
+            "claude-opus-5-5",
+            "claude-opus-5-5@default",
+            "claude-opus-5-6",
+            "claude-opus-5-6@default",
+            "opus",
+        ):
             with self.subTest(requested=requested):
                 warnings: list[str] = []
                 with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
@@ -317,7 +324,12 @@ class ModelResolutionTest(unittest.TestCase):
 
     def test_opus_5_5_passes_through_on_claude_code_2_1_280_or_newer(self) -> None:
         for version in ("2.1.280", "2.1.295", "2.2.0"):
-            for requested in ("claude-opus-5-5@default", "opus"):
+            for requested in (
+                "claude-opus-5-5@default",
+                "claude-opus-5-6",
+                "claude-opus-5-6@default",
+                "opus",
+            ):
                 with self.subTest(version=version, requested=requested):
                     warnings: list[str] = []
                     with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):
@@ -332,7 +344,7 @@ class ModelResolutionTest(unittest.TestCase):
                     self.assertEqual(warnings, [])
 
     def test_non_opus_5_5_models_unaffected_by_old_claude_code(self) -> None:
-        for requested in ("claude-opus-4-8", "claude-sonnet-4-5", "haiku"):
+        for requested in ("claude-opus-4-8", "claude-sonnet-4-5", "claude-sonnet-5-6", "haiku"):
             with self.subTest(requested=requested):
                 warnings: list[str] = []
                 with tempfile.TemporaryDirectory() as tmp, temporary_home(tmp):

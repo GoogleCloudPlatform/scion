@@ -80,16 +80,16 @@ CLAUDE_JSON_FILE = "~/.claude.json"
 CLAUDE_AUTH_FILE = "~/.claude/.credentials.json"
 
 # Model used when the agent config does not request one. Mirrors the default
-# "auto" alias falling back to "medium" (claude-sonnet-5-5). Lives here rather
+# "auto" alias falling back to "medium" (claude-sonnet-5-6). Lives here rather
 # than in config.yaml's env block because a static env entry in config.yaml
 # lands in the container environment and would always override the requested
 # SCION_MODEL.
-DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-sonnet-5-6"
 
-# Claude Code < 2.1.280 rejects claude-opus-5-5* (and the "opus" alias, which
-# maps to Opus 5 in 2.1.270) with HTTP 400 `claude_code_version_too_old`.
-# When the container's `claude` binary is older than this threshold, fall back
-# to claude-opus-4-8 and emit a clear warning so agents do not boot into a
+# Claude Code < 2.1.280 rejects claude-opus-5-5*, claude-opus-5-6*, and the
+# "opus" alias with HTTP 400 `claude_code_version_too_old`. When the
+# container's `claude` binary is older than this threshold, fall back to
+# claude-opus-4-8 and emit a clear warning so agents do not boot into a
 # non-recoverable 400 loop.
 OPUS_5_5_MIN_CLAUDE_VERSION = (2, 1, 280)
 OPUS_5_5_FALLBACK_MODEL = "claude-opus-4-8"
@@ -368,7 +368,7 @@ _parse_semver = scion_harness.parse_semver
 def _requires_opus_5_5_min_version(model: str) -> bool:
     """Return True if *model* requires Claude Code >= 2.1.280."""
     lowered = model.strip().lower()
-    return lowered == "opus" or lowered.startswith("claude-opus-5-5")
+    return lowered == "opus" or lowered.startswith(("claude-opus-5-5", "claude-opus-5-6"))
 
 
 def _update_project_paths(
@@ -459,9 +459,9 @@ def _apply_model(
     verbatim.
 
     When *claude_version* is older than 2.1.280 and the resolved model is
-    ``opus`` or ``claude-opus-5-5*``, falls back to ``claude-opus-4-8`` with a
-    warning so agents do not boot into a 400 ``claude_code_version_too_old``
-    failure loop.
+    ``opus``, ``claude-opus-5-5*``, or ``claude-opus-5-6*``, falls back to
+    ``claude-opus-4-8`` with a warning so agents do not boot into a 400
+    ``claude_code_version_too_old`` failure loop.
 
     Returns the concrete model name that was applied.
     """
@@ -477,7 +477,7 @@ def _apply_model(
                 f"claude_code_version_too_old; falling back to "
                 f"{OPUS_5_5_FALLBACK_MODEL!r}. Rebuild the scion-claude "
                 "container image with Claude Code >= 2.1.280 to use "
-                "claude-opus-5-5."
+                f"{model}."
             )
             model = OPUS_5_5_FALLBACK_MODEL
 

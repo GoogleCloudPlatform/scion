@@ -873,3 +873,54 @@ func TestResolver_MutantKillers_CacheRead1hExclusiveEndAndNegativeTokens(t *test
 		t.Errorf("negative tokens = (%s, %q), want (unpriced, negative_tokens)", negTok.CostSource, negTok.UnpricedReason)
 	}
 }
+
+func TestDefaultResolver_UncataloguedClaude56Fallback(t *testing.T) {
+	res, err := NewDefaultResolver()
+	if err != nil {
+		t.Fatalf("NewDefaultResolver: %v", err)
+	}
+	at := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	for _, model := range []string{"claude-sonnet-5-6", "claude-opus-5-6"} {
+		t.Run(model, func(t *testing.T) {
+			lr := res.Lookup(LookupRequest{Model: model, At: at})
+			if lr.Status != LookupStatusNotFound {
+				t.Fatalf("Lookup(%q) = %s, want not_found before snapshot refresh", model, lr.Status)
+			}
+
+			// Without provider-reported cost: explicitly unpriced (nil, never zero).
+			unpriced := res.Price(UsageInput{
+				Model:   model,
+				EventTS: at,
+				Input:   int64Ptr(1000),
+				Output:  int64Ptr(500),
+			})
+			if unpriced.CostSource != CostSourceUnpriced {
+				t.Errorf("CostSource = %s, want unpriced", unpriced.CostSource)
+			}
+			if unpriced.TotalCostUSD != nil {
+				t.Errorf("TotalCostUSD = %v, want nil", unpriced.TotalCostUSD)
+			}
+			if unpriced.UnpricedTokens != 1500 {
+				t.Errorf("UnpricedTokens = %d, want 1500", unpriced.UnpricedTokens)
+			}
+
+			// With provider-reported USD cost: falls back to reported cost cleanly.
+			reportedMicros := int64(12500) // $0.0125
+			reported := res.Price(UsageInput{
+				Model:                model,
+				EventTS:              at,
+				Input:                int64Ptr(1000),
+				Output:               int64Ptr(500),
+				ReportedCostMicros:   &reportedMicros,
+				ReportedCostCurrency: "USD",
+			})
+			if reported.CostSource != CostSourceReported {
+				t.Errorf("CostSource = %s, want reported", reported.CostSource)
+			}
+			if reported.TotalCostUSD == nil || reported.TotalCostUSD.RatString() != "1/80" {
+				t.Errorf("TotalCostUSD = %v, want 1/80 ($0.0125)", reported.TotalCostUSD)
+			}
+		})
+	}
+}

@@ -52,8 +52,8 @@ system_prompt_mode: native
 model: auto
 model_aliases:
   small: claude-haiku-5-5
-  medium: claude-sonnet-5-5
-  large: claude-opus-5-5
+  medium: claude-sonnet-5-6
+  large: claude-opus-5-6
   extra-large: claude-fable-5-1
 # SCION_THINKING_LEVEL (0-100) -> CLAUDE_CODE_EFFORT_LEVEL in the harness env.
 # Applied by scion_harness.resolve_thinking in provision.py. Each level maps
@@ -74,7 +74,7 @@ env:
   # over the provisioner's env overlay, which made the agent's requested model
   # (SCION_MODEL) impossible to apply. provision.py now owns ANTHROPIC_MODEL:
   # it resolves SCION_MODEL through model_aliases above and falls back to
-  # medium (claude-sonnet-5-5) when no model is requested. Setting
+  # medium (claude-sonnet-5-6) when no model is requested. Setting
   # ANTHROPIC_MODEL here (or in a template's env block) still works as an
   # explicit, non-overridable pin.
   # Consequence: ANTHROPIC_MODEL now reaches the supervised harness process

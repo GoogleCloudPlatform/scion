@@ -176,7 +176,7 @@ func TestResolveModelAliasForAgent_FallsBackToBuiltinTable(t *testing.T) {
 
 	got := srv.resolveModelAliasForAgent(ctx, agent, "large")
 	assert.NotEqual(t, "large", got, "must not pass the unresolved size alias through to the harness")
-	assert.Equal(t, "claude-opus-5-5", got, "should resolve via the claude harness's built-in model_aliases table")
+	assert.Equal(t, "claude-opus-5-6", got, "should resolve via the claude harness's built-in model_aliases table")
 }
 
 // TestResolveModelAliasForAgent_NoHarnessConfigAtAllFallsBackToBuiltinTable
@@ -205,7 +205,7 @@ func TestResolveModelAliasForAgent_NoHarnessConfigAtAllFallsBackToBuiltinTable(t
 
 	got := srv.resolveModelAliasForAgent(ctx, agent, "large")
 	assert.NotEqual(t, "large", got, "must not pass the unresolved size alias through to the harness")
-	assert.Equal(t, "claude-opus-5-5", got, "should resolve via the claude harness's built-in model_aliases table")
+	assert.Equal(t, "claude-opus-5-6", got, "should resolve via the claude harness's built-in model_aliases table")
 }
 
 // TestResolveModelAliasForAgent_UsesSyncedAliasesOverBuiltinTable is the

@@ -94,6 +94,15 @@ func TestDefaultModelAliases_KnownHarnessReturnsBuiltInTable(t *testing.T) {
 	}
 }
 
+func TestClaudeDefaultModelAliases_SonnetAndOpus56(t *testing.T) {
+	aliases := DefaultModelAliases("claude")
+	assert.Equal(t, "claude-sonnet-5-6", aliases["medium"])
+	assert.Equal(t, "claude-opus-5-6", aliases["large"])
+	assert.Equal(t, "claude-sonnet-5-6", config.ResolveModelAlias("auto", aliases))
+	assert.Equal(t, "claude-sonnet-5-6", config.ResolveModelAlias("medium", aliases))
+	assert.Equal(t, "claude-opus-5-6", config.ResolveModelAlias("large", aliases))
+}
+
 // TestGeminiCLIDefaultModel_ResolvesThroughAliases guards ptone/scion#2674:
 // the embedded gemini-cli config.yaml declares "auto" as the default model and
 // maps it to native "auto" in model_aliases so Gemini CLI's built-in automatic
