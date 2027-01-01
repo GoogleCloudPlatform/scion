@@ -3792,7 +3792,7 @@ func init() {
 	// message.OnBehalfOfValidator is a validator for the "on_behalf_of" field. It is called by the builders before save.
 	message.OnBehalfOfValidator = messageDescOnBehalfOf.Validators[0].(func(string) error)
 	// messageDescCreated is the schema descriptor for created field.
-	messageDescCreated := messageFields[40].Descriptor()
+	messageDescCreated := messageFields[42].Descriptor()
 	// message.DefaultCreated holds the default value on creation for the created field.
 	message.DefaultCreated = messageDescCreated.Default.(func() time.Time)
 	// messageDescID is the schema descriptor for id field.

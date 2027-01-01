@@ -92,6 +92,10 @@ const (
 	FieldOnBehalfOf = "on_behalf_of"
 	// FieldReplyToMessageID holds the string denoting the reply_to_message_id field in the database.
 	FieldReplyToMessageID = "reply_to_message_id"
+	// FieldSourceConversationID holds the string denoting the source_conversation_id field in the database.
+	FieldSourceConversationID = "source_conversation_id"
+	// FieldSourceMessageID holds the string denoting the source_message_id field in the database.
+	FieldSourceMessageID = "source_message_id"
 	// FieldCreated holds the string denoting the created field in the database.
 	FieldCreated = "created"
 	// Table holds the table name of the message in the database.
@@ -140,6 +144,8 @@ var Columns = []string{
 	FieldDelegateRequestKey,
 	FieldOnBehalfOf,
 	FieldReplyToMessageID,
+	FieldSourceConversationID,
+	FieldSourceMessageID,
 	FieldCreated,
 }
 
@@ -399,6 +405,16 @@ func ByOnBehalfOf(opts ...sql.OrderTermOption) OrderOption {
 // ByReplyToMessageID orders the results by the reply_to_message_id field.
 func ByReplyToMessageID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldReplyToMessageID, opts...).ToFunc()
+}
+
+// BySourceConversationID orders the results by the source_conversation_id field.
+func BySourceConversationID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSourceConversationID, opts...).ToFunc()
+}
+
+// BySourceMessageID orders the results by the source_message_id field.
+func BySourceMessageID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSourceMessageID, opts...).ToFunc()
 }
 
 // ByCreated orders the results by the created field.

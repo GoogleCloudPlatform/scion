@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -97,7 +98,8 @@ type putDevicePermissionRequest struct {
 
 type proactiveUpdateView struct {
 	*store.VoiceProactiveUpdate
-	DecisionStatus string `json:"decision_status,omitempty"`
+	DecisionStatus string               `json:"decision_status,omitempty"`
+	SourceRef      *sourceref.SnakeView `json:"source_ref,omitempty"`
 }
 
 // listProactiveUpdatesResponse is the JSON payload for GET /api/v1/voice/updates.
@@ -518,6 +520,7 @@ func (h *ProactiveHTTPHandler) HandleListUpdates(w http.ResponseWriter, r *http.
 		views = append(views, proactiveUpdateView{
 			VoiceProactiveUpdate: viewRow,
 			DecisionStatus:       access.DecisionStatus,
+			SourceRef:            access.SourceRef.ToSnake(),
 		})
 		if isUnreadProactiveBadgeRow(row, now) {
 			unreadPending++

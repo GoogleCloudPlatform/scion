@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
@@ -109,6 +110,7 @@ type PendingReplyView struct {
 	UpdatedRevision  int64                   `json:"updated_revision"`
 	ReplyToMessageID string                  `json:"replyToMessageId,omitempty"`
 	Parent           *PendingReplyParentView `json:"parent,omitempty"`
+	SourceRef        *sourceref.View         `json:"sourceRef,omitempty"`
 }
 
 // ListRepliesResponse is returned by GET /api/v1/delegate/replies.
@@ -139,6 +141,7 @@ type CompletedReplyView struct {
 	UpdatedRevision  int64                   `json:"updated_revision"`
 	ReplyToMessageID string                  `json:"replyToMessageId,omitempty"`
 	Parent           *PendingReplyParentView `json:"parent,omitempty"`
+	SourceRef        *sourceref.View         `json:"sourceRef,omitempty"`
 }
 
 // ListInteractionsResponse is returned by GET /api/v1/delegate/interactions.
@@ -493,6 +496,9 @@ func (h *Handlers) HandleListReplies(w http.ResponseWriter, r *http.Request) {
 			view.ReplyToMessageID = parentView.MessageID
 			view.Parent = parentView
 		}
+		if srcRef, ok := h.deps.ResolveAuthorizedSourceRef(ctx, callerIdent, msg); ok {
+			view.SourceRef = srcRef
+		}
 		views = append(views, view)
 	}
 
@@ -720,6 +726,9 @@ func (h *Handlers) HandleListInteractions(w http.ResponseWriter, r *http.Request
 		if parentView, parentOK := h.ResolveAuthorizedParent(ctx, del, senderAgent, rep, msg, lookupProjectSlug); parentOK {
 			view.ReplyToMessageID = parentView.MessageID
 			view.Parent = parentView
+		}
+		if srcRef, ok := h.deps.ResolveAuthorizedSourceRef(ctx, callerIdent, msg); ok {
+			view.SourceRef = srcRef
 		}
 		completedReplies = append(completedReplies, view)
 	}

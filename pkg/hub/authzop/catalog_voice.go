@@ -73,6 +73,7 @@ var voiceOperations = []OperationSpec{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/proactive/preferences", Method: "GET"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/proactive/devices/{installationId}", Method: "GET"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/updates", Method: "GET"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/source-ref/{liveMessageId}", Method: "GET"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser},
 		Credentials:      []CredentialKind{CredentialSessionJWT},

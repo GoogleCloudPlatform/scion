@@ -4609,6 +4609,13 @@ type Message struct {
 	// personal-delegate dispatch; ptone/scion#12406). Empty when omitted.
 	ReplyToMessageID string `json:"replyToMessageId,omitempty"`
 
+	// SourceConversationID and SourceMessageID record a Hub-authorized
+	// cross-conversation source reference for a Live message (ptone/scion#13359).
+	// Distinct from same-conversation ReplyToMessageID: both are set together or
+	// both are empty.
+	SourceConversationID string `json:"sourceConversationId,omitempty"`
+	SourceMessageID      string `json:"sourceMessageId,omitempty"`
+
 	// ConversationSeq is the commit-ordered per-conversation sequence number
 	// allocated in CreateMessage (ptone/scion#8136). Internal store field only;
 	// API responses expose opaque cursors instead.

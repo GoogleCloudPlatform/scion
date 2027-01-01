@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -167,6 +168,13 @@ func (d delegateDeps) PublishReplyStateChanged(ownerUserID string, evt hubdelega
 		return
 	}
 	d.s.events.PublishRaw("user."+ownerUserID+".delegate.reply_state", evt)
+}
+
+func (d delegateDeps) ResolveAuthorizedSourceRef(ctx context.Context, caller principal.Identity, liveMsg *store.Message) (*sourceref.View, bool) {
+	if caller == nil {
+		return nil, false
+	}
+	return resolveAuthorizedSourceRef(ctx, d.s, caller, liveMsg)
 }
 
 func (s *Server) ensureDelegateInitialized() {

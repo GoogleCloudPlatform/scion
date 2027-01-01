@@ -814,6 +814,171 @@ export interface ToolResultMessage {
   turn_ref?: string;
 }
 
+/** Hub-authorized cross-conversation source reference (camelCase HTTP form). */
+export interface AuthorizedSourceRef {
+  conversationId: string;
+  messageId: string;
+  conversationKind: 'thread' | 'dm';
+  conversationKey: string;
+  projectId?: string;
+  projectSlug?: string;
+  conversationName: string;
+  senderName: string;
+  createdAt: string;
+  permalink: string;
+  excerpt?: string;
+}
+
+/** Hub-authorized cross-conversation source reference (snake_case WS / updates HTTP form). */
+export interface SourceRefWire {
+  conversation_id: string;
+  message_id: string;
+  conversation_kind: 'thread' | 'dm';
+  conversation_key: string;
+  project_id?: string;
+  project_slug?: string;
+  conversation_name: string;
+  sender_name: string;
+  created_at: string;
+  permalink: string;
+  excerpt?: string;
+}
+
+/**
+ * Normalizes either camelCase (`AuthorizedSourceRef`) or snake_case (`SourceRefWire`)
+ * Hub-resolved source reference metadata into canonical `AuthorizedSourceRef`.
+ * Returns `undefined` when required fields are missing or malformed.
+ */
+export function normalizeSourceRef(
+  raw: AuthorizedSourceRef | SourceRefWire | null | undefined
+): AuthorizedSourceRef | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as unknown as Record<string, unknown>;
+  const conversationId =
+    typeof r.conversationId === 'string'
+      ? r.conversationId.trim()
+      : typeof r.conversation_id === 'string'
+        ? r.conversation_id.trim()
+        : '';
+  const messageId =
+    typeof r.messageId === 'string'
+      ? r.messageId.trim()
+      : typeof r.message_id === 'string'
+        ? r.message_id.trim()
+        : '';
+  const rawKind =
+    typeof r.conversationKind === 'string'
+      ? r.conversationKind
+      : typeof r.conversation_kind === 'string'
+        ? r.conversation_kind
+        : '';
+  const conversationKey =
+    typeof r.conversationKey === 'string'
+      ? r.conversationKey.trim()
+      : typeof r.conversation_key === 'string'
+        ? r.conversation_key.trim()
+        : '';
+  const permalink = typeof r.permalink === 'string' ? r.permalink.trim() : '';
+  if (
+    !conversationId ||
+    !messageId ||
+    (rawKind !== 'thread' && rawKind !== 'dm') ||
+    !conversationKey ||
+    !permalink
+  ) {
+    return undefined;
+  }
+  const projectId =
+    typeof r.projectId === 'string'
+      ? r.projectId.trim()
+      : typeof r.project_id === 'string'
+        ? r.project_id.trim()
+        : '';
+  const projectSlug =
+    typeof r.projectSlug === 'string'
+      ? r.projectSlug.trim()
+      : typeof r.project_slug === 'string'
+        ? r.project_slug.trim()
+        : '';
+  const conversationName =
+    typeof r.conversationName === 'string'
+      ? r.conversationName.trim()
+      : typeof r.conversation_name === 'string'
+        ? r.conversation_name.trim()
+        : '';
+  const senderName =
+    typeof r.senderName === 'string'
+      ? r.senderName.trim()
+      : typeof r.sender_name === 'string'
+        ? r.sender_name.trim()
+        : '';
+  const createdAt =
+    typeof r.createdAt === 'string'
+      ? r.createdAt.trim()
+      : typeof r.created_at === 'string'
+        ? r.created_at.trim()
+        : '';
+  const excerpt = typeof r.excerpt === 'string' ? r.excerpt.trim() : '';
+  return {
+    conversationId,
+    messageId,
+    conversationKind: rawKind,
+    conversationKey,
+    ...(projectId ? { projectId } : {}),
+    ...(projectSlug ? { projectSlug } : {}),
+    conversationName,
+    senderName,
+    createdAt,
+    permalink,
+    ...(excerpt ? { excerpt } : {}),
+  };
+}
+
+/** Converts a normalized `AuthorizedSourceRef` to snake_case wire form. */
+export function toSourceRefWire(
+  ref: AuthorizedSourceRef | null | undefined
+): SourceRefWire | undefined {
+  if (!ref) return undefined;
+  return {
+    conversation_id: ref.conversationId,
+    message_id: ref.messageId,
+    conversation_kind: ref.conversationKind,
+    conversation_key: ref.conversationKey,
+    ...(ref.projectId ? { project_id: ref.projectId } : {}),
+    ...(ref.projectSlug ? { project_slug: ref.projectSlug } : {}),
+    conversation_name: ref.conversationName,
+    sender_name: ref.senderName,
+    created_at: ref.createdAt,
+    permalink: ref.permalink,
+    ...(ref.excerpt ? { excerpt: ref.excerpt } : {}),
+  };
+}
+
+/**
+ * Builds the exact expected canonical relative chat route for an
+ * `AuthorizedSourceRef`, or `null` if required fields are missing.
+ */
+export function canonicalSourceRefPermalink(ref: AuthorizedSourceRef): string | null {
+  if (!ref.messageId || !ref.conversationKey) return null;
+  if (ref.conversationKind === 'thread') {
+    if (!ref.projectId) return null;
+    return `/chat/space/${encodeURIComponent(ref.projectId)}/thread/${encodeURIComponent(ref.conversationKey)}#msg-${encodeURIComponent(ref.messageId)}`;
+  }
+  if (ref.conversationKind === 'dm') {
+    return `/chat/dm/${encodeURIComponent(ref.conversationKey)}#msg-${encodeURIComponent(ref.messageId)}`;
+  }
+  return null;
+}
+
+/**
+ * Validates that `ref.permalink` matches the exact canonical route and `#msg-<id>`
+ * fragment derived from `ref`'s re-authorized fields.
+ */
+export function isValidAuthorizedSourceRefPermalink(ref: AuthorizedSourceRef): boolean {
+  const expected = canonicalSourceRefPermalink(ref);
+  return expected !== null && ref.permalink === expected;
+}
+
 export interface ReplyCardMessage {
   v: 1;
   type: 'reply.card';
@@ -824,6 +989,7 @@ export interface ReplyCardMessage {
   project: string;
   summary: string;
   link?: string;
+  source_ref?: SourceRefWire;
   arrival_seq: number;
   playback_state: CardPlaybackState;
   has_remainder?: boolean;
@@ -890,6 +1056,7 @@ export interface PendingReplyView {
   updated_revision?: number;
   replyToMessageId?: string;
   parent?: PendingReplyParentView;
+  sourceRef?: AuthorizedSourceRef;
 }
 
 /** Response returned by GET /api/v1/delegate/replies. */
@@ -919,6 +1086,7 @@ export interface CompletedReplyView {
   updated_revision?: number;
   replyToMessageId?: string;
   parent?: PendingReplyParentView;
+  sourceRef?: AuthorizedSourceRef;
 }
 
 /** Response returned by GET /api/v1/delegate/interactions. */
@@ -1211,6 +1379,7 @@ export interface ProactiveCardMessage {
   type: 'proactive.card';
   epoch: number;
   update_id: string;
+  source_message_id?: string;
   cursor_seq: number;
   revision: number;
   sender: string;
@@ -1223,6 +1392,7 @@ export interface ProactiveCardMessage {
   attempt_state?: string;
   summary: string;
   decision_id?: string;
+  source_ref?: SourceRefWire;
   replay_offered?: boolean;
   created_at: string;
 }
@@ -2150,6 +2320,9 @@ export function decodeServerMessage(
       ) {
         throw new Error('reply.card invalid created_revision');
       }
+      if (obj.source_ref !== undefined && !normalizeSourceRef(obj.source_ref as SourceRefWire)) {
+        throw new Error('reply.card invalid source_ref');
+      }
       return m;
     }
     case 'reply.state_changed': {
@@ -2359,6 +2532,15 @@ export function decodeServerMessage(
         !m.created_at
       ) {
         throw new Error('proactive.card missing required fields');
+      }
+      if (
+        obj.source_message_id !== undefined &&
+        (typeof obj.source_message_id !== 'string' || obj.source_message_id.length > MAX_ID_LENGTH)
+      ) {
+        throw new Error('proactive.card invalid source_message_id');
+      }
+      if (obj.source_ref !== undefined && !normalizeSourceRef(obj.source_ref as SourceRefWire)) {
+        throw new Error('proactive.card invalid source_ref');
       }
       return m;
     }

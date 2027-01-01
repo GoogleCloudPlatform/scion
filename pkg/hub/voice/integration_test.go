@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
@@ -521,6 +522,9 @@ func (d *integratedDelegateDeps) PublishReplyWake(ownerUserID string, evt hubdel
 }
 func (d *integratedDelegateDeps) PublishReplyStateChanged(ownerUserID string, evt hubdelegate.ReplyStateChangedEvent) {
 	d.hub.publishStateChanged(ownerUserID, evt)
+}
+func (d *integratedDelegateDeps) ResolveAuthorizedSourceRef(_ context.Context, _ principal.Identity, _ *store.Message) (*sourceref.View, bool) {
+	return nil, false
 }
 
 // Implement voice.Deps on *integratedHubDeps.

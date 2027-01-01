@@ -24254,6 +24254,7 @@
 | http_route | GET | `/api/v1/voice/proactive/preferences` |
 | http_route | GET | `/api/v1/voice/proactive/devices/{installationId}` |
 | http_route | GET | `/api/v1/voice/updates` |
+| http_route | GET | `/api/v1/voice/source-ref/{liveMessageId}` |
 
 **Principals:** `user`
 

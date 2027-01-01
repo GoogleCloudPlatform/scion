@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
@@ -110,6 +111,7 @@ type Deps interface {
 	RecordAudit(ctx context.Context, ownerUserID, delegateID, action, targetType, targetID string, details map[string]any)
 	PublishReplyWake(ownerUserID string, evt ReplyWakeEvent)
 	PublishReplyStateChanged(ownerUserID string, evt ReplyStateChangedEvent)
+	ResolveAuthorizedSourceRef(ctx context.Context, caller principal.Identity, liveMsg *store.Message) (*sourceref.View, bool)
 }
 
 // Handlers serves the Phase 1 personal delegate HTTP API.

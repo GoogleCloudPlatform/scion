@@ -96,6 +96,14 @@ func entMessageToStore(e *ent.Message) *store.Message {
 	if e.ReplyToMessageID != nil {
 		replyToMessageID = e.ReplyToMessageID.String()
 	}
+	var sourceConversationID string
+	if e.SourceConversationID != nil {
+		sourceConversationID = e.SourceConversationID.String()
+	}
+	var sourceMessageID string
+	if e.SourceMessageID != nil {
+		sourceMessageID = e.SourceMessageID.String()
+	}
 	senderProjectID := uuidPtrToStringPtr(e.SenderProjectID)
 	recipientProjectID := uuidPtrToStringPtr(e.RecipientProjectID)
 
@@ -146,6 +154,8 @@ func entMessageToStore(e *ent.Message) *store.Message {
 		FanoutCopy:            e.FanoutCopy,
 		FanoutPrimaryID:       fanoutPrimaryID,
 		ReplyToMessageID:      replyToMessageID,
+		SourceConversationID:  sourceConversationID,
+		SourceMessageID:       sourceMessageID,
 	}
 }
 
@@ -259,6 +269,27 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		hasReplyTo = true
 		replyToMsgID = rtid
 	}
+	if (msg.SourceConversationID == "") != (msg.SourceMessageID == "") {
+		return store.ErrInvalidInput
+	}
+	var (
+		hasSourceRef bool
+		sourceConvID uuid.UUID
+		sourceMsgID  uuid.UUID
+	)
+	if msg.SourceConversationID != "" {
+		scid, err := parseUUID(msg.SourceConversationID)
+		if err != nil {
+			return err
+		}
+		smid, err := parseUUID(msg.SourceMessageID)
+		if err != nil {
+			return err
+		}
+		hasSourceRef = true
+		sourceConvID = scid
+		sourceMsgID = smid
+	}
 
 	// An empty DispatchState takes the schema default ("pending"); that row is
 	// logged below once it is persisted.
@@ -309,6 +340,10 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		}
 		if hasReplyTo {
 			create.SetReplyToMessageID(replyToMsgID)
+		}
+		if hasSourceRef {
+			create.SetSourceConversationID(sourceConvID)
+			create.SetSourceMessageID(sourceMsgID)
 		}
 		// Delegated-send attribution (.design/agent-delegation.md §14.5). An
 		// empty value persists as NULL.

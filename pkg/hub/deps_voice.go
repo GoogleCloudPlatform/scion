@@ -27,12 +27,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -916,6 +919,10 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 	if msg.ID != "" {
 		sourceKey = hubvoice.ProactiveSourceKeyMessagePrefix + msg.ID
 	}
+	var sourceRef *voiceproto.SourceRefView
+	if srcView, srcOK := resolveAuthorizedSourceRef(ctx, d.s, caller, msg); srcOK && srcView != nil {
+		sourceRef = toVoiceProtoSourceRef(srcView)
+	}
 	// Production has no persisted per-message sensitivity classification on
 	// store.Message yet (producer dependency: ptone/scion#12725). Linkage and
 	// identity alone do not establish a sensitivity decision, so leave
@@ -934,6 +941,7 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 			Sender:             senderLabel,
 			Project:            projectLabel,
 			Summary:            msg.Msg,
+			SourceRef:          sourceRef,
 			SenderAgentID:      rep.SenderAgentID,
 			ProjectID:          projectID,
 			ParentVerified:     parentVerified,
@@ -2536,6 +2544,9 @@ func (d voiceProactiveDeps) VerifyUpdateSourceAccess(ctx context.Context, snap h
 	if res.FullBodyAuthorized && !res.Sensitive {
 		res.SourceMessageBody = msg.Msg
 	}
+	if srcView, srcOK := resolveAuthorizedSourceRef(ctx, d.s, caller, msg); srcOK && srcView != nil {
+		res.SourceRef = srcView
+	}
 	return res, nil
 }
 
@@ -2657,6 +2668,30 @@ func resolveProactiveOutboundRouting(
 		writeError(w, http.StatusConflict, ErrCodeConversationNotResolved, "conversation key derivation failed: "+deriveErr.Error(), nil)
 		return nil, deriveErr
 	}
+	// Validate reply_to_message_id (same-conversation or authorized cross-conv
+	// source reference) BEFORE ResolveOrCreateConversationByKey so any refusal
+	// leaves zero conversation rows behind (ptone/scion#13359).
+	var (
+		replyRefPrevalidated bool
+		sameConvReplyToID    string
+		sourceConvID         string
+		sourceMsgID          string
+	)
+	if rawReplyTo := strings.TrimSpace(req.ReplyToMessageID); rawReplyTo != "" {
+		existingConvID := ""
+		if existingConv, lookupErr := s.store.GetConversationByExternalRef(ctx, "native", extRef); lookupErr == nil && existingConv != nil {
+			existingConvID = existingConv.ID
+		}
+		var refOK bool
+		sameConvReplyToID, sourceConvID, sourceMsgID, refOK = resolveOutboundReplyReference(
+			ctx, s, w, deliveryProactiveUpdate, existingConvID, "", u.ID, agent, rawReplyTo,
+		)
+		if !refOK {
+			return nil, errors.New("proactive reply_to_message_id validation failed")
+		}
+		replyRefPrevalidated = true
+	}
+
 	var keyOpts []messaging.ConversationByKeyOption
 	s.mu.RLock()
 	wcs := s.webChatStore
@@ -2683,6 +2718,10 @@ func resolveProactiveOutboundRouting(
 		UserResolved:          true,
 		ExplicitUserRecipient: true,
 		ProactiveOwnerUserID:  u.ID,
+		ReplyRefPrevalidated:  replyRefPrevalidated,
+		SameConvReplyToID:     sameConvReplyToID,
+		SourceConversationID:  sourceConvID,
+		SourceMessageID:       sourceMsgID,
 	}, nil
 }
 
@@ -2751,6 +2790,241 @@ func (s *Server) handleVoiceUpdateAction(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleAgentProactiveEligibility(w http.ResponseWriter, r *http.Request, id string) {
 	handleAgentProactiveEligibilityCore(s, w, r, id)
+}
+
+func toVoiceProtoSourceRef(v *sourceref.View) *voiceproto.SourceRefView {
+	if v == nil {
+		return nil
+	}
+	return &voiceproto.SourceRefView{
+		ConversationID:   v.ConversationID,
+		MessageID:        v.MessageID,
+		ConversationKind: v.ConversationKind,
+		ConversationKey:  v.ConversationKey,
+		ProjectID:        v.ProjectID,
+		ProjectSlug:      v.ProjectSlug,
+		ConversationName: v.ConversationName,
+		SenderName:       v.SenderName,
+		CreatedAt:        v.CreatedAt.UTC().Format(time.RFC3339),
+		Permalink:        v.Permalink,
+		Excerpt:          v.Excerpt,
+	}
+}
+
+// resolveAuthorizedSourceRef resolves a Live message's cross-conversation
+// source reference for the live human caller, failing closed on any missing
+// row, conversation mismatch, soft-delete, non-native conversation, or revoked
+// read permission (ptone/scion#13359).
+func resolveAuthorizedSourceRef(ctx context.Context, s *Server, caller Identity, liveMsg *store.Message) (*sourceref.View, bool) {
+	if s == nil || s.store == nil || caller == nil || liveMsg == nil {
+		return nil, false
+	}
+	if liveMsg.SourceConversationID == "" || liveMsg.SourceMessageID == "" {
+		return nil, false
+	}
+	if _, err := uuid.Parse(liveMsg.SourceConversationID); err != nil {
+		return nil, false
+	}
+	if _, err := uuid.Parse(liveMsg.SourceMessageID); err != nil {
+		return nil, false
+	}
+
+	sourceMsg, err := s.store.GetMessage(ctx, liveMsg.SourceMessageID)
+	if err != nil || sourceMsg == nil {
+		return nil, false
+	}
+	// Prove target conversation match to defend against row mismatch.
+	if sourceMsg.ConversationID == "" || sourceMsg.ConversationID != liveMsg.SourceConversationID {
+		return nil, false
+	}
+
+	sourceConv, err := s.store.GetConversation(ctx, liveMsg.SourceConversationID)
+	if err != nil || sourceConv == nil {
+		return nil, false
+	}
+	convKind, convKey, threadProjID, nativeOK := deriveNativeSourceChatKey(sourceConv)
+	if !nativeOK {
+		return nil, false
+	}
+
+	// Live re-authorization with the caller's actual Identity (preserving
+	// *ScopedUserIdentity / UAT scopes and view_as_member session mode).
+	if !s.canUserReadMessage(ctx, caller, sourceMsg) {
+		return nil, false
+	}
+	if token, isScoped := caller.(*ScopedUserIdentity); isScoped {
+		check := s.newSelfScopeCheck(ctx, token, permInboxRead)
+		tokOK, tokErr := s.tokenMayReadConversation(ctx, token, check, sourceConv)
+		if tokErr != nil || !tokOK {
+			return nil, false
+		}
+	}
+
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+
+	var (
+		projectID        string
+		projectSlug      string
+		conversationName string
+		permalink        string
+	)
+	if convKind == sourceref.KindThread {
+		projectID = threadProjID
+		if proj, pErr := s.store.GetProject(ctx, projectID); pErr == nil && proj != nil {
+			projectSlug = proj.Slug
+		}
+		if wcs != nil {
+			if topic, tErr := wcs.GetTopic(ctx, convKey); tErr == nil && topic != nil && strings.TrimSpace(topic.Name) != "" {
+				conversationName = strings.TrimSpace(topic.Name)
+			}
+		}
+		if conversationName == "" {
+			conversationName = strings.TrimSpace(sourceConv.DisplayName)
+		}
+		if conversationName == "" {
+			conversationName = convKey
+		}
+		permalink = sourceref.ThreadPermalink(projectID, convKey, sourceMsg.ID)
+	} else {
+		// Direct message: derive peer label and optional agent project.
+		kA, idA, kB, idB, parseErr := messages.ParseDMKey(convKey)
+		if parseErr != nil {
+			return nil, false
+		}
+		peerKind, peerID := kA, idA
+		if kA == caller.Type() && idA == caller.ID() {
+			peerKind, peerID = kB, idB
+		}
+		switch {
+		case !canonicalStarID(peerID):
+			conversationName = starKindLabel(peerKind)
+		case peerKind == "user":
+			u, _ := s.store.GetUser(ctx, peerID)
+			conversationName = starUserLabel(u)
+		case peerKind == "agent":
+			var ag *store.Agent
+			if agents, aErr := s.store.GetAgentsByIDsIncludingDeleted(ctx, []string{peerID}); aErr == nil {
+				ag = agents[peerID]
+			}
+			conversationName = starAgentLabel(ag)
+			if ag != nil && ag.ProjectID != "" {
+				if proj, pErr := s.store.GetProject(ctx, ag.ProjectID); pErr == nil && proj != nil {
+					projectID = proj.ID
+					projectSlug = proj.Slug
+				}
+			}
+		default:
+			conversationName = starLabelDM
+		}
+		permalink = sourceref.DMPermalink(convKey, sourceMsg.ID)
+	}
+
+	// Derive sender display label using the same rules as handlers_chat_stars.go.
+	senderKind := starSenderKind(sourceMsg.Sender)
+	var senderName string
+	switch {
+	case senderKind == "":
+		senderName = starLabelSomeone
+	case !canonicalStarID(sourceMsg.SenderID):
+		senderName = starKindLabel(senderKind)
+	case senderKind == "user":
+		u, _ := s.store.GetUser(ctx, sourceMsg.SenderID)
+		senderName = starUserLabel(u)
+	default:
+		var ag *store.Agent
+		if agents, aErr := s.store.GetAgentsByIDsIncludingDeleted(ctx, []string{sourceMsg.SenderID}); aErr == nil {
+			ag = agents[sourceMsg.SenderID]
+		}
+		senderName = starAgentLabel(ag)
+	}
+
+	return &sourceref.View{
+		ConversationID:   sourceConv.ID,
+		MessageID:        sourceMsg.ID,
+		ConversationKind: convKind,
+		ConversationKey:  convKey,
+		ProjectID:        projectID,
+		ProjectSlug:      projectSlug,
+		ConversationName: conversationName,
+		SenderName:       senderName,
+		CreatedAt:        sourceMsg.CreatedAt.UTC(),
+		Permalink:        permalink,
+		Excerpt:          sourceref.BuildExcerpt(sourceMsg.Msg),
+	}, true
+}
+
+type voiceSourceRefDeps struct {
+	s *Server
+}
+
+var _ hubvoice.SourceRefDeps = voiceSourceRefDeps{}
+
+func (d voiceSourceRefDeps) ExperimentEnabled() bool {
+	return d.s.experimentEnabled(experiments.VoiceMode)
+}
+
+func (d voiceSourceRefDeps) AdmitUserRequest(r *http.Request) hubvoice.AdmitResult {
+	return voiceProactiveDeps(d).AdmitUserRequest(r)
+}
+
+func (d voiceSourceRefDeps) ResolveAuthorizedSourceRefForLiveMessage(ctx context.Context, snap hubvoice.AuthSnapshot, liveMessageID string) (*sourceref.View, bool) {
+	if d.s == nil || d.s.store == nil || snap.UserID == "" || liveMessageID == "" {
+		return nil, false
+	}
+	caller, ok := snap.Identity.(Identity)
+	if !ok || caller == nil {
+		return nil, false
+	}
+	liveMsg, err := d.s.store.GetMessage(ctx, liveMessageID)
+	if err != nil || liveMsg == nil || liveMsg.ID != liveMessageID {
+		return nil, false
+	}
+	if liveMsg.SourceConversationID == "" || liveMsg.SourceMessageID == "" {
+		return nil, false
+	}
+
+	// Verify caller is authorized to access liveMsg as an admitted Live item.
+	// Covered-DM admission is intentionally kept off until ptone/scion#13355.
+	admitted := false
+
+	// 1. Personal delegate DM reply (deliveryDelegateDirect).
+	if del, delErr := d.s.store.GetPersonalDelegateByOwner(ctx, snap.UserID); delErr == nil && del != nil {
+		delegatePrincipal := hubdelegate.PrincipalKind + ":" + del.ID
+		if liveMsg.RecipientID == del.ID && liveMsg.Recipient == delegatePrincipal &&
+			strings.HasPrefix(liveMsg.Sender, "agent:") && liveMsg.SenderID != "" {
+			if senderAgent, agErr := d.s.store.GetAgent(ctx, liveMsg.SenderID); agErr == nil &&
+				senderAgent != nil && senderAgent.DeletedAt.IsZero() && liveMsg.ProjectID == senderAgent.ProjectID {
+				svc := d.s.authorizeSvc()
+				if allowed, _ := svc.AuthorizeUserToAgent(ctx, caller, senderAgent); allowed {
+					admitted = true
+				}
+			}
+		}
+	}
+
+	// 2. Proactive update backing message (deliveryProactiveUpdate).
+	if !admitted {
+		if p, hasProactive := d.s.store.(voiceProactiveStoreProvider); hasProactive {
+			if ps := p.VoiceProactive(); ps != nil {
+				if upd, uErr := ps.GetUpdateBySourceMessageID(ctx, snap.UserID, liveMsg.ID); uErr == nil && upd != nil {
+					if access, vErr := voiceProactiveDeps(d).VerifyUpdateSourceAccess(ctx, snap, upd); vErr == nil && access.Allowed {
+						admitted = true
+					}
+				}
+			}
+		}
+	}
+
+	if !admitted {
+		return nil, false
+	}
+	return resolveAuthorizedSourceRef(ctx, d.s, caller, liveMsg)
+}
+
+func newVoiceSourceRefHandler(s *Server) *hubvoice.SourceRefHTTPHandler {
+	return hubvoice.NewSourceRefHTTPHandler(voiceSourceRefDeps{s})
 }
 
 type voiceMemoryDeps struct {

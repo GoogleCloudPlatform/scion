@@ -247,16 +247,24 @@ A confirmation that a message was "accepted" means the Hub handed it to the
 agent's runtime, which buffered it; it does not confirm the agent has read it.
 
 Replying to a specific message (--reply-to <message-id>):
-  Works in direct conversations, group conversations, and agent-to-agent DMs
-  (not with group[...] fan-out). Pass the stored UUID of the message being
-  answered: the incoming envelope's message_id (or the id field from
-  'scion conversation messages --json'). The Hub validates the parent before
-  persisting or delivering and refuses invalid requests without storing a row:
+  Works in direct conversations, group conversations, agent-to-agent DMs, and
+  Live targets (personal-delegate DMs and voice-delegate:<user-id> proactive
+  updates; not with group[...] fan-out). Pass the stored UUID of the message
+  being answered: the incoming envelope's message_id (or the id field from
+  'scion conversation messages --json'). On Live targets, --reply-to may also
+  reference an authorized message from another native chat conversation (thread
+  or DM) that both sender and recipient can read, linking the Live reply back
+  to the original chat message without copying its text. The Hub validates the
+  reference before persisting or delivering and refuses invalid requests
+  without storing a row:
     - 400 "reply_to_message_id must be a valid UUID" (malformed value, such as
       a conversation ID or thread name)
     - 403 "reply_to_message_id is not authorized for this conversation"
-      (nonexistent message, message in another conversation, or one the sender
-      cannot access)
+      (non-Live target: nonexistent message, message in another conversation,
+      or one the sender cannot access)
+    - 403 "reply_to_message_id is not authorized for this reply"
+      (Live target: nonexistent, deleted, non-native, or unauthorized source
+      message for sender or recipient)
     - 403 "reply_to_message_id requires a resolved conversation"
     - 400 "cannot reply to a reaction"
   Older CLI builds do not register --reply-to and fail with
@@ -2503,7 +2511,7 @@ func init() {
 	// Retained flags (core message functionality)
 	messageCmd.Flags().BoolVarP(&msgInterrupt, "interrupt", "i", false, "Interrupt the harness before sending the message")
 	messageCmd.Flags().BoolVarP(&msgWake, "wake", "w", false, "Resume a suspended agent before delivering the message")
-	messageCmd.Flags().StringVar(&msgReplyTo, "reply-to", "", "Stored message ID (UUID) this message replies to: the incoming envelope's message_id, in the same conversation (not a conversation or thread ID)")
+	messageCmd.Flags().StringVar(&msgReplyTo, "reply-to", "", "Stored message ID (UUID) this message replies to: the incoming envelope's message_id in the same conversation, or on Live targets an authorized message from another native chat conversation (not a conversation or thread ID)")
 	messageCmd.Flags().StringVar(&msgWait, "wait", "", "Wait for delivery to settle after sending (optional duration with '=', e.g. --wait or --wait=2m; default 120s, max 10m; requires hub.message_delivery_status)")
 	messageCmd.Flags().Lookup("wait").NoOptDefVal = messageWaitDefaultSentinel
 	messageCmd.Flags().StringArrayVar(&msgArtifacts, "artifact", nil, "Reference a published artifact (work product to review, version or find later; use --attach for a file that is part of this message) (scion://artifact/<id>[@<seq>]), repeatable, at most 10. The reference is added to the message text and the recipient is shown how to fetch it; the hub attaches only artifacts you can read.")

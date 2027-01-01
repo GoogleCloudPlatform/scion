@@ -136,6 +136,7 @@ var routePermissionClassifications = map[string]string{
 	"PUT /api/v1/voice/proactive/devices/{installationId}": "authenticated:voice",
 	"GET /api/v1/voice/updates":                            "authenticated:voice",
 	"POST /api/v1/voice/updates/{id}/action":               "authenticated:voice",
+	"GET /api/v1/voice/source-ref/{liveMessageId}":         "authenticated:voice",
 	"GET /api/v1/voice/memory":                             "authenticated:voice",
 	"POST /api/v1/voice/memory":                            "authenticated:voice",
 	"PATCH /api/v1/voice/memory/{id}":                      "authenticated:voice",

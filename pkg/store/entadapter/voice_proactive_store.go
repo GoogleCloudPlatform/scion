@@ -809,6 +809,30 @@ func (s *VoiceProactiveStore) GetUpdate(ctx context.Context, ownerUserID, update
 	return entVoiceProactiveUpdateToStore(row), nil
 }
 
+// GetUpdateBySourceMessageID returns the latest proactive update row owned by
+// ownerUserID whose backing Live message is sourceMessageID.
+func (s *VoiceProactiveStore) GetUpdateBySourceMessageID(ctx context.Context, ownerUserID, sourceMessageID string) (*store.VoiceProactiveUpdate, error) {
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	msgUID, err := parseUUID(sourceMessageID)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.client.VoiceProactiveUpdate.Query().
+		Where(
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+			voiceproactiveupdate.SourceMessageIDEQ(msgUID),
+		).
+		Order(ent.Desc(voiceproactiveupdate.FieldCursorSeq), ent.Desc(voiceproactiveupdate.FieldRevision)).
+		First(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entVoiceProactiveUpdateToStore(row), nil
+}
+
 // ListUpdates returns cursor-paginated proactive updates for ownerUserID.
 func (s *VoiceProactiveStore) ListUpdates(ctx context.Context, ownerUserID string, opts store.VoiceProactiveUpdateListOptions) ([]*store.VoiceProactiveUpdate, error) {
 	ownerUID, err := parseUUID(ownerUserID)

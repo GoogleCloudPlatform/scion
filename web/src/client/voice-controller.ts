@@ -118,8 +118,10 @@ import {
   VoiceContinuityStorage,
   type VoiceContinuityStorageOptions,
 } from './voice-continuity-storage.js';
-import type {
-  AckReplyResponse,
+import {
+  normalizeSourceRef,
+  toSourceRefWire,
+  type AckReplyResponse,
   AnswerSourceMessage,
   AudioFrame,
   BulkDismissRepliesRequest,
@@ -1813,6 +1815,20 @@ export class VoiceController {
           nextParents[r.parent.messageId] = r.parent;
         }
       }
+      // Keep source_ref in sync on already-known reply cards when authoritative
+      // HTTP hydration refreshes them (clearing stale links if revoked).
+      const normalizedRef = toSourceRefWire(normalizeSourceRef(r.sourceRef));
+      this.replyCards = this.replyCards.map((c) => {
+        if (c.message_id !== r.messageId) return c;
+        if (normalizedRef) {
+          return { ...c, source_ref: normalizedRef };
+        }
+        if (c.source_ref) {
+          const { source_ref: _dropped, ...rest } = c;
+          return rest;
+        }
+        return c;
+      });
     }
     this.hydratedParents = nextParents;
 
@@ -1843,6 +1859,7 @@ export class VoiceController {
       .sort((a, b) => createdAtMs(a) - createdAtMs(b))
       .map((r, i, all) => {
         const replyTo = r.replyToMessageId?.trim() || undefined;
+        const sourceRefWire = toSourceRefWire(normalizeSourceRef(r.sourceRef));
         if (!this.replyMeta[r.messageId]) {
           this.replyMeta[r.messageId] = {
             receivedAtMs: createdAtMs(r),
@@ -1866,6 +1883,7 @@ export class VoiceController {
           sender: r.senderAgentSlug || r.senderAgentId || 'agent',
           project: r.projectSlug || r.projectId || '',
           summary: r.body ?? '',
+          ...(sourceRefWire ? { source_ref: sourceRefWire } : {}),
           // Negative so the older backlog always sorts before live cards (server seqs are >= 1).
           arrival_seq: i - all.length,
           // A presented-but-unacknowledged reply was interrupted before completion.
@@ -2057,6 +2075,7 @@ export class VoiceController {
 
     const hydratedCompleted: ReplyCardMessage[] = filteredCompleted.map((r, i, all) => {
       const replyTo = r.replyToMessageId?.trim() || undefined;
+      const sourceRefWire = toSourceRefWire(normalizeSourceRef(r.sourceRef));
       // Place restored history before both pending backlog (negative) and live WS cards (>= 1).
       const seq = -10000 + (i - all.length);
       this.hydratedHistoryReplyIds.add(r.messageId);
@@ -2083,6 +2102,7 @@ export class VoiceController {
         sender: r.senderAgentSlug || r.senderAgentId || 'agent',
         project: r.projectSlug || r.projectId || '',
         summary: r.body ?? '',
+        ...(sourceRefWire ? { source_ref: sourceRefWire } : {}),
         arrival_seq: seq,
         playback_state: 'completed',
       };
@@ -2095,6 +2115,25 @@ export class VoiceController {
     }
     this.historyHydration = 'ready';
     this.notify();
+  }
+
+  /**
+   * Clears a stale cross-conversation source_ref from any cached reply cards
+   * matching `liveMessageId` (e.g. after a 404 from GET /api/v1/voice/source-ref/{id}).
+   */
+  clearSourceRef(liveMessageId: string): void {
+    const id = liveMessageId.trim();
+    if (!id) return;
+    let changed = false;
+    this.replyCards = this.replyCards.map((c) => {
+      if (c.message_id !== id || !c.source_ref) return c;
+      changed = true;
+      const { source_ref: _dropped, ...rest } = c;
+      return rest;
+    });
+    if (changed) {
+      this.notify();
+    }
   }
 
   /** Connects (or reconnects) the WebSocket without starting microphone capture. */

@@ -82,6 +82,7 @@ type IncomingReply struct {
 	Project        string
 	Summary        string
 	Link           string
+	SourceRef      *SourceRefView
 	FrameCount     int
 	SenderAgentID  string
 	ProjectID      string
@@ -4644,6 +4645,7 @@ func (s *Session) emitReplyCardWithAttemptLocked(rec *ReplyRecord, attemptID str
 		Project:            rec.Project,
 		Summary:            rec.Summary,
 		Link:               rec.Link,
+		SourceRef:          rec.SourceRef,
 		ArrivalSeq:         rec.ArrivalSeq,
 		PlaybackState:      rec.PlaybackState,
 		HasRemainder:       rec.HasRemainder,

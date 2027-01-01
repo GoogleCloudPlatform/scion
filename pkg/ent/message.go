@@ -96,6 +96,10 @@ type Message struct {
 	OnBehalfOf *string `json:"on_behalf_of,omitempty"`
 	// ReplyToMessageID holds the value of the "reply_to_message_id" field.
 	ReplyToMessageID *uuid.UUID `json:"reply_to_message_id,omitempty"`
+	// SourceConversationID holds the value of the "source_conversation_id" field.
+	SourceConversationID *uuid.UUID `json:"source_conversation_id,omitempty"`
+	// SourceMessageID holds the value of the "source_message_id" field.
+	SourceMessageID *uuid.UUID `json:"source_message_id,omitempty"`
 	// Created holds the value of the "created" field.
 	Created      time.Time `json:"created,omitempty"`
 	selectValues sql.SelectValues
@@ -106,7 +110,7 @@ func (*Message) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case message.FieldFanoutPrimaryID, message.FieldConversationID, message.FieldSenderProjectID, message.FieldRecipientProjectID, message.FieldReplyToMessageID:
+		case message.FieldFanoutPrimaryID, message.FieldConversationID, message.FieldSenderProjectID, message.FieldRecipientProjectID, message.FieldReplyToMessageID, message.FieldSourceConversationID, message.FieldSourceMessageID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
 		case message.FieldUrgent, message.FieldBroadcasted, message.FieldRead, message.FieldChatV2Origin, message.FieldFanoutCopy:
 			values[i] = new(sql.NullBool)
@@ -396,6 +400,20 @@ func (_m *Message) assignValues(columns []string, values []any) error {
 				_m.ReplyToMessageID = new(uuid.UUID)
 				*_m.ReplyToMessageID = *value.S.(*uuid.UUID)
 			}
+		case message.FieldSourceConversationID:
+			if value, ok := values[i].(*sql.NullScanner); !ok {
+				return fmt.Errorf("unexpected type %T for field source_conversation_id", values[i])
+			} else if value.Valid {
+				_m.SourceConversationID = new(uuid.UUID)
+				*_m.SourceConversationID = *value.S.(*uuid.UUID)
+			}
+		case message.FieldSourceMessageID:
+			if value, ok := values[i].(*sql.NullScanner); !ok {
+				return fmt.Errorf("unexpected type %T for field source_message_id", values[i])
+			} else if value.Valid {
+				_m.SourceMessageID = new(uuid.UUID)
+				*_m.SourceMessageID = *value.S.(*uuid.UUID)
+			}
 		case message.FieldCreated:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created", values[i])
@@ -598,6 +616,16 @@ func (_m *Message) String() string {
 	builder.WriteString(", ")
 	if v := _m.ReplyToMessageID; v != nil {
 		builder.WriteString("reply_to_message_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.SourceConversationID; v != nil {
+		builder.WriteString("source_conversation_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
+	if v := _m.SourceMessageID; v != nil {
+		builder.WriteString("source_message_id=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteString(", ")
