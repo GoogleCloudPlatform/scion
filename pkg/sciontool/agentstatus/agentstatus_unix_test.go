@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,6 +93,95 @@ func TestRunAskUserStaysWaitingThroughToolEnd(t *testing.T) {
 	}
 }
 
+type fakeRelayTimer struct {
+	mu      sync.Mutex
+	armed   bool
+	ch      chan time.Time
+	armedCh chan time.Duration
+	stopCh  chan struct{}
+}
+
+func newFakeRelayTimer() *fakeRelayTimer {
+	return &fakeRelayTimer{
+		ch:      make(chan time.Time, 1),
+		armedCh: make(chan time.Duration, 8),
+		stopCh:  make(chan struct{}, 8),
+	}
+}
+
+func (f *fakeRelayTimer) newTimer(d time.Duration) statusrelay.Timer {
+	f.mu.Lock()
+	f.armed = true
+	f.mu.Unlock()
+	select {
+	case f.armedCh <- d:
+	default:
+	}
+	return f
+}
+
+func (f *fakeRelayTimer) C() <-chan time.Time { return f.ch }
+
+func (f *fakeRelayTimer) Reset(d time.Duration) bool {
+	f.mu.Lock()
+	wasArmed := f.armed
+	f.armed = true
+	f.mu.Unlock()
+	select {
+	case f.armedCh <- d:
+	default:
+	}
+	return wasArmed
+}
+
+func (f *fakeRelayTimer) Stop() bool {
+	f.mu.Lock()
+	wasArmed := f.armed
+	f.armed = false
+	f.mu.Unlock()
+	if wasArmed {
+		select {
+		case f.stopCh <- struct{}{}:
+		default:
+		}
+	}
+	return wasArmed
+}
+
+func (f *fakeRelayTimer) isArmed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.armed
+}
+
+func (f *fakeRelayTimer) waitArmed(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.armedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for debounce timer to arm")
+	}
+}
+
+func (f *fakeRelayTimer) waitStopped(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.stopCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for debounce timer to stop")
+	}
+}
+
+// advance delivers a tick on the timer channel to simulate the debounce window
+// elapsing. If the relay failed to disarm timerC on cancel, it would emit the
+// stale pending update.
+func (f *fakeRelayTimer) advance() {
+	select {
+	case f.ch <- time.Now():
+	default:
+	}
+}
+
 // TestRun_CancelsPendingStatusRelayTimer verifies that `sciontool status`
 // urgent/sticky transitions (blocked, idle, task_completed, ask_user) cancel
 // any pending debounced active-work timer in sciontool init and POST
@@ -130,10 +220,12 @@ func TestRun_CancelsPendingStatusRelayTimer(t *testing.T) {
 	if client == nil {
 		t.Fatal("hub.NewClient returned nil")
 	}
+	ft := newFakeRelayTimer()
 	sockPath := statusrelay.SocketPath(home)
 	relay, err := statusrelay.New(statusrelay.Config{
 		SocketPath: sockPath,
 		Debounce:   250 * time.Millisecond,
+		NewTimer:   ft.newTimer,
 		Sender:     client.UpdateStatus,
 	})
 	if err != nil {
@@ -144,13 +236,15 @@ func TestRun_CancelsPendingStatusRelayTimer(t *testing.T) {
 	}
 	defer func() { _ = relay.Stop(context.Background()) }()
 
-	// Queue a debounced executing update.
+	// Queue a debounced executing update and wait until the relay arms the
+	// debounce timer so the pending timer is guaranteed active before Run.
 	if err := statusrelay.SendUpdate(sockPath, hub.StatusUpdate{
 		Activity: state.ActivityExecuting,
 		ToolName: "run_command",
 	}); err != nil {
 		t.Fatalf("SendUpdate: %v", err)
 	}
+	ft.waitArmed(t)
 
 	// Run urgent `sciontool status blocked`: must POST immediately and cancel
 	// the pending executing update.
@@ -169,10 +263,21 @@ func TestRun_CancelsPendingStatusRelayTimer(t *testing.T) {
 		t.Fatal("expected blocked to POST synchronously")
 	}
 
-	// Pending executing must not fire after blocked.
+	// Pending executing timer must be stopped by the cancel datagram and never
+	// fire after blocked, including after advancing the fake timer and draining
+	// the relay on Stop.
+	ft.waitStopped(t)
+	if ft.isArmed() {
+		t.Fatal("expected debounce timer to be disarmed after blocked")
+	}
+	ft.advance()
+	if err := relay.Stop(context.Background()); err != nil {
+		t.Fatalf("relay.Stop: %v", err)
+	}
+
 	select {
 	case u := <-received:
 		t.Fatalf("pending executing emitted after blocked: %+v", u)
-	case <-time.After(350 * time.Millisecond):
+	default:
 	}
 }
