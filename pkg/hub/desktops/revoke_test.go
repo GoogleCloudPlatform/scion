@@ -66,20 +66,118 @@ func (f *revokeFixture) addParticipant(t *testing.T, owner, id, role string) {
 	_ = resp.Body.Close()
 }
 
+type expectedObservationTarget struct {
+	allocationID string
+	connectionID string
+	obsSeq       uint64
+	sessionGen   int64
+	controlGen   int64
+}
+
+// readRequiredObservationMarker reads (binary frame, text marker) pairs from ws
+// under one single absolute deadline until the exact expected post-take target
+// arrives. It validates identity, shape, session generation, and future or
+// inconsistent sequence/control fields before discarding only strictly older
+// superseded pairs, and never prints raw correlation tokens or whole markers.
+func readRequiredObservationMarker(t *testing.T, ws *websocket.Conn, want expectedObservationTarget, timeout time.Duration) ([]byte, desktop.ObservationMarker, int) {
+	t.Helper()
+	require.NotEmpty(t, want.allocationID, "expected allocation_id must be nonempty")
+	require.NotEmpty(t, want.connectionID, "expected connection_id must be nonempty")
+	require.NotZero(t, want.obsSeq, "expected observation_seq must be positive")
+
+	deadline := time.Now().Add(timeout)
+	require.NoError(t, ws.SetReadDeadline(deadline))
+	defer func() { _ = ws.SetReadDeadline(time.Time{}) }()
+
+	var frame []byte
+	var sawBinary bool
+	discarded := 0
+	for {
+		mt, data, err := ws.ReadMessage()
+		require.NoError(t, err, "stream read failed before required observation marker (want obs_seq=%d session_gen=%d control_gen=%d)",
+			want.obsSeq, want.sessionGen, want.controlGen)
+		require.False(t, time.Now().After(deadline), "single absolute deadline expired waiting for required observation marker")
+
+		if mt == websocket.BinaryMessage {
+			require.NotEmpty(t, data, "binary frame payload must be nonempty")
+			frame = data
+			sawBinary = true
+			continue
+		}
+		require.Equal(t, websocket.TextMessage, mt, "expected binary frame or text observation marker")
+		require.True(t, sawBinary, "expected at least one binary frame before observation marker")
+
+		var m desktop.ObservationMarker
+		require.NoError(t, json.Unmarshal(data, &m), "failed to decode observation marker")
+
+		// Check identity, shape, session, and future/inconsistent fields BEFORE
+		// discarding strictly older sequences.
+		require.Equal(t, desktop.ObservationMarkerMessageType, m.Type, "unexpected marker message type")
+		require.NotEmpty(t, m.AllocationID, "marker allocation_id must be nonempty")
+		require.Equal(t, want.allocationID, m.AllocationID, "marker allocation_id mismatch")
+		require.NotEmpty(t, m.ConnectionID, "marker connection_id must be nonempty")
+		require.Equal(t, want.connectionID, m.ConnectionID, "marker connection_id mismatch")
+		require.NotZero(t, m.ObservationSeq, "marker observation_seq must be positive")
+		require.NotZero(t, m.Width, "marker width must be positive")
+		require.NotZero(t, m.Height, "marker height must be positive")
+		require.NotEmpty(t, m.CorrelationToken, "marker correlation_token must be present")
+		require.Equal(t, want.sessionGen, m.SessionGeneration,
+			"unexpected session_generation (got=%d want=%d)", m.SessionGeneration, want.sessionGen)
+		require.LessOrEqual(t, m.ObservationSeq, want.obsSeq,
+			"unexpected future observation_seq (got=%d want=%d)", m.ObservationSeq, want.obsSeq)
+		require.LessOrEqual(t, m.ControlGeneration, want.controlGen,
+			"unexpected future control_generation (got=%d want=%d)", m.ControlGeneration, want.controlGen)
+
+		if m.ObservationSeq == want.obsSeq {
+			require.Equal(t, want.controlGen, m.ControlGeneration,
+				"inconsistent control_generation for required observation_seq (obs_seq=%d got_ctrl=%d want_ctrl=%d)",
+				m.ObservationSeq, m.ControlGeneration, want.controlGen)
+			return frame, m, discarded
+		}
+
+		// Discard only demonstrably superseded strictly older positive sequences
+		// at equal or earlier control generation.
+		discarded++
+		frame = nil
+		sawBinary = false
+	}
+}
+
 // driveAs opens a stream as principal, takes control, acknowledges the
 // observation and holds the 'a' key so a revocation has something to release.
 func (f *revokeFixture) driveAs(t *testing.T, principal string) {
 	t.Helper()
 	ws, _, init := dialCorrelatedStream(t, f.env.srv.URL, f.d.ID, principal, store.DesktopPrincipalHuman)
+	require.NotEmpty(t, init.ConnectionID, "initial observation marker must carry nonempty connection_id")
+
 	take := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/control/take", principal, store.DesktopPrincipalHuman, ControlRequest{ConnectionID: init.ConnectionID})
 	require.Equal(t, http.StatusOK, take.StatusCode)
+	var afterTake DesktopResponse
+	require.NoError(t, json.NewDecoder(take.Body).Decode(&afterTake))
 	_ = take.Body.Close()
-	_, m := readStreamFrameAndMarker(t, ws)
+
+	alloc, ok := f.mgr.GetByDesktopID(f.d.ID)
+	require.True(t, ok)
+	require.NotEmpty(t, afterTake.AllocationID, "take response must carry nonempty allocation_id")
+	require.Equal(t, alloc.Mux.Gate().InstanceID(), afterTake.AllocationID, "take response allocation_id must match gate instance")
+
+	_, requiredObsSeq, gateSessGen, gateCtrlGen := alloc.Mux.Gate().ViewerNeedsRenewal(init.ConnectionID)
+	require.NotZero(t, requiredObsSeq, "viewer must remain registered on gate after control take")
+	require.Equal(t, gateSessGen, afterTake.SessionGeneration, "take response session_generation must match gate")
+	require.Equal(t, gateCtrlGen, afterTake.ControlGeneration, "take response control_generation must match gate")
+
+	_, m, _ := readRequiredObservationMarker(t, ws, expectedObservationTarget{
+		allocationID: afterTake.AllocationID,
+		connectionID: init.ConnectionID,
+		obsSeq:       requiredObsSeq,
+		sessionGen:   gateSessGen,
+		controlGen:   gateCtrlGen,
+	}, 3*time.Second)
+
 	ack := ackStreamMarker(t, f.env, f.d.ID, principal, store.DesktopPrincipalHuman, m)
 	require.Equal(t, http.StatusOK, ack.StatusCode)
 	_ = ack.Body.Close()
-	alloc, ok := f.mgr.GetByDesktopID(f.d.ID)
-	require.True(t, ok)
+
 	assertAcceptedEdit(t, alloc.Mux.Gate(), ws, m.ControlGeneration, 'a')
 	f.ws = ws
 }
@@ -593,4 +691,389 @@ func TestRevoke_CountStackMatches_FailsExplicitlyAtCap(t *testing.T) {
 	count, err := countStackMatches("goroutine", 64, 128)
 	require.ErrorIs(t, err, errStackBufferCapExceeded)
 	assert.Zero(t, count, "truncated partial buffer must never be counted")
+}
+
+type sanitizedAckErrBody struct {
+	Error struct {
+		Code string `json:"code"`
+	} `json:"error"`
+}
+
+func decodeSanitizedAckErrCode(t *testing.T, resp *http.Response) string {
+	t.Helper()
+	defer func() { _ = resp.Body.Close() }()
+	var b sanitizedAckErrBody
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&b))
+	return b.Error.Code
+}
+
+func sanitizedMarkerSummary(m, base desktop.ObservationMarker) string {
+	return fmt.Sprintf(
+		"obs_seq=%d (rel %+d), session_gen=%d (rel %+d), control_gen=%d (rel %+d), same_conn=%t, token_present=%t",
+		m.ObservationSeq, int64(m.ObservationSeq)-int64(base.ObservationSeq),
+		m.SessionGeneration, m.SessionGeneration-base.SessionGeneration,
+		m.ControlGeneration, m.ControlGeneration-base.ControlGeneration,
+		m.ConnectionID == base.ConnectionID,
+		m.CorrelationToken != "",
+	)
+}
+
+func assertBlockedEdit(t *testing.T, gate *desktop.InputGate, src *desktop.SyntheticCaptureSource, ws *websocket.Conn, controlGen int64, key uint32) {
+	t.Helper()
+	before := gate.MetricsSnapshot()[controlGen]
+	beforeInjected := len(src.InjectedEvents())
+	require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, desktop.EncodeRFBKeyEvent(true, key)))
+	require.Eventually(t, func() bool {
+		return gate.MetricsSnapshot()[controlGen].Rejected == before.Rejected+1
+	}, 2*time.Second, 15*time.Millisecond, "input must be rejected while observation is unacknowledged")
+	after := gate.MetricsSnapshot()[controlGen]
+	assert.Equal(t, before.Accepted, after.Accepted, "blocked input must not be accepted")
+	assert.Equal(t, beforeInjected, len(src.InjectedEvents()), "blocked input must not reach capture source")
+}
+
+func requireKeyDownInjected(t *testing.T, src *desktop.SyntheticCaptureSource, key uint32) {
+	t.Helper()
+	for _, ev := range src.InjectedEvents() {
+		if ev.Kind == desktop.InputKindKey && ev.Keysym == key && ev.KeyDown {
+			return
+		}
+	}
+	t.Fatalf("expected key-down event for keysym %d to be injected", key)
+}
+
+// Verifies that readRequiredObservationMarker discards unread strictly older
+// pairs queued ahead of the required fresh pair under one absolute deadline —
+// covering both pre-take staleness and same-generation supersession — then
+// acknowledges once (200), injects held 'a', and preserves demotion 502.
+func TestRevoke_DriveAsSelector_DiscardsUnreadStalePairs(t *testing.T) {
+	t.Run("PreTakeStaleAheadOfFresh", func(t *testing.T) {
+		f := newRevokeFixture(t, "revoke-selector-pretake")
+		f.createDesktop(t, "owner-1")
+		f.addParticipant(t, "owner-1", "op-1", store.DesktopRoleOperator)
+
+		ws, _, initMarker := dialCorrelatedStream(t, f.env.srv.URL, f.d.ID, "op-1", store.DesktopPrincipalHuman)
+		alloc, ok := f.mgr.GetByDesktopID(f.d.ID)
+		require.True(t, ok)
+
+		// Induce an unread pre-take renewal pair on ws before POST /control/take.
+		alloc.Mux.RequireFreshObservation()
+		require.Eventually(t, func() bool {
+			needs, _, _, _ := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+			return !needs
+		}, 2*time.Second, 10*time.Millisecond, "pre-take renewal write must complete before take")
+
+		takeResp := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/control/take", "op-1", store.DesktopPrincipalHuman, ControlRequest{
+			ConnectionID: initMarker.ConnectionID,
+		})
+		require.Equal(t, http.StatusOK, takeResp.StatusCode)
+		var afterTake DesktopResponse
+		require.NoError(t, json.NewDecoder(takeResp.Body).Decode(&afterTake))
+		_ = takeResp.Body.Close()
+
+		_, requiredObsSeq, gateSessGen, gateCtrlGen := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+		require.NotZero(t, requiredObsSeq)
+		require.Equal(t, gateSessGen, afterTake.SessionGeneration)
+		require.Equal(t, gateCtrlGen, afterTake.ControlGeneration)
+
+		_, fresh, discarded := readRequiredObservationMarker(t, ws, expectedObservationTarget{
+			allocationID: afterTake.AllocationID,
+			connectionID: initMarker.ConnectionID,
+			obsSeq:       requiredObsSeq,
+			sessionGen:   gateSessGen,
+			controlGen:   gateCtrlGen,
+		}, 3*time.Second)
+		require.Equal(t, 1, discarded, "selector must discard exactly the one unread pre-take pair")
+
+		ack := ackStreamMarker(t, f.env, f.d.ID, "op-1", store.DesktopPrincipalHuman, fresh)
+		require.Equal(t, http.StatusOK, ack.StatusCode)
+		_ = ack.Body.Close()
+		t.Logf("selector pre-take stale discarded=%d selected=[%s]", discarded, sanitizedMarkerSummary(fresh, initMarker))
+
+		assertAcceptedEdit(t, alloc.Mux.Gate(), ws, fresh.ControlGeneration, 'a')
+		requireKeyDownInjected(t, f.src, 'a')
+
+		orig := f.env.deps.Store()
+		f.env.deps.setStore(advanceFailStore{Store: orig})
+		t.Cleanup(func() { f.env.deps.setStore(orig) })
+
+		resp := f.setRole(t, "op-1", store.DesktopRoleViewer)
+		assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+		body := decodeUnconfirmed(t, resp)
+		assert.Equal(t, "host_revocation_unconfirmed", body.Error.Code)
+	})
+
+	t.Run("SameGenerationStaleAheadOfFresh", func(t *testing.T) {
+		f := newRevokeFixture(t, "revoke-selector-samegen")
+		f.createDesktop(t, "owner-1")
+		f.addParticipant(t, "owner-1", "op-1", store.DesktopRoleOperator)
+
+		ws, _, initMarker := dialCorrelatedStream(t, f.env.srv.URL, f.d.ID, "op-1", store.DesktopPrincipalHuman)
+		alloc, ok := f.mgr.GetByDesktopID(f.d.ID)
+		require.True(t, ok)
+
+		takeResp := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/control/take", "op-1", store.DesktopPrincipalHuman, ControlRequest{
+			ConnectionID: initMarker.ConnectionID,
+		})
+		require.Equal(t, http.StatusOK, takeResp.StatusCode)
+		var afterTake DesktopResponse
+		require.NoError(t, json.NewDecoder(takeResp.Body).Decode(&afterTake))
+		_ = takeResp.Body.Close()
+
+		// Wait for the first post-take marker to finish writing (still unread on ws),
+		// then induce a same-generation renewal so ws holds two pairs at the SAME
+		// (session_gen, control_gen) with strictly increasing obs_seq.
+		require.Eventually(t, func() bool {
+			needs, _, _, _ := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+			return !needs
+		}, 2*time.Second, 10*time.Millisecond, "first post-take renewal write must complete")
+
+		alloc.Mux.RequireFreshObservation()
+		_, requiredObsSeq, gateSessGen, gateCtrlGen := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+		require.NotZero(t, requiredObsSeq)
+		require.Equal(t, gateSessGen, afterTake.SessionGeneration)
+		require.Equal(t, gateCtrlGen, afterTake.ControlGeneration)
+
+		_, fresh, discarded := readRequiredObservationMarker(t, ws, expectedObservationTarget{
+			allocationID: afterTake.AllocationID,
+			connectionID: initMarker.ConnectionID,
+			obsSeq:       requiredObsSeq,
+			sessionGen:   gateSessGen,
+			controlGen:   gateCtrlGen,
+		}, 3*time.Second)
+		require.Equal(t, 1, discarded, "selector must discard the superseded same-generation pair")
+
+		ack := ackStreamMarker(t, f.env, f.d.ID, "op-1", store.DesktopPrincipalHuman, fresh)
+		require.Equal(t, http.StatusOK, ack.StatusCode)
+		_ = ack.Body.Close()
+		t.Logf("selector same-gen stale discarded=%d selected=[%s]", discarded, sanitizedMarkerSummary(fresh, initMarker))
+
+		assertAcceptedEdit(t, alloc.Mux.Gate(), ws, fresh.ControlGeneration, 'a')
+		requireKeyDownInjected(t, f.src, 'a')
+	})
+}
+
+// Explicit negative control: a stale pre-take marker is rejected with 409
+// observation_not_ready and keeps input blocked; the subsequent fresh post-take
+// marker on the same connection succeeds (200), injects held 'a', and preserves
+// 502 host_revocation_unconfirmed on demotion.
+func TestRevoke_ObservationAck_StalePreTakeRejectedThenFreshAccepted(t *testing.T) {
+	f := newRevokeFixture(t, "revoke-stale-pretake-ctrl")
+	f.createDesktop(t, "owner-1")
+	f.addParticipant(t, "owner-1", "op-1", store.DesktopRoleOperator)
+
+	ws, _, initMarker := dialCorrelatedStream(t, f.env.srv.URL, f.d.ID, "op-1", store.DesktopPrincipalHuman)
+	alloc, ok := f.mgr.GetByDesktopID(f.d.ID)
+	require.True(t, ok)
+
+	alloc.Mux.RequireFreshObservation()
+	require.Eventually(t, func() bool {
+		needs, _, _, _ := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+		return !needs
+	}, 2*time.Second, 10*time.Millisecond, "pre-take renewal write must complete before take")
+
+	takeResp := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/control/take", "op-1", store.DesktopPrincipalHuman, ControlRequest{
+		ConnectionID: initMarker.ConnectionID,
+	})
+	require.Equal(t, http.StatusOK, takeResp.StatusCode)
+	var afterTake DesktopResponse
+	require.NoError(t, json.NewDecoder(takeResp.Body).Decode(&afterTake))
+	_ = takeResp.Body.Close()
+
+	// Consume and submit the queued pre-take marker directly to verify 409 + blocked input.
+	_, staleMarker := readStreamFrameAndMarker(t, ws)
+	require.Equal(t, initMarker.ConnectionID, staleMarker.ConnectionID)
+	require.Less(t, staleMarker.ControlGeneration, afterTake.ControlGeneration)
+
+	staleAck := ackStreamMarker(t, f.env, f.d.ID, "op-1", store.DesktopPrincipalHuman, staleMarker)
+	staleCode := decodeSanitizedAckErrCode(t, staleAck)
+	t.Logf("stale pre-take ack: http_status=%d error_code=%q marker=[%s] target_control_gen=%d (rel %+d)",
+		staleAck.StatusCode, staleCode, sanitizedMarkerSummary(staleMarker, initMarker),
+		afterTake.ControlGeneration, afterTake.ControlGeneration-initMarker.ControlGeneration)
+	assert.Equal(t, http.StatusConflict, staleAck.StatusCode)
+	assert.Equal(t, "observation_not_ready", staleCode)
+	assertBlockedEdit(t, alloc.Mux.Gate(), f.src, ws, afterTake.ControlGeneration, 'a')
+
+	// Select and acknowledge the fresh post-take marker on the same connection.
+	_, requiredObsSeq, gateSessGen, gateCtrlGen := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+	require.NotZero(t, requiredObsSeq)
+	_, freshMarker, discarded := readRequiredObservationMarker(t, ws, expectedObservationTarget{
+		allocationID: afterTake.AllocationID,
+		connectionID: initMarker.ConnectionID,
+		obsSeq:       requiredObsSeq,
+		sessionGen:   gateSessGen,
+		controlGen:   gateCtrlGen,
+	}, 3*time.Second)
+	require.Equal(t, 0, discarded)
+
+	freshAck := ackStreamMarker(t, f.env, f.d.ID, "op-1", store.DesktopPrincipalHuman, freshMarker)
+	require.Equal(t, http.StatusOK, freshAck.StatusCode)
+	_ = freshAck.Body.Close()
+	t.Logf("fresh post-take ack: http_status=%d marker=[%s]", freshAck.StatusCode, sanitizedMarkerSummary(freshMarker, initMarker))
+
+	assertAcceptedEdit(t, alloc.Mux.Gate(), ws, freshMarker.ControlGeneration, 'a')
+	requireKeyDownInjected(t, f.src, 'a')
+
+	orig := f.env.deps.Store()
+	f.env.deps.setStore(advanceFailStore{Store: orig})
+	t.Cleanup(func() { f.env.deps.setStore(orig) })
+
+	demoteResp := f.setRole(t, "op-1", store.DesktopRoleViewer)
+	assert.Equal(t, http.StatusBadGateway, demoteResp.StatusCode)
+	body := decodeUnconfirmed(t, demoteResp)
+	assert.Equal(t, "host_revocation_unconfirmed", body.Error.Code)
+}
+
+// Distinguishes repeated equivalent frame delivery (token preserved -> 200) from
+// actual invalidation between emission and acknowledgement (same-generation
+// observation_not_ready vs session-generation session_generation_mismatch).
+func TestRevoke_ObservationAck_InvalidationVsEquivalentRefresh(t *testing.T) {
+	t.Run("C1_EquivalentRefresh_PreservesToken_Acks200", func(t *testing.T) {
+		f := newRevokeFixture(t, "revoke-ctrl-c1")
+		f.createDesktop(t, "owner-1")
+		f.addParticipant(t, "owner-1", "op-1", store.DesktopRoleOperator)
+
+		ws, _, initMarker := dialCorrelatedStream(t, f.env.srv.URL, f.d.ID, "op-1", store.DesktopPrincipalHuman)
+		alloc, ok := f.mgr.GetByDesktopID(f.d.ID)
+		require.True(t, ok)
+
+		takeResp := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/control/take", "op-1", store.DesktopPrincipalHuman, ControlRequest{
+			ConnectionID: initMarker.ConnectionID,
+		})
+		require.Equal(t, http.StatusOK, takeResp.StatusCode)
+		var afterTake DesktopResponse
+		require.NoError(t, json.NewDecoder(takeResp.Body).Decode(&afterTake))
+		_ = takeResp.Body.Close()
+
+		_, requiredObsSeq, gateSessGen, gateCtrlGen := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+		_, postTakeMarker, _ := readRequiredObservationMarker(t, ws, expectedObservationTarget{
+			allocationID: afterTake.AllocationID,
+			connectionID: initMarker.ConnectionID,
+			obsSeq:       requiredObsSeq,
+			sessionGen:   gateSessGen,
+			controlGen:   gateCtrlGen,
+		}, 3*time.Second)
+
+		for i := byte(0); i < 3; i++ {
+			f.src.PushFrame(desktop.MakeLiveTestFrame(32, 24, initMarker.SessionGeneration, 0x50+i))
+		}
+
+		ack := ackStreamMarker(t, f.env, f.d.ID, "op-1", store.DesktopPrincipalHuman, postTakeMarker)
+		require.Equal(t, http.StatusOK, ack.StatusCode)
+		_ = ack.Body.Close()
+		t.Logf("C1 equivalent refresh: http_status=%d marker=[%s]", ack.StatusCode, sanitizedMarkerSummary(postTakeMarker, initMarker))
+
+		assertAcceptedEdit(t, alloc.Mux.Gate(), ws, postTakeMarker.ControlGeneration, 'a')
+	})
+
+	t.Run("C2_SameGenerationInvalidation_ObservationNotReady", func(t *testing.T) {
+		f := newRevokeFixture(t, "revoke-ctrl-c2")
+		f.createDesktop(t, "owner-1")
+		f.addParticipant(t, "owner-1", "op-1", store.DesktopRoleOperator)
+
+		ws, _, initMarker := dialCorrelatedStream(t, f.env.srv.URL, f.d.ID, "op-1", store.DesktopPrincipalHuman)
+		alloc, ok := f.mgr.GetByDesktopID(f.d.ID)
+		require.True(t, ok)
+
+		takeResp := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/control/take", "op-1", store.DesktopPrincipalHuman, ControlRequest{
+			ConnectionID: initMarker.ConnectionID,
+		})
+		require.Equal(t, http.StatusOK, takeResp.StatusCode)
+		var afterTake DesktopResponse
+		require.NoError(t, json.NewDecoder(takeResp.Body).Decode(&afterTake))
+		_ = takeResp.Body.Close()
+
+		_, requiredObsSeq, gateSessGen, gateCtrlGen := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+		_, emittedMarker, _ := readRequiredObservationMarker(t, ws, expectedObservationTarget{
+			allocationID: afterTake.AllocationID,
+			connectionID: initMarker.ConnectionID,
+			obsSeq:       requiredObsSeq,
+			sessionGen:   gateSessGen,
+			controlGen:   gateCtrlGen,
+		}, 3*time.Second)
+
+		// Induce same-generation invalidation between emission and acknowledgement.
+		alloc.Mux.RequireFreshObservation()
+
+		staleAck := ackStreamMarker(t, f.env, f.d.ID, "op-1", store.DesktopPrincipalHuman, emittedMarker)
+		staleCode := decodeSanitizedAckErrCode(t, staleAck)
+		t.Logf("C2 invalidated same-gen ack: http_status=%d error_code=%q marker=[%s]",
+			staleAck.StatusCode, staleCode, sanitizedMarkerSummary(emittedMarker, initMarker))
+		assert.Equal(t, http.StatusConflict, staleAck.StatusCode)
+		assert.Equal(t, "observation_not_ready", staleCode)
+		assertBlockedEdit(t, alloc.Mux.Gate(), f.src, ws, afterTake.ControlGeneration, 'a')
+
+		_, renewedObsSeq, renewedSessGen, renewedCtrlGen := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+		require.Equal(t, emittedMarker.ObservationSeq+1, renewedObsSeq)
+		_, renewedMarker, _ := readRequiredObservationMarker(t, ws, expectedObservationTarget{
+			allocationID: afterTake.AllocationID,
+			connectionID: initMarker.ConnectionID,
+			obsSeq:       renewedObsSeq,
+			sessionGen:   renewedSessGen,
+			controlGen:   renewedCtrlGen,
+		}, 3*time.Second)
+
+		freshAck := ackStreamMarker(t, f.env, f.d.ID, "op-1", store.DesktopPrincipalHuman, renewedMarker)
+		require.Equal(t, http.StatusOK, freshAck.StatusCode)
+		_ = freshAck.Body.Close()
+		t.Logf("C2 renewed ack: http_status=%d marker=[%s]", freshAck.StatusCode, sanitizedMarkerSummary(renewedMarker, initMarker))
+
+		assertAcceptedEdit(t, alloc.Mux.Gate(), ws, renewedMarker.ControlGeneration, 'a')
+	})
+
+	t.Run("C3_SessionGenerationBump_SessionGenerationMismatch", func(t *testing.T) {
+		f := newRevokeFixture(t, "revoke-ctrl-c3")
+		f.createDesktop(t, "owner-1")
+		f.addParticipant(t, "owner-1", "op-1", store.DesktopRoleOperator)
+
+		ws, _, initMarker := dialCorrelatedStream(t, f.env.srv.URL, f.d.ID, "op-1", store.DesktopPrincipalHuman)
+		alloc, ok := f.mgr.GetByDesktopID(f.d.ID)
+		require.True(t, ok)
+
+		takeResp := f.env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+f.d.ID+"/control/take", "op-1", store.DesktopPrincipalHuman, ControlRequest{
+			ConnectionID: initMarker.ConnectionID,
+		})
+		require.Equal(t, http.StatusOK, takeResp.StatusCode)
+		var afterTake DesktopResponse
+		require.NoError(t, json.NewDecoder(takeResp.Body).Decode(&afterTake))
+		_ = takeResp.Body.Close()
+
+		_, requiredObsSeq, gateSessGen, gateCtrlGen := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+		_, emittedMarker, _ := readRequiredObservationMarker(t, ws, expectedObservationTarget{
+			allocationID: afterTake.AllocationID,
+			connectionID: initMarker.ConnectionID,
+			obsSeq:       requiredObsSeq,
+			sessionGen:   gateSessGen,
+			controlGen:   gateCtrlGen,
+		}, 3*time.Second)
+
+		// Advance session generation before acknowledgement at the same control_gen.
+		nextSessGen := initMarker.SessionGeneration + 1
+		f.src.PushFrame(desktop.MakeLiveTestFrame(32, 24, nextSessGen, 0x66))
+
+		staleAck := ackStreamMarker(t, f.env, f.d.ID, "op-1", store.DesktopPrincipalHuman, emittedMarker)
+		staleCode := decodeSanitizedAckErrCode(t, staleAck)
+		t.Logf("C3 session_gen bump ack: http_status=%d error_code=%q marker=[%s] current_session_gen=%d (rel %+d)",
+			staleAck.StatusCode, staleCode, sanitizedMarkerSummary(emittedMarker, initMarker),
+			nextSessGen, nextSessGen-initMarker.SessionGeneration)
+		assert.Equal(t, http.StatusConflict, staleAck.StatusCode)
+		assert.Equal(t, "session_generation_mismatch", staleCode)
+		assertBlockedEdit(t, alloc.Mux.Gate(), f.src, ws, afterTake.ControlGeneration, 'a')
+
+		_, renewedObsSeq, renewedSessGen, renewedCtrlGen := alloc.Mux.Gate().ViewerNeedsRenewal(initMarker.ConnectionID)
+		require.Equal(t, nextSessGen, renewedSessGen)
+		_, renewedMarker, _ := readRequiredObservationMarker(t, ws, expectedObservationTarget{
+			allocationID: afterTake.AllocationID,
+			connectionID: initMarker.ConnectionID,
+			obsSeq:       renewedObsSeq,
+			sessionGen:   renewedSessGen,
+			controlGen:   renewedCtrlGen,
+		}, 3*time.Second)
+
+		freshAck := ackStreamMarker(t, f.env, f.d.ID, "op-1", store.DesktopPrincipalHuman, renewedMarker)
+		require.Equal(t, http.StatusOK, freshAck.StatusCode)
+		_ = freshAck.Body.Close()
+		t.Logf("C3 renewed ack: http_status=%d marker=[%s]", freshAck.StatusCode, sanitizedMarkerSummary(renewedMarker, initMarker))
+
+		assertAcceptedEdit(t, alloc.Mux.Gate(), ws, renewedMarker.ControlGeneration, 'a')
+	})
 }
