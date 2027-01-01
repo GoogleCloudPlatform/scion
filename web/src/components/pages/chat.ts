@@ -8475,9 +8475,9 @@ export class ScionPageChat extends LitElement {
                         phase-seed=${dmTitleHero.seed}
                       ></scion-agent-avatar>`
                     : nothing}
-                ${this.renderHeaderAgentStatusBadge(conv, compact)}
                 <span class="conv-text">${conv.peerName}</span>
               </span>
+              ${this.renderHeaderAgentStatusBadge(conv, compact)}
             </div>`
           : html`
               ${conv.threadName
