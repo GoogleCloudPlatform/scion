@@ -724,6 +724,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.voice_mode experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceProactive_FirstProofAndHTTPContract enables hub.voice_mode and verifies human session admission and live access re-verification",
 		Pin:    "TestVoiceProactive_FirstProofAndHTTPContract",
 	},
+	{OperationID: "voice.proactive.read", Method: "GET", Pattern: "/api/v1/voice/source-ref/{liveMessageId}"}: {
+		Reason: "the route answers 404 while the hub.voice_mode experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestLiveSourceRef_SendAuthzHydrationAndRevocation enables hub.voice_mode and verifies human session admission and live source re-authorization",
+		Pin:    "TestLiveSourceRef_SendAuthzHydrationAndRevocation",
+	},
 	{OperationID: "voice.proactive.write", Method: "POST", Pattern: "/api/v1/voice/updates/{id}/action"}: {
 		Reason: "the route answers 404 while the hub.voice_mode experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceProactive_FirstProofAndHTTPContract enables hub.voice_mode and verifies human session admission and item actions",
 		Pin:    "TestVoiceProactive_FirstProofAndHTTPContract",
