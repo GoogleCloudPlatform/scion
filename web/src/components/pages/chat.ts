@@ -456,6 +456,7 @@ function agentMemberToAgent(m: import('../shared/chat/chat-members.js').ChatAgen
     template: '',
     phase: (m.phase || '') as Agent['phase'],
     activity: (m.activity || '') as NonNullable<Agent['activity']>,
+    ...(m.suspendReason ? { suspendReason: m.suspendReason } : {}),
     slug: m.slug || '',
     lastSeen: m.lastSeen || '',
     ...(m.detailMessage ? { detail: { message: m.detailMessage } } : {}),
@@ -8237,14 +8238,19 @@ export class ScionPageChat extends LitElement {
   }
 
   /**
-   * Render the left-aligned icon-only agent activity status badge adjacent to
-   * the agent avatar on row 1 for agent DMs (between avatar and agent name)
-   * and group conversations with a default agent (immediately right of the
-   * avatar). Full state text (including retained suspended activity/reason) is
-   * preserved via aria-label and tooltip. Omitted for user DMs and group
+   * Render the left-aligned agent activity status badge adjacent to the agent
+   * avatar on row 1 for agent DMs (between avatar and agent name) and group
+   * conversations with a default agent (immediately right of the avatar).
+   * Shows icon plus state text on desktop/wide headers and collapses to an
+   * icon-only pill in compact/narrow headers. Full state text (including
+   * retained suspended activity/reason) is preserved via tooltip and
+   * accessible name in both modes. Omitted for user DMs and group
    * conversations without a default agent.
    */
-  private renderHeaderAgentStatusBadge(conv: V2ConversationState): TemplateResult | typeof nothing {
+  private renderHeaderAgentStatusBadge(
+    conv: V2ConversationState,
+    compact = false
+  ): TemplateResult | typeof nothing {
     let agent: ChatAgentMember | undefined;
 
     if (conv.isDM && conv.peerKind === 'agent') {
@@ -8288,6 +8294,7 @@ export class ScionPageChat extends LitElement {
       status=${badgeStatus}
       label=${suspendedLabel ?? ''}
       tooltip=${tooltip ?? ''}
+      ?icon-only=${compact}
     ></scion-chat-header-status-badge>`;
   }
 
@@ -8402,7 +8409,7 @@ export class ScionPageChat extends LitElement {
                         phase-seed=${dmTitleHero.seed}
                       ></scion-agent-avatar>`
                     : nothing}
-                ${this.renderHeaderAgentStatusBadge(conv)}
+                ${this.renderHeaderAgentStatusBadge(conv, compact)}
                 <span class="conv-text">${conv.peerName}</span>
               </span>
             </div>`
@@ -8428,7 +8435,7 @@ export class ScionPageChat extends LitElement {
                           phase-seed=${groupTitleHero.seed}
                         ></scion-agent-avatar>`
                       : nothing}
-                    ${this.renderHeaderAgentStatusBadge(conv)}
+                    ${this.renderHeaderAgentStatusBadge(conv, compact)}
                   </div>`
                 : nothing}
             `}
