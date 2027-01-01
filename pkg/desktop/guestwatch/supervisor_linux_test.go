@@ -1957,4 +1957,497 @@ func TestSupervisorPostExitSurvivingBoundPathDifferentInode(t *testing.T) {
 	}
 }
 
+func TestSupervisorCleanupFailureDuringRetireActive(t *testing.T) {
+	t.Parallel()
+	root := protectedTestRoot(t)
+	reg := NewCaptureRegistry()
+
+	var waitCalls atomic.Int32
+	baseSpawn := newHelperSpawner(t, "normal", 0x81, "", nil)
+	sup, err := NewSupervisor(SupervisorConfig{
+		Registry:               reg,
+		RootDir:                root,
+		ChildExitRetireTimeout: 5 * time.Second,
+		ShutdownTimeout:        5 * time.Second,
+		Spawn: func(ctx context.Context, spec ChildLaunchSpec) (*SpawnedChild, error) {
+			ch, serr := baseSpawn(ctx, spec)
+			if serr != nil {
+				return nil, serr
+			}
+			origWait := ch.Wait
+			ch.Wait = func() error {
+				waitCalls.Add(1)
+				return origWait()
+			}
+			return ch, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSupervisor: %v", err)
+	}
+
+	var retireCallbackHookCalls atomic.Int32
+	reg.onRetireBeforeCallbacks = func(uint64) {
+		retireCallbackHookCalls.Add(1)
+	}
+
+	var removeStep atomic.Int32
+	sup.removeAttemptDir = func(dir string) error {
+		switch removeStep.Add(1) {
+		case 1:
+			return fmt.Errorf("injected removal failure on %s", dir)
+		case 2:
+			// Simulate silent no-op removal so Lstat absence check must catch it.
+			return nil
+		default:
+			return os.RemoveAll(dir)
+		}
+	}
+
+	ctx := context.Background()
+	gen1, err := sup.StartGeneration(ctx)
+	if err != nil {
+		t.Fatalf("StartGeneration gen1: %v", err)
+	}
+	rec1, _ := sup.ActiveGeneration()
+
+	// Step 1: RetireActive fails cleanup -> ContainmentBlocked, record & dir retained.
+	err = sup.RetireActive(ctx)
+	if !errors.Is(err, ErrSupervisorContainmentBlocked) {
+		t.Fatalf("RetireActive with cleanup failure = %v, want ErrSupervisorContainmentBlocked", err)
+	}
+	assertSafeErrorString(t, err,
+		rec1.AttemptDir,
+		rec1.CaptureSocketPath,
+		strconv.Itoa(rec1.ChildPID),
+		strconv.FormatUint(rec1.CaptureInode, 10),
+	)
+	if sup.ContainmentState() != ContainmentBlocked {
+		t.Fatalf("ContainmentState = %v, want ContainmentBlocked", sup.ContainmentState())
+	}
+	if _, ok := sup.BlockedEvidence(); !ok {
+		t.Fatal("expected preserved BlockedEvidence after cleanup failure")
+	}
+	if _, statErr := os.Lstat(rec1.AttemptDir); statErr != nil {
+		t.Fatalf("expected attempt dir still on disk: %v", statErr)
+	}
+	if _, err := sup.StartGeneration(ctx); !errors.Is(err, ErrSupervisorContainmentBlocked) {
+		t.Fatalf("blocked StartGeneration = %v, want ErrSupervisorContainmentBlocked", err)
+	}
+	waitsAfterRetire := waitCalls.Load()
+	retiresAfterRetire := retireCallbackHookCalls.Load()
+
+	// Step 2: Recover fails when dir still exists after nil-returning removeAttemptDir.
+	if err := sup.Recover(ctx); !errors.Is(err, ErrSupervisorContainmentBlocked) {
+		t.Fatalf("Recover with unconfirmed absence = %v, want ErrSupervisorContainmentBlocked", err)
+	}
+	if sup.ContainmentState() != ContainmentBlocked {
+		t.Fatalf("ContainmentState after failed Recover = %v, want ContainmentBlocked", sup.ContainmentState())
+	}
+	if waitCalls.Load() != waitsAfterRetire {
+		t.Fatalf("extra Wait calls during Recover retry: got %d, want %d", waitCalls.Load(), waitsAfterRetire)
+	}
+	if retireCallbackHookCalls.Load() != retiresAfterRetire {
+		t.Fatalf("duplicate Retire during Recover retry: got %d, want %d", retireCallbackHookCalls.Load(), retiresAfterRetire)
+	}
+
+	// Step 3: Removal succeeds -> Recover clears block and successor StartGeneration succeeds.
+	if err := sup.Recover(ctx); err != nil {
+		t.Fatalf("Recover once removal succeeds: %v", err)
+	}
+	if sup.ContainmentState() != ContainmentClear {
+		t.Fatalf("ContainmentState = %v, want ContainmentClear", sup.ContainmentState())
+	}
+	if _, statErr := os.Lstat(rec1.AttemptDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("attempt dir should be absent after Recover: %v", statErr)
+	}
+
+	gen2, err := sup.StartGeneration(ctx)
+	if err != nil || gen2 != gen1+1 {
+		t.Fatalf("StartGeneration gen2 = (%d, %v), want (%d, nil)", gen2, err, gen1+1)
+	}
+	if err := sup.RetireActive(ctx); err != nil {
+		t.Fatalf("RetireActive gen2: %v", err)
+	}
+}
+
+func TestSupervisorCleanupFailurePreSpawnDistinction(t *testing.T) {
+	t.Parallel()
+
+	t.Run("FailedMkdirLeavesContainmentClear", func(t *testing.T) {
+		t.Parallel()
+		root := protectedTestRoot(t)
+		reg := NewCaptureRegistry()
+
+		// Pre-create attempt-1 so os.Mkdir fails before any owned dir is created.
+		preExisting := makeGenDir(t, root, "attempt-1", 0o700)
+		t.Cleanup(func() { _ = os.RemoveAll(preExisting) })
+
+		sup, err := NewSupervisor(SupervisorConfig{
+			Registry:               reg,
+			RootDir:                root,
+			ChildExitRetireTimeout: 5 * time.Second,
+			Spawn:                  newHelperSpawner(t, "normal", 0x82, "", nil),
+		})
+		if err != nil {
+			t.Fatalf("NewSupervisor: %v", err)
+		}
+
+		ctx := context.Background()
+		if _, err := sup.StartGeneration(ctx); !errors.Is(err, ErrSupervisorStartupFailed) {
+			t.Fatalf("failed Mkdir StartGeneration = %v, want ErrSupervisorStartupFailed", err)
+		}
+		if sup.ContainmentState() != ContainmentClear {
+			t.Fatalf("ContainmentState after failed Mkdir = %v, want ContainmentClear", sup.ContainmentState())
+		}
+		if _, ok := sup.BlockedEvidence(); ok {
+			t.Fatal("failed Mkdir must not record BlockedEvidence")
+		}
+
+		// Subsequent StartGeneration (attempt-2) succeeds.
+		gen1, err := sup.StartGeneration(ctx)
+		if err != nil || gen1 != 1 {
+			t.Fatalf("next StartGeneration = (%d, %v), want (1, nil)", gen1, err)
+		}
+		if err := sup.RetireActive(ctx); err != nil {
+			t.Fatalf("RetireActive: %v", err)
+		}
+	})
+
+	t.Run("Branch2aSpawnFailureCleanupFailureBlocksUntilRecover", func(t *testing.T) {
+		t.Parallel()
+		root := protectedTestRoot(t)
+		reg := NewCaptureRegistry()
+
+		var retireHookCalls atomic.Int32
+		reg.onRetireBeforeCallbacks = func(uint64) {
+			retireHookCalls.Add(1)
+		}
+
+		var failFirstSpawn atomic.Bool
+		failFirstSpawn.Store(true)
+		realSpawn := newHelperSpawner(t, "normal", 0x83, "", nil)
+
+		sup, err := NewSupervisor(SupervisorConfig{
+			Registry:               reg,
+			RootDir:                root,
+			ChildExitRetireTimeout: 5 * time.Second,
+			Spawn: func(ctx context.Context, spec ChildLaunchSpec) (*SpawnedChild, error) {
+				if failFirstSpawn.Swap(false) {
+					return nil, errors.New("simulated pre-process spawn failure")
+				}
+				return realSpawn(ctx, spec)
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewSupervisor: %v", err)
+		}
+
+		var removeStep atomic.Int32
+		sup.removeAttemptDir = func(dir string) error {
+			if removeStep.Add(1) <= 2 {
+				return fmt.Errorf("injected cleanup error on %s", dir)
+			}
+			return os.RemoveAll(dir)
+		}
+
+		ctx := context.Background()
+		_, err = sup.StartGeneration(ctx)
+		if !errors.Is(err, ErrSupervisorContainmentBlocked) {
+			t.Fatalf("2a cleanup-fail StartGeneration = %v, want ErrSupervisorContainmentBlocked", err)
+		}
+		ev, ok := sup.BlockedEvidence()
+		if !ok || ev.ChildPID != 0 || ev.Published || ev.PublishedID != 0 {
+			t.Fatalf("unexpected pre-spawn BlockedEvidence: ok=%v pid=%d published=%v id=%d", ok, ev.ChildPID, ev.Published, ev.PublishedID)
+		}
+		assertSafeErrorString(t, err, ev.AttemptDir, ev.CaptureSocketPath)
+		if sup.ContainmentState() != ContainmentBlocked {
+			t.Fatalf("ContainmentState = %v, want ContainmentBlocked", sup.ContainmentState())
+		}
+		if _, statErr := os.Lstat(ev.AttemptDir); statErr != nil {
+			t.Fatalf("expected attempt dir preserved on disk: %v", statErr)
+		}
+		if _, err := sup.StartGeneration(ctx); !errors.Is(err, ErrSupervisorContainmentBlocked) {
+			t.Fatalf("blocked StartGeneration = %v, want ErrSupervisorContainmentBlocked", err)
+		}
+
+		// Repeated Recover failure keeps ContainmentBlocked.
+		if err := sup.Recover(ctx); !errors.Is(err, ErrSupervisorContainmentBlocked) {
+			t.Fatalf("first Recover = %v, want ErrSupervisorContainmentBlocked", err)
+		}
+		if sup.ContainmentState() != ContainmentBlocked {
+			t.Fatalf("ContainmentState after failed Recover = %v, want ContainmentBlocked", sup.ContainmentState())
+		}
+
+		// Once removal succeeds, Recover clears without calling Retire.
+		if err := sup.Recover(ctx); err != nil {
+			t.Fatalf("second Recover: %v", err)
+		}
+		if retireHookCalls.Load() != 0 {
+			t.Fatalf("Retire must not be called for pre-spawn cleanup: got %d", retireHookCalls.Load())
+		}
+		if _, _, aerr := reg.Acquire(ctx); !errors.Is(aerr, ErrCaptureUnavailable) {
+			t.Fatalf("registry should remain untouched, Acquire = %v", aerr)
+		}
+		if _, statErr := os.Lstat(ev.AttemptDir); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("attempt dir should be removed after Recover: %v", statErr)
+		}
+
+		gen1, err := sup.StartGeneration(ctx)
+		if err != nil || gen1 != 1 {
+			t.Fatalf("StartGeneration after Recover = (%d, %v), want (1, nil)", gen1, err)
+		}
+		if err := sup.RetireActive(ctx); err != nil {
+			t.Fatalf("RetireActive: %v", err)
+		}
+	})
+}
+
+func TestSupervisorCleanupFailureAfterBothInodesBeforePublish(t *testing.T) {
+	t.Parallel()
+	root := protectedTestRoot(t)
+	reg := NewCaptureRegistry()
+
+	var retireHookCalls atomic.Int32
+	reg.onRetireBeforeCallbacks = func(uint64) {
+		retireHookCalls.Add(1)
+	}
+
+	sup, err := NewSupervisor(SupervisorConfig{
+		Registry:               reg,
+		RootDir:                root,
+		ChildExitRetireTimeout: 5 * time.Second,
+		Spawn:                  newHelperSpawner(t, "normal", 0x84, "", nil),
+	})
+	if err != nil {
+		t.Fatalf("NewSupervisor: %v", err)
+	}
+
+	var failPublishOnce atomic.Bool
+	failPublishOnce.Store(true)
+	sup.onBeforePublish = func(GenerationRecord) error {
+		if failPublishOnce.Swap(false) {
+			return errors.New("simulated publish failure")
+		}
+		return nil
+	}
+
+	var removeStep atomic.Int32
+	sup.removeAttemptDir = func(dir string) error {
+		if removeStep.Add(1) == 1 {
+			return fmt.Errorf("injected 2b cleanup failure on %s", dir)
+		}
+		return os.RemoveAll(dir)
+	}
+
+	ctx := context.Background()
+	_, err = sup.StartGeneration(ctx)
+	if !errors.Is(err, ErrSupervisorContainmentBlocked) {
+		t.Fatalf("2b cleanup-fail StartGeneration = %v, want ErrSupervisorContainmentBlocked", err)
+	}
+	ev, ok := sup.BlockedEvidence()
+	if !ok || ev.Published || ev.PublishedID != 0 || ev.CaptureInode == 0 || ev.ControlInode == 0 {
+		t.Fatalf("unexpected 2b BlockedEvidence: ok=%v published=%v", ok, ev.Published)
+	}
+	assertSafeErrorString(t, err,
+		ev.AttemptDir,
+		ev.CaptureSocketPath,
+		strconv.Itoa(ev.ChildPID),
+		strconv.FormatUint(ev.CaptureInode, 10),
+	)
+	if sup.ContainmentState() != ContainmentBlocked {
+		t.Fatalf("ContainmentState = %v, want ContainmentBlocked", sup.ContainmentState())
+	}
+	if _, err := sup.StartGeneration(ctx); !errors.Is(err, ErrSupervisorContainmentBlocked) {
+		t.Fatalf("blocked StartGeneration = %v, want ErrSupervisorContainmentBlocked", err)
+	}
+
+	if err := sup.Recover(ctx); err != nil {
+		t.Fatalf("Recover once removal succeeds: %v", err)
+	}
+	if retireHookCalls.Load() != 0 {
+		t.Fatalf("Retire must not be called for unpublished 2b record: got %d", retireHookCalls.Load())
+	}
+	if _, _, aerr := reg.Acquire(ctx); !errors.Is(aerr, ErrCaptureUnavailable) {
+		t.Fatalf("registry should remain untouched, Acquire = %v", aerr)
+	}
+
+	gen1, err := sup.StartGeneration(ctx)
+	if err != nil || gen1 != 1 {
+		t.Fatalf("StartGeneration after Recover = (%d, %v), want (1, nil)", gen1, err)
+	}
+	if err := sup.RetireActive(ctx); err != nil {
+		t.Fatalf("RetireActive: %v", err)
+	}
+}
+
+func TestSupervisorRecoverUnknownContradictionAndCleanupFailure(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ReadableInventoryContradictionWithZeroInodes", func(t *testing.T) {
+		t.Parallel()
+		root := protectedTestRoot(t)
+		reg := NewCaptureRegistry()
+		faultInv := &faultProcInventory{real: linuxProcInventory{}}
+
+		var attemptNum atomic.Int32
+		exitEarlySpawn := newHelperSpawner(t, "exit-before-listen", 0x85, "", nil)
+		normalSpawn := newHelperSpawner(t, "normal", 0x86, "", nil)
+
+		sup, err := NewSupervisor(SupervisorConfig{
+			Registry:               reg,
+			RootDir:                root,
+			ChildExitRetireTimeout: 5 * time.Second,
+			Spawn: func(ctx context.Context, spec ChildLaunchSpec) (*SpawnedChild, error) {
+				if attemptNum.Add(1) == 1 {
+					return exitEarlySpawn(ctx, spec)
+				}
+				return normalSpawn(ctx, spec)
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewSupervisor: %v", err)
+		}
+		sup.inv = faultInv
+
+		ctx := context.Background()
+		if _, err := sup.StartGeneration(ctx); !errors.Is(err, ErrSupervisorContainmentUnknown) {
+			t.Fatalf("StartGeneration 2c-zero = %v, want ErrSupervisorContainmentUnknown", err)
+		}
+		ev, ok := sup.BlockedEvidence()
+		if !ok || ev.CaptureInode != 0 || ev.ControlInode != 0 {
+			t.Fatalf("expected zero-inode 2c evidence: ok=%v", ok)
+		}
+
+		// Inject a live listening stream socket at the attempt's capture path.
+		faultInv.mu.Lock()
+		faultInv.extraEntries = []unixSocketEntry{{
+			Inode: 999888777,
+			Flags: unixAcceptCon,
+			Type:  unixSockStream,
+			State: unixStateUncon,
+			Path:  ev.CaptureSocketPath,
+		}}
+		faultInv.mu.Unlock()
+
+		// RecoverUnknown must refuse clearance while readable inventory shows a live socket at the path,
+		// and preserve ContainmentUnknown + missingIdentities.
+		err = sup.RecoverUnknown(ctx, RecoveryAttestation{
+			IndependentContainmentVerified: true,
+			Reason:                         "attempted attestation contradicted by live inventory",
+		})
+		if !errors.Is(err, ErrSupervisorContainmentBlocked) {
+			t.Fatalf("contradicted RecoverUnknown = %v, want ErrSupervisorContainmentBlocked", err)
+		}
+		assertSafeErrorString(t, err, ev.AttemptDir, ev.CaptureSocketPath, "999888777")
+		if sup.ContainmentState() != ContainmentUnknown {
+			t.Fatalf("ContainmentState after contradicted RecoverUnknown = %v, want ContainmentUnknown", sup.ContainmentState())
+		}
+		if err := sup.Recover(ctx); !errors.Is(err, ErrSupervisorContainmentUnknown) {
+			t.Fatalf("plain Recover must remain blocked with ErrSupervisorContainmentUnknown, got %v", err)
+		}
+
+		// Clear contradicting socket -> RecoverUnknown now succeeds.
+		faultInv.mu.Lock()
+		faultInv.extraEntries = nil
+		faultInv.mu.Unlock()
+
+		if err := sup.RecoverUnknown(ctx, RecoveryAttestation{
+			IndependentContainmentVerified: true,
+			Reason:                         "verified no surviving listeners externally",
+		}); err != nil {
+			t.Fatalf("RecoverUnknown after clearing contradiction: %v", err)
+		}
+		gen1, err := sup.StartGeneration(ctx)
+		if err != nil || gen1 != 1 {
+			t.Fatalf("StartGeneration after RecoverUnknown = (%d, %v), want (1, nil)", gen1, err)
+		}
+		if err := sup.RetireActive(ctx); err != nil {
+			t.Fatalf("RetireActive: %v", err)
+		}
+	})
+
+	t.Run("CleanupFailurePreservesUnknownState", func(t *testing.T) {
+		t.Parallel()
+		root := protectedTestRoot(t)
+		reg := NewCaptureRegistry()
+
+		var attemptNum atomic.Int32
+		exitEarlySpawn := newHelperSpawner(t, "exit-before-listen", 0x87, "", nil)
+		normalSpawn := newHelperSpawner(t, "normal", 0x88, "", nil)
+
+		sup, err := NewSupervisor(SupervisorConfig{
+			Registry:               reg,
+			RootDir:                root,
+			ChildExitRetireTimeout: 5 * time.Second,
+			Spawn: func(ctx context.Context, spec ChildLaunchSpec) (*SpawnedChild, error) {
+				if attemptNum.Add(1) == 1 {
+					return exitEarlySpawn(ctx, spec)
+				}
+				return normalSpawn(ctx, spec)
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewSupervisor: %v", err)
+		}
+
+		var removeStep atomic.Int32
+		sup.removeAttemptDir = func(dir string) error {
+			if removeStep.Add(1) <= 2 {
+				return fmt.Errorf("injected RecoverUnknown cleanup failure on %s", dir)
+			}
+			return os.RemoveAll(dir)
+		}
+
+		ctx := context.Background()
+		if _, err := sup.StartGeneration(ctx); !errors.Is(err, ErrSupervisorContainmentUnknown) {
+			t.Fatalf("StartGeneration 2c-zero = %v, want ErrSupervisorContainmentUnknown", err)
+		}
+		ev, _ := sup.BlockedEvidence()
+
+		attest := RecoveryAttestation{
+			IndependentContainmentVerified: true,
+			Reason:                         "verified no surviving listeners externally",
+		}
+		for i := 0; i < 2; i++ {
+			err = sup.RecoverUnknown(ctx, attest)
+			if !errors.Is(err, ErrSupervisorContainmentUnknown) {
+				t.Fatalf("RecoverUnknown attempt %d with cleanup failure = %v, want ErrSupervisorContainmentUnknown", i+1, err)
+			}
+			assertSafeErrorString(t, err, ev.AttemptDir, ev.CaptureSocketPath)
+			if sup.ContainmentState() != ContainmentUnknown {
+				t.Fatalf("ContainmentState after RecoverUnknown cleanup failure = %v, want ContainmentUnknown", sup.ContainmentState())
+			}
+			if _, statErr := os.Lstat(ev.AttemptDir); statErr != nil {
+				t.Fatalf("attempt dir should remain preserved: %v", statErr)
+			}
+			if _, err := sup.StartGeneration(ctx); !errors.Is(err, ErrSupervisorContainmentUnknown) {
+				t.Fatalf("StartGeneration while UNKNOWN = %v, want ErrSupervisorContainmentUnknown", err)
+			}
+			if err := sup.Recover(ctx); !errors.Is(err, ErrSupervisorContainmentUnknown) {
+				t.Fatalf("plain Recover must remain blocked while UNKNOWN: got %v", err)
+			}
+		}
+
+		// Once removal succeeds, RecoverUnknown clears and unlocks StartGeneration.
+		if err := sup.RecoverUnknown(ctx, attest); err != nil {
+			t.Fatalf("RecoverUnknown once removal succeeds: %v", err)
+		}
+		if sup.ContainmentState() != ContainmentClear {
+			t.Fatalf("ContainmentState = %v, want ContainmentClear", sup.ContainmentState())
+		}
+		if _, statErr := os.Lstat(ev.AttemptDir); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("attempt dir should be removed after RecoverUnknown: %v", statErr)
+		}
+
+		gen1, err := sup.StartGeneration(ctx)
+		if err != nil || gen1 != 1 {
+			t.Fatalf("StartGeneration after RecoverUnknown = (%d, %v), want (1, nil)", gen1, err)
+		}
+		if err := sup.RetireActive(ctx); err != nil {
+			t.Fatalf("RetireActive: %v", err)
+		}
+	})
+}
+
 var _ = grant.StreamKindDesktopWatch

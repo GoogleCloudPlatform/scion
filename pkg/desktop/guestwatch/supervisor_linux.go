@@ -154,8 +154,9 @@ func (h *childHandle) exited() bool {
 }
 
 type ownedGeneration struct {
-	record GenerationRecord
-	handle *childHandle
+	record      GenerationRecord
+	handle      *childHandle
+	cleanupOnly bool
 }
 
 // procInventory abstracts /proc/<pid>/fd and /proc/net/unix reads so tests can
@@ -338,13 +339,14 @@ func parseProcNetUnixLine(line string) (unixSocketEntry, error) {
 // inventory causes the supervisor to stop and fail closed as UNKNOWN, blocking
 // successor publication until explicit recovery.
 type Supervisor struct {
-	registry        *CaptureRegistry
-	rootDir         string
-	peerUID         uint32
-	shutdownTimeout time.Duration
-	startupTimeout  time.Duration
-	spawn           ChildSpawner
-	inv             procInventory
+	registry         *CaptureRegistry
+	rootDir          string
+	peerUID          uint32
+	shutdownTimeout  time.Duration
+	startupTimeout   time.Duration
+	spawn            ChildSpawner
+	inv              procInventory
+	removeAttemptDir func(string) error
 
 	// opMu serializes StartGeneration, RetireActive, Recover, and RecoverUnknown.
 	opMu sync.Mutex
@@ -398,13 +400,14 @@ func NewSupervisor(cfg SupervisorConfig) (*Supervisor, error) {
 	cfg.Registry.ChildExitRetireTimeout = cfg.ChildExitRetireTimeout
 
 	return &Supervisor{
-		registry:        cfg.Registry,
-		rootDir:         cfg.RootDir,
-		peerUID:         peerUID,
-		shutdownTimeout: shutdownTimeout,
-		startupTimeout:  startupTimeout,
-		spawn:           cfg.Spawn,
-		inv:             linuxProcInventory{},
+		registry:         cfg.Registry,
+		rootDir:          cfg.RootDir,
+		peerUID:          peerUID,
+		shutdownTimeout:  shutdownTimeout,
+		startupTimeout:   startupTimeout,
+		spawn:            cfg.Spawn,
+		inv:              linuxProcInventory{},
+		removeAttemptDir: os.RemoveAll,
 	}, nil
 }
 
@@ -493,11 +496,22 @@ func (s *Supervisor) StartGeneration(ctx context.Context) (uint64, error) {
 		ControlSocketPath: filepath.Join(attemptDir, "control.sock"),
 	}
 
+	preSpawnRec := GenerationRecord{
+		AttemptID:         attemptID,
+		PeerUID:           s.peerUID,
+		AttemptDir:        attemptDir,
+		CaptureSocketPath: spec.CaptureSocketPath,
+		ControlSocketPath: spec.ControlSocketPath,
+	}
+
 	if err := os.Mkdir(attemptDir, 0o700); err != nil {
 		return 0, ErrSupervisorStartupFailed
 	}
 	if err := os.Chmod(attemptDir, 0o700); err != nil {
-		_ = s.cleanupAttemptDir(attemptDir)
+		if cerr := s.cleanupOwnedAttempt(preSpawnRec); cerr != nil {
+			s.markBlocked(&ownedGeneration{record: preSpawnRec, cleanupOnly: true})
+			return 0, ErrSupervisorContainmentBlocked
+		}
 		return 0, ErrSupervisorStartupFailed
 	}
 
@@ -507,7 +521,10 @@ func (s *Supervisor) StartGeneration(ctx context.Context) (uint64, error) {
 	// Branch 2a: Spawn fails before any OS process is created.
 	child, err := s.spawn(startupCtx, spec)
 	if err != nil || child == nil {
-		_ = s.cleanupAttemptDir(attemptDir)
+		if cerr := s.cleanupOwnedAttempt(preSpawnRec); cerr != nil {
+			s.markBlocked(&ownedGeneration{record: preSpawnRec, cleanupOnly: true})
+			return 0, ErrSupervisorContainmentBlocked
+		}
 		return 0, ErrSupervisorStartupFailed
 	}
 	if child.PID <= 0 || child.Wait == nil {
@@ -681,7 +698,10 @@ func (s *Supervisor) RetireActive(ctx context.Context) error {
 		return ErrSupervisorContainmentBlocked
 	}
 
-	s.cleanupOwnedAttempt(owned.record)
+	if err := s.cleanupOwnedAttempt(owned.record); err != nil {
+		s.detachActiveToBlocked(owned)
+		return ErrSupervisorContainmentBlocked
+	}
 
 	s.stateMu.Lock()
 	if s.active == owned {
@@ -715,7 +735,24 @@ func (s *Supervisor) Recover(ctx context.Context) error {
 	if state == ContainmentClear {
 		return nil
 	}
-	if owned == nil || missing || owned.record.CaptureInode == 0 || owned.record.ControlInode == 0 {
+	if owned == nil {
+		return ErrSupervisorContainmentUnknown
+	}
+	if owned.cleanupOnly {
+		if state != ContainmentBlocked {
+			return ErrSupervisorContainmentUnknown
+		}
+		if err := s.cleanupOwnedAttempt(owned.record); err != nil {
+			return ErrSupervisorContainmentBlocked
+		}
+		s.stateMu.Lock()
+		s.containment = ContainmentClear
+		s.blocked = nil
+		s.missingIdentities = false
+		s.stateMu.Unlock()
+		return nil
+	}
+	if missing || owned.record.CaptureInode == 0 || owned.record.ControlInode == 0 {
 		return ErrSupervisorContainmentUnknown
 	}
 
@@ -753,7 +790,12 @@ func (s *Supervisor) Recover(ctx context.Context) error {
 		return ErrSupervisorContainmentBlocked
 	}
 
-	s.cleanupOwnedAttempt(owned.record)
+	if err := s.cleanupOwnedAttempt(owned.record); err != nil {
+		s.stateMu.Lock()
+		s.containment = ContainmentBlocked
+		s.stateMu.Unlock()
+		return ErrSupervisorContainmentBlocked
+	}
 
 	s.stateMu.Lock()
 	s.containment = ContainmentClear
@@ -806,19 +848,21 @@ func (s *Supervisor) RecoverUnknown(ctx context.Context, attestation RecoveryAtt
 				return ErrSupervisorShutdownTimeout
 			}
 		}
-		// If any listener inode was partially recorded and inventory is
-		// readable, refuse to clear while that known inode is still live.
-		if owned.record.CaptureInode != 0 || owned.record.ControlInode != 0 {
-			if entries, err := s.inv.readUnixSockets(); err == nil {
-				for _, e := range entries {
-					if (owned.record.CaptureInode != 0 && e.Inode == owned.record.CaptureInode) ||
-						(owned.record.ControlInode != 0 && e.Inode == owned.record.ControlInode) {
-						return ErrSupervisorContainmentBlocked
-					}
+		// When /proc/net/unix is readable, refuse clearance if any recorded
+		// listener inode or any listening stream bound at the attempt's socket
+		// paths is still live. Preserve ContainmentUnknown and missingIdentities.
+		if entries, err := s.inv.readUnixSockets(); err == nil {
+			for _, e := range entries {
+				if (owned.record.CaptureInode != 0 && e.Inode == owned.record.CaptureInode) ||
+					(owned.record.ControlInode != 0 && e.Inode == owned.record.ControlInode) ||
+					(e.isListeningStream() && (e.Path == owned.record.CaptureSocketPath || e.Path == owned.record.ControlSocketPath)) {
+					return ErrSupervisorContainmentBlocked
 				}
 			}
 		}
-		s.cleanupOwnedAttempt(owned.record)
+		if err := s.cleanupOwnedAttempt(owned.record); err != nil {
+			return ErrSupervisorContainmentUnknown
+		}
 	}
 
 	s.stateMu.Lock()
@@ -977,7 +1021,10 @@ func (s *Supervisor) failStartupAfterBothInodes(ctx context.Context, owned *owne
 		s.markBlocked(owned)
 		return ErrSupervisorContainmentBlocked
 	}
-	s.cleanupOwnedAttempt(owned.record)
+	if err := s.cleanupOwnedAttempt(owned.record); err != nil {
+		s.markBlocked(owned)
+		return ErrSupervisorContainmentBlocked
+	}
 	return ErrSupervisorStartupFailed
 }
 
@@ -1068,15 +1115,19 @@ func (s *Supervisor) markUnknown(owned *ownedGeneration, missing bool) {
 	s.stateMu.Unlock()
 }
 
-func (s *Supervisor) cleanupOwnedAttempt(rec GenerationRecord) {
+func (s *Supervisor) cleanupOwnedAttempt(rec GenerationRecord) error {
 	if s.onBeforeCleanupAttempt != nil {
 		s.onBeforeCleanupAttempt(rec)
 	}
-	_ = s.cleanupAttemptDir(rec.AttemptDir)
+	if err := s.cleanupAttemptDir(rec.AttemptDir); err != nil {
+		return ErrSupervisorContainmentBlocked
+	}
+	return nil
 }
 
 // cleanupAttemptDir removes strictly a direct child attempt directory under
-// s.rootDir so delayed duplicate cleanup of gen-k can never disturb gen-(k+1).
+// s.rootDir and confirms its absence so delayed duplicate cleanup of gen-k can
+// never disturb gen-(k+1) and failed removal never silently clears ownership.
 func (s *Supervisor) cleanupAttemptDir(attemptDir string) error {
 	if attemptDir == "" || !filepath.IsAbs(attemptDir) || filepath.Clean(attemptDir) != attemptDir {
 		return ErrSupervisorInvalidConfig
@@ -1088,7 +1139,17 @@ func (s *Supervisor) cleanupAttemptDir(attemptDir string) error {
 	if !strings.HasPrefix(base, "attempt-") {
 		return ErrSupervisorInvalidConfig
 	}
-	return os.RemoveAll(attemptDir)
+	removeFn := s.removeAttemptDir
+	if removeFn == nil {
+		removeFn = os.RemoveAll
+	}
+	if err := removeFn(attemptDir); err != nil {
+		return ErrSupervisorContainmentBlocked
+	}
+	if _, err := os.Lstat(attemptDir); err == nil || !os.IsNotExist(err) {
+		return ErrSupervisorContainmentBlocked
+	}
+	return nil
 }
 
 func boundedContext(parent context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
