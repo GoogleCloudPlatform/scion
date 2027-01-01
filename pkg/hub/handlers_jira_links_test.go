@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -1065,4 +1067,290 @@ func TestJiraLinksAPI_PreviousSiteBindingConflictAndSameKeyReproof(t *testing.T)
 	require.NoError(t, json.Unmarshal(rebindRec.Body.Bytes(), &rebindResp))
 	assert.Equal(t, false, rebindResp["created"])
 	assert.Equal(t, true, rebindResp["updated"])
+}
+
+type jiraDisconnectFaultSecretBackend struct {
+	secret.SecretBackend
+	mu           sync.Mutex
+	failDeleteFn func(name string) error
+	deleteCalls  []string
+}
+
+func (f *jiraDisconnectFaultSecretBackend) Delete(ctx context.Context, name, scope, scopeID string) error {
+	f.mu.Lock()
+	f.deleteCalls = append(f.deleteCalls, name)
+	fn := f.failDeleteFn
+	f.mu.Unlock()
+	if fn != nil {
+		if err := fn(name); err != nil {
+			return err
+		}
+	}
+	return f.SecretBackend.Delete(ctx, name, scope, scopeID)
+}
+
+func TestJiraLinksAPI_SiteDisconnectCleansUpWebhookSecrets(t *testing.T) {
+	rotateTwice := func(t *testing.T, srv *Server) (firstSecret, secondSecret string) {
+		t.Helper()
+		rot1 := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil)
+		require.Equal(t, http.StatusOK, rot1.Code, rot1.Body.String())
+		var r1 JiraWebhookSecretRotateResponse
+		require.NoError(t, json.Unmarshal(rot1.Body.Bytes(), &r1))
+		require.NotEmpty(t, r1.Secret)
+
+		rot2 := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil)
+		require.Equal(t, http.StatusOK, rot2.Code, rot2.Body.String())
+		var r2 JiraWebhookSecretRotateResponse
+		require.NoError(t, json.Unmarshal(rot2.Body.Bytes(), &r2))
+		require.NotEmpty(t, r2.Secret)
+		require.NotNil(t, r2.PreviousSecretExpiresAt)
+		return r1.Secret, r2.Secret
+	}
+
+	assertSecretsDeleted := func(t *testing.T, srv *Server, s store.Store) {
+		t.Helper()
+		ctx := context.Background()
+		_, err := s.GetSecret(ctx, JiraSecretWebhookSecret, store.ScopeHub, srv.HubID())
+		assert.ErrorIs(t, err, store.ErrNotFound, "JIRA_WEBHOOK_SECRET should be deleted")
+		_, err = s.GetSecret(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, srv.HubID())
+		assert.ErrorIs(t, err, store.ErrNotFound, "JIRA_WEBHOOK_SECRET_PREVIOUS should be deleted")
+
+		getRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+		var cfg JiraConfigResponse
+		require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &cfg))
+		assert.False(t, cfg.Configured)
+		assert.False(t, cfg.WebhookSecretSet)
+		assert.Nil(t, cfg.PreviousSecretExpiresAt)
+	}
+
+	for _, withBackend := range []bool{true, false} {
+		mode := "store_fallback"
+		if withBackend {
+			mode = "secret_backend"
+		}
+		t.Run("both_secrets_present_"+mode, func(t *testing.T) {
+			srv, s := testServer(t)
+			if withBackend {
+				srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.HubID(), srv.cipher))
+			} else {
+				srv.SetSecretBackend(nil)
+			}
+			_, ts := newJiraLinksFakeAtlassian(t)
+			srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+			seedJiraLinksFixture(t, srv, s)
+
+			rotateTwice(t, srv)
+
+			rec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira", nil)
+			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+			assertSecretsDeleted(t, srv, s)
+		})
+	}
+
+	t.Run("only_current_secret_present", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.HubID(), srv.cipher))
+		_, ts := newJiraLinksFakeAtlassian(t)
+		srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+		seedJiraLinksFixture(t, srv, s)
+
+		rot := doJiraAdminReq(t, srv, http.MethodPost, "/api/v1/jira/webhook-secret/rotate", nil)
+		require.Equal(t, http.StatusOK, rot.Code, rot.Body.String())
+
+		ctx := context.Background()
+		_, err := s.GetSecret(ctx, JiraSecretWebhookSecret, store.ScopeHub, srv.HubID())
+		require.NoError(t, err)
+		_, err = s.GetSecret(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, srv.HubID())
+		require.ErrorIs(t, err, store.ErrNotFound)
+
+		rec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+		assertSecretsDeleted(t, srv, s)
+	})
+
+	t.Run("neither_secret_present", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.HubID(), srv.cipher))
+		_, ts := newJiraLinksFakeAtlassian(t)
+		srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+		seedJiraLinksFixture(t, srv, s)
+
+		rec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+		assertSecretsDeleted(t, srv, s)
+	})
+
+	t.Run("non_force_conflict_preserves_secrets_and_force_deletes_them", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.HubID(), srv.cipher))
+		_, ts := newJiraLinksFakeAtlassian(t)
+		srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+		_, asaRW, _, projA, _ := seedJiraLinksFixture(t, srv, s)
+		ctx := context.Background()
+
+		rotateTwice(t, srv)
+
+		// Link projA so non-force DELETE /api/v1/jira is refused with 409.
+		assignRec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+			"service_account_id": asaRW.ID,
+			"access_level":       "read_write",
+		})
+		require.Equal(t, http.StatusOK, assignRec.Code, assignRec.Body.String())
+
+		// Without ?force=true -> 409 jira_site_has_links, secrets must remain intact.
+		rec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), ErrCodeJiraSiteHasLinks)
+
+		_, err := s.GetSecret(ctx, JiraSecretWebhookSecret, store.ScopeHub, srv.HubID())
+		require.NoError(t, err, "409 conflict must not delete JIRA_WEBHOOK_SECRET")
+		_, err = s.GetSecret(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, srv.HubID())
+		require.NoError(t, err, "409 conflict must not delete JIRA_WEBHOOK_SECRET_PREVIOUS")
+
+		// With ?force=true -> 204 No Content, site disconnected and both secrets deleted.
+		rec = doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira?force=true", nil)
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+		assertSecretsDeleted(t, srv, s)
+	})
+
+	t.Run("delete_error_surfaces_500_attempts_both_and_retry_recovers", func(t *testing.T) {
+		srv, s := testServer(t)
+		fb := &jiraDisconnectFaultSecretBackend{
+			SecretBackend: secret.NewLocalBackendWithCipher(s, srv.HubID(), srv.cipher),
+		}
+		srv.SetSecretBackend(fb)
+		_, ts := newJiraLinksFakeAtlassian(t)
+		srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+		seedJiraLinksFixture(t, srv, s)
+		ctx := context.Background()
+
+		prevVal, curVal := rotateTwice(t, srv)
+
+		fb.mu.Lock()
+		fb.failDeleteFn = func(name string) error {
+			if name == JiraSecretWebhookSecret {
+				return errors.New("simulated secret backend outage")
+			}
+			return nil
+		}
+		fb.mu.Unlock()
+
+		// First DELETE disconnects the site, deletes _PREVIOUS, and returns 500
+		// because deleting JIRA_WEBHOOK_SECRET failed.
+		rec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), prevVal, "response must not leak previous secret")
+		assert.NotContains(t, rec.Body.String(), curVal, "response must not leak current secret")
+
+		// Site config is disconnected, _PREVIOUS is deleted, current secret still remains.
+		getRec := doJiraAdminReq(t, srv, http.MethodGet, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+		var cfg JiraConfigResponse
+		require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &cfg))
+		assert.False(t, cfg.Configured)
+		assert.True(t, cfg.WebhookSecretSet)
+		assert.Nil(t, cfg.PreviousSecretExpiresAt)
+
+		_, err := s.GetSecret(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, srv.HubID())
+		assert.ErrorIs(t, err, store.ErrNotFound, "second secret should still be deleted when first fails")
+		_, err = s.GetSecret(ctx, JiraSecretWebhookSecret, store.ScopeHub, srv.HubID())
+		require.NoError(t, err, "failed secret should still exist until retry")
+
+		// Mutation audit for the site disconnect must still be emitted.
+		require.Eventually(t, func() bool {
+			audits, _, listErr := s.ListMutationAudits(ctx, store.MutationAuditFilter{
+				MutationType: "jira.site.disconnect",
+			})
+			return listErr == nil && len(audits) == 1
+		}, 2*time.Second, 20*time.Millisecond, "expected jira.site.disconnect audit record")
+
+		// Clear fault and retry DELETE /api/v1/jira -> idempotent 204 cleanup.
+		fb.mu.Lock()
+		fb.failDeleteFn = nil
+		fb.mu.Unlock()
+
+		retryRec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
+		assertSecretsDeleted(t, srv, s)
+	})
+
+	t.Run("force_delete_error_instructs_force_retry_and_recovers", func(t *testing.T) {
+		srv, s := testServer(t)
+		fb := &jiraDisconnectFaultSecretBackend{
+			SecretBackend: secret.NewLocalBackendWithCipher(s, srv.HubID(), srv.cipher),
+		}
+		srv.SetSecretBackend(fb)
+		_, ts := newJiraLinksFakeAtlassian(t)
+		srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+		_, asaRW, _, projA, _ := seedJiraLinksFixture(t, srv, s)
+		ctx := context.Background()
+
+		// Link projA so disconnecting (and retrying after a failed sweep) requires ?force=true.
+		assignRec := doJiraAdminReq(t, srv, http.MethodPut, "/api/v1/projects/"+projA.ID+"/jira", map[string]any{
+			"service_account_id": asaRW.ID,
+			"access_level":       "read_write",
+		})
+		require.Equal(t, http.StatusOK, assignRec.Code, assignRec.Body.String())
+
+		prevVal, curVal := rotateTwice(t, srv)
+
+		fb.mu.Lock()
+		fb.failDeleteFn = func(name string) error {
+			if name == JiraSecretWebhookSecret {
+				return errors.New("simulated secret backend outage")
+			}
+			return nil
+		}
+		fb.mu.Unlock()
+
+		// Forced disconnect succeeds on config but fails secret cleanup -> 500
+		// instructing the operator to retry with ?force=true.
+		rec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira?force=true", nil)
+		require.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "DELETE /api/v1/jira?force=true")
+		assert.NotContains(t, rec.Body.String(), prevVal, "response must not leak previous secret")
+		assert.NotContains(t, rec.Body.String(), curVal, "response must not leak current secret")
+
+		_, err := s.GetSecret(ctx, JiraSecretWebhookSecretPrevious, store.ScopeHub, srv.HubID())
+		assert.ErrorIs(t, err, store.ErrNotFound, "second secret should still be deleted when first fails")
+		_, err = s.GetSecret(ctx, JiraSecretWebhookSecret, store.ScopeHub, srv.HubID())
+		require.NoError(t, err, "failed secret should still exist until retry")
+
+		// Clear fault and follow the returned ?force=true retry instruction -> 204 and clean.
+		fb.mu.Lock()
+		fb.failDeleteFn = nil
+		fb.mu.Unlock()
+
+		retryRec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira?force=true", nil)
+		require.Equal(t, http.StatusNoContent, retryRec.Code, retryRec.Body.String())
+		assertSecretsDeleted(t, srv, s)
+	})
+
+	t.Run("non_internal_user_secret_preserved", func(t *testing.T) {
+		srv, s := testServer(t)
+		srv.SetSecretBackend(secret.NewLocalBackendWithCipher(s, srv.HubID(), srv.cipher))
+		_, ts := newJiraLinksFakeAtlassian(t)
+		srv.jiraHTTPClient = jiraLinksRedirectClient(ts)
+		seedJiraLinksFixture(t, srv, s)
+		ctx := context.Background()
+
+		_, err := s.UpsertSecret(ctx, &store.Secret{
+			ID:             "10000000-0000-4000-8000-000000000101",
+			Key:            JiraSecretWebhookSecret,
+			EncryptedValue: "user-managed-env-value",
+			Scope:          store.ScopeHub,
+			ScopeID:        srv.HubID(),
+			SecretType:     store.SecretTypeEnvironment,
+			Version:        1,
+		})
+		require.NoError(t, err)
+
+		rec := doJiraAdminReq(t, srv, http.MethodDelete, "/api/v1/jira", nil)
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+		stillThere, err := s.GetSecret(ctx, JiraSecretWebhookSecret, store.ScopeHub, srv.HubID())
+		require.NoError(t, err, "non-internal hub secret must not be deleted on site disconnect")
+		assert.Equal(t, store.SecretTypeEnvironment, stillThere.SecretType)
+	})
 }

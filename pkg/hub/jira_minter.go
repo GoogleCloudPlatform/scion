@@ -223,6 +223,17 @@ func (s *Server) DisconnectJiraSite(
 		next.AllowNonAtlassianEndpoints = s.config.JiraConfig.AllowNonAtlassianEndpoints
 		s.config.JiraConfig = next
 		s.mu.Unlock()
+
+		// Row-first, sweep-after: only delete webhook secrets after the
+		// disconnected site config has been persisted so a refused disconnect
+		// (409 jira_site_has_links), CAS conflict, or DB failure never wipes
+		// secrets from a still-live site. Use a detached bounded context so
+		// client disconnect right after persist cannot abort secret cleanup.
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(pCtx), jiraASACompensationTimeout)
+		defer cleanupCancel()
+		if err := deleteJiraWebhookSecrets(cleanupCtx, s); err != nil {
+			return &jiraWebhookSecretCleanupError{err: err}
+		}
 		return nil
 	}
 	return s.JiraLinkService().DisconnectSite(ctx, force, withLock, persistDisconnected)
