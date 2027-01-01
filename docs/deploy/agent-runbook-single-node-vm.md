@@ -959,7 +959,8 @@ deployed before `server.broker.instances` existed, do not add
 `server.broker.instances` while legacy agent containers are still present on
 Docker — `local-docker` preflight will refuse activation with
 `unresolved ownership`. First stop/delete any unlabeled legacy agent containers
-(or run `scion runtime-broker convert --host-mode colocated --plan` / `--apply --drain`
+(or run `scion runtime-broker convert --plan` then
+`scion runtime-broker convert --apply --drain --host-mode colocated`
 before editing `settings.yaml`), then stop `scion-hub.service`, add
 `server.broker.instances` (`local-docker` / `runtime_target.type: docker`), and
 start `scion-hub.service`. On startup, the Hub migrates project provider links

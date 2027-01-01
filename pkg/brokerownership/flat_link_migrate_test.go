@@ -391,6 +391,8 @@ func TestMigrateLegacyEmbeddedLinks_RetiresOnlineLegacyEmbeddedBroker(t *testing
 	require.NoError(t, err)
 	assert.Equal(t, brokerownership.FlatLinkSkipNone, res.SkippedReason)
 	assert.Equal(t, 1, res.Migrated)
+	assert.Equal(t, 1, res.RetiredBrokers)
+	assert.Equal(t, 1, res.RetiredProviders)
 
 	// Legacy embedded broker is retired: offline, disconnected, AutoProvide off,
 	// affinity cleared, and its project provider row marked offline.
@@ -418,4 +420,13 @@ func TestMigrateLegacyEmbeddedLinks_RetiresOnlineLegacyEmbeddedBroker(t *testing
 	gotRemoteProv, err := h.store.GetProjectProvider(h.ctx, proj.ID, remote.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.BrokerStatusOnline, gotRemoteProv.Status)
+
+	// Repeat run is idempotent with zero additional retirement writes.
+	res2, err := brokerownership.MigrateLegacyEmbeddedLinks(h.ctx, h.store, flat.ID)
+	require.NoError(t, err)
+	assert.Equal(t, brokerownership.FlatLinkSkipNone, res2.SkippedReason)
+	assert.Equal(t, 0, res2.Migrated)
+	assert.Equal(t, 1, res2.AlreadyLinked)
+	assert.Equal(t, 0, res2.RetiredBrokers)
+	assert.Equal(t, 0, res2.RetiredProviders)
 }

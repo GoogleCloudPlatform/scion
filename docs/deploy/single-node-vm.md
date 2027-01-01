@@ -751,10 +751,13 @@ VM to the flat `local-docker` co-located broker without hitting an
    agent containers with `docker rm -f <id>`). If you want to preserve and
    adopt existing agents in place instead of recreating them, leave
    `server.broker.instances` unset and run
-   `scion runtime-broker convert --host-mode colocated --plan` followed by
-   `--apply --drain` (Pass 1 with `scion-hub` running, stop `scion-hub`,
-   Pass 2 with `scion-hub` stopped, start `scion-hub`, Pass 3 cleanup).
-2. **Stop the Hub, add `server.broker.instances`, and start the Hub:**
+   `scion runtime-broker convert --plan` followed by
+   `scion runtime-broker convert --apply --drain --host-mode colocated`
+   (Pass 1 with `scion-hub` running, stop `scion-hub`, Pass 2 with
+   `scion-hub` stopped, start `scion-hub`, Pass 3 cleanup).
+2. **Stop the Hub, add `server.broker.instances`, and start the Hub** (manual
+   container-removal path only — skip this step if `convert --apply` already
+   wrote `server.broker.instances` in Pass 2):
    ```bash
    sudo systemctl stop scion-hub
    # Add under server: in /home/scion/.scion/settings.yaml:
