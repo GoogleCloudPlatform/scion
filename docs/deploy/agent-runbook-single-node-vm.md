@@ -1313,6 +1313,13 @@ To tear down all resources created by the deployment, run:
 bash scripts/single-node-vm/deploy.sh --delete --config /tmp/scion-deploy-config.json
 ```
 
+Pass `--yes` (or `-y`) to skip the confirmation prompt for unattended or
+non-interactive teardown:
+
+```bash
+bash scripts/single-node-vm/deploy.sh --delete --yes --config /tmp/scion-deploy-config.json
+```
+
 Or run without a config file (the script prompts for hub name and region):
 
 ```bash
@@ -1328,6 +1335,7 @@ stops if either finds an unmarked resource or cannot complete.
 | Resource | Name pattern |
 |----------|-------------|
 | Cloud Run IAP proxy service | `scion-hub-HUB_NAME-iap-proxy` |
+| Artifact Registry IAP proxy image package | `cloud-run-source-deploy/scion-hub-HUB_NAME-iap-proxy` (in `REGION`; deletes only this package, not the shared `cloud-run-source-deploy` repository) |
 | GCE VM instance | `scion-hub-HUB_NAME` |
 | Cloud NAT | `scion-hub-HUB_NAME-nat` |
 | Cloud Router | `scion-hub-HUB_NAME-router` |
@@ -1344,6 +1352,10 @@ stops if either finds an unmarked resource or cannot complete.
 
 ### What is intentionally NOT deleted
 
+- **The `cloud-run-source-deploy` Artifact Registry repository itself.**
+  Only this hub's `scion-hub-HUB_NAME-iap-proxy` image package inside it is
+  deleted; the repository may be shared by other Cloud Run deployments in
+  the project and region.
 - **IAP tunnel role** (`roles/iap.tunnelResourceAccessor`) on the deployer
   account. This role may be used for SSH access to other VMs in the project.
 - **The GKE cluster itself**, under any circumstance — it's always an

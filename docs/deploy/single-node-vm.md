@@ -1226,19 +1226,22 @@ gcloud compute ssh scion-hub-my-hub \
 To delete all resources created by a previous deployment:
 
 ```bash
-./scripts/single-node-vm/deploy.sh --delete
+./scripts/single-node-vm/deploy.sh --delete [--config CONFIG_FILE] [--yes]
 ```
 
-The teardown flow prompts for the hub name and region, then deletes:
+Pass `--yes` (or `-y`) to skip the confirmation prompt for unattended teardown.
+Without `--config`, the teardown flow prompts for the hub name and region, then
+deletes:
 
 1. The Cloud Run IAP proxy service
-2. The GCE VM instance
-3. The Cloud NAT and Cloud Router (unless they were reused from a pre-existing gateway on the network/region)
-4. The hub VM's service account's project role bindings (also any `deleted:serviceAccount:` tombstones of it on those roles)
-5. The hub VM's service account
-6. The Cloud Run proxy's service account
-7. The IAP SSH firewall rule
-8. The proxy-to-VM firewall rule (tcp:8080)
+2. The Cloud Run IAP proxy image package in Artifact Registry (`cloud-run-source-deploy/scion-hub-HUB_NAME-iap-proxy`; the shared `cloud-run-source-deploy` repository itself is kept)
+3. The GCE VM instance
+4. The Cloud NAT and Cloud Router (unless they were reused from a pre-existing gateway on the network/region)
+5. The hub VM's service account's project role bindings (also any `deleted:serviceAccount:` tombstones of it on those roles)
+6. The hub VM's service account
+7. The Cloud Run proxy's service account
+8. The IAP SSH firewall rule
+9. The proxy-to-VM firewall rule (tcp:8080)
 
 **Note:** IAP access bindings are scoped to the region, not to the service.
 Teardown does not remove them. To clean up IAP bindings manually:

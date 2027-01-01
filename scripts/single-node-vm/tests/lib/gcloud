@@ -53,7 +53,8 @@ mkdir -p "${GCLOUD_STUB_STATE_DIR}/firewall-rules" "${GCLOUD_STUB_STATE_DIR}/clu
   "${GCLOUD_STUB_STATE_DIR}/gke-node-firewall-rules" \
   "${GCLOUD_STUB_STATE_DIR}/instances" "${GCLOUD_STUB_STATE_DIR}/subnets" "${GCLOUD_STUB_STATE_DIR}/run-services" \
   "${GCLOUD_STUB_STATE_DIR}/addresses" "${GCLOUD_STUB_STATE_DIR}/nats" \
-  "${GCLOUD_STUB_STATE_DIR}/networks" "${GCLOUD_STUB_STATE_DIR}/service-accounts"
+  "${GCLOUD_STUB_STATE_DIR}/networks" "${GCLOUD_STUB_STATE_DIR}/service-accounts" \
+  "${GCLOUD_STUB_STATE_DIR}/ar-packages"
 
 printf '%s\n' "$*" >> "$GCLOUD_STUB_LOG"
 
@@ -1136,6 +1137,32 @@ json.dump({'email': email, 'description': desc}, open(path, 'w', encoding='utf-8
       exit 1
     fi
     exit 0
+    ;;
+  "artifacts repositories create")
+    require_project "$@"
+    require_flag location "$@"
+    exit 0
+    ;;
+  "artifacts packages delete")
+    require_project "$@"
+    require_flag location "$@"
+    require_flag repository "$@"
+    name="${4:-}"
+    repo="$(get_flag repository "$@")"
+    location="$(get_flag location "$@")"
+    project="$(get_flag project "$@")"
+    f="${GCLOUD_STUB_STATE_DIR}/ar-packages/${location}__${repo}__${name}"
+    if [[ -f "${f}.delete-error" ]]; then
+      err_msg="$(cat "${f}.delete-error")"
+      echo "${err_msg:-gcloud-stub: ERROR: (gcloud.artifacts.packages.delete) PERMISSION_DENIED: simulated delete failure for package [${name}]}" >&2
+      exit 1
+    fi
+    if [[ -f "${f}.exists" ]]; then
+      rm -f "${f}.exists"
+      exit 0
+    fi
+    echo "gcloud-stub: ERROR: (gcloud.artifacts.packages.delete) NOT_FOUND: Package \"projects/${project}/locations/${location}/repositories/${repo}/packages/${name}\" was not found." >&2
+    exit 1
     ;;
   "run services delete")
     require_project "$@"
