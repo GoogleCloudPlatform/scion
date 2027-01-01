@@ -25,25 +25,17 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from '@playwright/test';
-import type { Locator, Page } from '@playwright/test';
 
-import { admin, createProject, openArtifact, publish } from './fixtures.js';
+import {
+  admin,
+  createProject,
+  openArtifact,
+  publish,
+  scrollFrameTargetIntoView,
+} from './fixtures.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KIT_DIR = resolve(HERE, '../../../pkg/artifacts/testdata/html-review');
-
-async function scrollFrameTargetIntoView(page: Page, target: Locator): Promise<void> {
-  await target.scrollIntoViewIfNeeded();
-  // Let Chromium commit the parent scroll container's compositor frame so the
-  // sandboxed OOPIF hit-test rect matches the post-scroll coordinates before
-  // dispatching pointer input.
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-      )
-  );
-}
 
 async function setHtmlReviewsExperiment(value: boolean | null): Promise<void> {
   const read = await admin('GET', '/api/v1/admin/experiments');

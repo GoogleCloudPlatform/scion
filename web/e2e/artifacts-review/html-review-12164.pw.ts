@@ -33,7 +33,15 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
 
 import { createSession } from '../harness/auth.js';
-import { admin, artifactPage, collectPageErrors, createProject, hub, publish } from './fixtures.js';
+import {
+  admin,
+  artifactPage,
+  collectPageErrors,
+  createProject,
+  hub,
+  publish,
+  scrollFrameTargetIntoView,
+} from './fixtures.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KIT_DIR = resolve(HERE, '../../../pkg/artifacts/testdata/html-review');
@@ -182,9 +190,9 @@ test.describe('HTML discussion navigation and thread actions (#12164)', () => {
 
       const frameA = pageA.frameLocator('.untrusted iframe');
       const noteA = pageA.locator('scion-review-note-dialog');
-      await frameA
-        .locator('[data-review-id="pricing-annual"]')
-        .click({ button: 'right', position: { x: 8, y: 8 } });
+      const targetA = frameA.locator('[data-review-id="pricing-annual"]');
+      await scrollFrameTargetIntoView(pageA, targetA);
+      await targetA.click({ button: 'right', position: { x: 8, y: 8 } });
       await noteA.locator('textarea').first().fill('Check annual discount percentage');
       await noteA.locator('sl-button[variant="primary"]').click();
       await pageA
@@ -323,14 +331,14 @@ test.describe('HTML discussion navigation and thread actions (#12164)', () => {
       await expect(page.locator('scion-html-review-panel .gutter')).toContainText('Open threads');
 
       const frame = page.frameLocator('.untrusted iframe');
+      const target = frame.locator('[data-review-id="pricing-annual"]');
       const note = page.locator('scion-review-note-dialog');
       const ta = note.locator('textarea').first();
 
       // Add 3 more threads on pricing-annual (total 4 shared > 3-item preview limit).
       for (const body of ['Second annual note', 'Third annual note', 'Fourth annual note']) {
-        await frame
-          .locator('[data-review-id="pricing-annual"]')
-          .click({ button: 'right', position: { x: 8, y: 8 } });
+        await scrollFrameTargetIntoView(page, target);
+        await target.click({ button: 'right', position: { x: 8, y: 8 } });
         await expect(ta).toBeVisible();
         await ta.fill(body);
         await note.locator('sl-button[variant="primary"]').click();
@@ -340,13 +348,15 @@ test.describe('HTML discussion navigation and thread actions (#12164)', () => {
         .locator('scion-html-review-panel .toolbar')
         .getByRole('button', { name: /^Submit 3$/ })
         .click();
-      await page.locator('scion-review-submit-dialog sl-button[variant="primary"]').click();
+      const submitConfirm = page.locator('scion-review-submit-dialog sl-button[variant="primary"]');
+      await submitConfirm.click();
+      await expect(submitConfirm).toBeHidden();
       await expect(page.locator('scion-html-review-panel [data-pending-id]')).toHaveCount(0);
+      await expect(page.locator('scion-html-review-panel [data-thread-id]')).toHaveCount(4);
 
       // Add 1 private pending note on pricing-annual.
-      await frame
-        .locator('[data-review-id="pricing-annual"]')
-        .click({ button: 'right', position: { x: 8, y: 8 } });
+      await scrollFrameTargetIntoView(page, target);
+      await target.click({ button: 'right', position: { x: 8, y: 8 } });
       await expect(ta).toBeVisible();
       await ta.fill('Private scratch note');
       await note.locator('sl-button[variant="primary"]').click();
