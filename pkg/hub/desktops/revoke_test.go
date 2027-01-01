@@ -20,9 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -476,6 +478,40 @@ func TestRevoke_HostRoleUpdateFailure_DemotionFailsPromotionSucceeds(t *testing.
 	_ = resp.Body.Close()
 }
 
+const (
+	defaultStackSampleInitBytes = 1 << 20
+	defaultStackSampleMaxBytes  = 32 << 20
+)
+
+var errStackBufferCapExceeded = errors.New("runtime.Stack buffer cap exceeded before complete capture")
+
+// countStackMatches captures a complete, non-truncated all-goroutine stack dump
+// starting at initBytes and doubling up to maxBytes, returning the number of
+// occurrences of needle. It fails explicitly with errStackBufferCapExceeded if
+// maxBytes is reached without a complete read (n < len(buf)), and never counts
+// a partial/truncated buffer or logs raw stack output.
+func countStackMatches(needle string, initBytes, maxBytes int) (int, error) {
+	if initBytes <= 0 || maxBytes < initBytes {
+		return 0, fmt.Errorf("invalid stack sample bounds: init=%d max=%d", initBytes, maxBytes)
+	}
+	size := initBytes
+	for {
+		buf := make([]byte, size)
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return strings.Count(string(buf[:n]), needle), nil
+		}
+		if size >= maxBytes {
+			return 0, fmt.Errorf("%w (cap=%d bytes)", errStackBufferCapExceeded, maxBytes)
+		}
+		next := size * 2
+		if next > maxBytes || next < size {
+			next = maxBytes
+		}
+		size = next
+	}
+}
+
 // Closing a stream while the access watcher is ticking ends the watcher before
 // the handler returns: no watcher goroutine outlives its stream or the server.
 func TestRevoke_StreamTeardownStopsAccessWatcher(t *testing.T) {
@@ -484,17 +520,77 @@ func TestRevoke_StreamTeardownStopsAccessWatcher(t *testing.T) {
 	f.createDesktop(t, "owner-1")
 	f.driveAs(t, "owner-1")
 
-	watchers := func() int {
-		buf := make([]byte, 1<<20)
-		return strings.Count(string(buf[:runtime.Stack(buf, true)]), "(*Handlers).watchStreamAccess")
+	watchers := func() (int, error) {
+		return countStackMatches("(*Handlers).watchStreamAccess", defaultStackSampleInitBytes, defaultStackSampleMaxBytes)
 	}
-	require.Equal(t, 1, watchers(), "one watcher per open stream")
+	initial, err := watchers()
+	require.NoError(t, err, "complete stack capture for initial watcher count")
+	require.Equal(t, 1, initial, "one watcher per open stream")
 
 	time.Sleep(50 * time.Millisecond) // let several ticks run before teardown
 	require.NoError(t, f.ws.Close())
 	// The upgraded connection is hijacked, so the server does not wait for it;
 	// the watcher must still stop once the stream handler returns.
-	require.Eventually(t, func() bool { return watchers() == 0 }, 3*time.Second, 10*time.Millisecond, "watcher stopped with the stream")
+	var pollErrMu sync.Mutex
+	var pollErr error
+	require.Eventually(t, func() bool {
+		n, wErr := watchers()
+		if wErr != nil {
+			pollErrMu.Lock()
+			pollErr = wErr
+			pollErrMu.Unlock()
+			return true
+		}
+		return n == 0
+	}, 3*time.Second, 10*time.Millisecond, "watcher stopped with the stream")
+	pollErrMu.Lock()
+	capturedPollErr := pollErr
+	pollErrMu.Unlock()
+	require.NoError(t, capturedPollErr, "complete stack capture during teardown poll")
+
 	f.env.srv.Close()
-	assert.Zero(t, watchers(), "no watcher after server close")
+	afterClose, err := watchers()
+	require.NoError(t, err, "complete stack capture after server close")
+	assert.Zero(t, afterClose, "no watcher after server close")
+}
+
+// Deterministic control: starting from a deliberately tiny initial buffer (64 B)
+// forces countStackMatches to double repeatedly until a complete capture
+// succeeds and finds the live watcher.
+func TestRevoke_CountStackMatches_GrowsFromSmallInitialBuffer(t *testing.T) {
+	f := newRevokeFixture(t, "watcher-stack-grow")
+	f.env.handler.streamRevalidate = 10 * time.Millisecond
+	f.createDesktop(t, "owner-1")
+	f.driveAs(t, "owner-1")
+
+	count, err := countStackMatches("(*Handlers).watchStreamAccess", 64, defaultStackSampleMaxBytes)
+	require.NoError(t, err, "helper must grow from 64 B initial buffer to a complete stack capture")
+	require.Equal(t, 1, count, "grown complete stack capture must observe the live watcher")
+
+	require.NoError(t, f.ws.Close())
+	var pollErrMu sync.Mutex
+	var pollErr error
+	require.Eventually(t, func() bool {
+		n, wErr := countStackMatches("(*Handlers).watchStreamAccess", 64, defaultStackSampleMaxBytes)
+		if wErr != nil {
+			pollErrMu.Lock()
+			pollErr = wErr
+			pollErrMu.Unlock()
+			return true
+		}
+		return n == 0
+	}, 3*time.Second, 10*time.Millisecond, "watcher stopped with the stream")
+	pollErrMu.Lock()
+	capturedPollErr := pollErr
+	pollErrMu.Unlock()
+	require.NoError(t, capturedPollErr, "complete stack capture during teardown poll")
+}
+
+// Deterministic control: when the hard buffer cap is exhausted before a
+// complete stack capture, countStackMatches fails explicitly and never counts
+// matches present in the truncated partial buffer.
+func TestRevoke_CountStackMatches_FailsExplicitlyAtCap(t *testing.T) {
+	count, err := countStackMatches("goroutine", 64, 128)
+	require.ErrorIs(t, err, errStackBufferCapExceeded)
+	assert.Zero(t, count, "truncated partial buffer must never be counted")
 }

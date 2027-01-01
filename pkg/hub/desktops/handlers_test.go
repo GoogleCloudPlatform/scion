@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2310,10 +2311,62 @@ func TestComponent_ConcurrentDelete_SlowMuxClose_ExactlyOneCapacityRelease(t *te
 	assert.Equal(t, 1, totalReleases)
 }
 
+// trackedCaptureSource wraps *desktop.SyntheticCaptureSource via embedding
+// (preserving all input-sink capabilities such as InjectInput) so
+// seedCapturingBroker's t.Cleanup can wait boundedly for every started capture
+// loop goroutine to exit after mgr.Close().
+type trackedCaptureSource struct {
+	*desktop.SyntheticCaptureSource
+	mu    sync.Mutex
+	dones []chan struct{}
+}
+
+func (s *trackedCaptureSource) Start(ctx context.Context, onFrame func(*desktop.Framebuffer)) error {
+	done := make(chan struct{})
+	s.mu.Lock()
+	s.dones = append(s.dones, done)
+	s.mu.Unlock()
+	defer close(done)
+	return s.SyntheticCaptureSource.Start(ctx, onFrame)
+}
+
+func (s *trackedCaptureSource) startedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.dones)
+}
+
+func (s *trackedCaptureSource) waitAllStopped(timeout time.Duration) error {
+	s.mu.Lock()
+	dones := append([]chan struct{}(nil), s.dones...)
+	s.mu.Unlock()
+	if len(dones) == 0 {
+		return nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for _, ch := range dones {
+		select {
+		case <-ch:
+		case <-timer.C:
+			return fmt.Errorf("capture source Start goroutine did not exit within %v", timeout)
+		}
+	}
+	return nil
+}
+
 // seedCapturingBroker registers a desktop broker whose capture sources are
 // retained so a test can drive capture recovery (a session generation bump)
-// through the real source -> gate -> multiplexer path.
+// through the real source -> gate -> multiplexer path, and registers LIFO
+// cleanup on the exact BrokerDesktopManager to tear down allocations and wait
+// boundedly for started capture loops to exit.
 func (e *testEnv) seedCapturingBroker(t *testing.T, projectID string) (*store.RuntimeBroker, *desktop.SyntheticCaptureSource, *desktop.BrokerDesktopManager) {
+	t.Helper()
+	b, src, mgr, _ := e.seedCapturingBrokerTracked(t, projectID)
+	return b, src, mgr
+}
+
+func (e *testEnv) seedCapturingBrokerTracked(t *testing.T, projectID string) (*store.RuntimeBroker, *desktop.SyntheticCaptureSource, *desktop.BrokerDesktopManager, *trackedCaptureSource) {
 	t.Helper()
 	b := &store.RuntimeBroker{
 		ID:     uuid.NewString(),
@@ -2330,6 +2383,7 @@ func (e *testEnv) seedCapturingBroker(t *testing.T, projectID string) (*store.Ru
 		ProjectID: projectID, BrokerID: b.ID, BrokerName: b.Name, Status: store.BrokerStatusOnline,
 	}))
 	src := desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(32, 24, 1, 0x42))
+	tracked := &trackedCaptureSource{SyntheticCaptureSource: src}
 	mgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
 		BrokerID:           b.ID,
 		TargetID:           "linux:" + b.ID,
@@ -2337,11 +2391,15 @@ func (e *testEnv) seedCapturingBroker(t *testing.T, projectID string) (*store.Ru
 		EnabledWorkloads:   []string{"desktops"},
 		MaxDesktops:        2,
 		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
-			return src, nil
+			return tracked, nil
 		},
 	})
 	e.adapter.RegisterBroker(b.ID, mgr)
-	return b, src, mgr
+	t.Cleanup(func() {
+		require.NoError(t, mgr.Close())
+		require.NoError(t, tracked.waitAllStopped(3*time.Second))
+	})
+	return b, src, mgr, tracked
 }
 
 // readMarkerAtSessionGen reads stream messages until a marker carrying the
@@ -2745,4 +2803,119 @@ func TestComponent_ParticipantDisplayNamesAndGrantSourceBoundary(t *testing.T) {
 	for _, p := range viewerResp.Participants {
 		assert.Empty(t, p.GrantSource, "non-owner viewer must not see grant_source for %s", p.PrincipalID)
 	}
+}
+
+// TestSeedCapturingBroker_CleanupStopsCaptureLoopsBoundedly proves independently
+// (without relying on a larger stack buffer) that seedCapturingBroker's
+// registered t.Cleanup stops and exits started capture loops boundedly,
+// preserves SyntheticCaptureSource input capabilities, handles never-started
+// and already-closed managers, and leaves no accumulated capture goroutines.
+func TestSeedCapturingBroker_CleanupStopsCaptureLoopsBoundedly(t *testing.T) {
+	t.Run("StartedLoopsExitAndPreserveInput", func(t *testing.T) {
+		var tracked *trackedCaptureSource
+		var mgr *desktop.BrokerDesktopManager
+		var desktopID string
+
+		t.Run("inner", func(t *testing.T) {
+			env := newComponentEnv(t, true)
+			proj := env.seedProject(t, "cleanup-started", map[string]string{ProjectExperimentOptInLabel: "true"})
+			var src *desktop.SyntheticCaptureSource
+			_, src, mgr, tracked = env.seedCapturingBrokerTracked(t, proj.ID)
+
+			resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "CleanupStarted"})
+			require.Equal(t, http.StatusCreated, resp.StatusCode)
+			var d DesktopResponse
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+			_ = resp.Body.Close()
+			desktopID = d.ID
+			src.WaitStarted()
+
+			// Verify SyntheticCaptureSource input capabilities are preserved through the wrapper.
+			ws, _, init := dialCorrelatedStream(t, env.srv.URL, d.ID, "o1", store.DesktopPrincipalHuman)
+			takeR := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: init.ConnectionID})
+			require.Equal(t, http.StatusOK, takeR.StatusCode)
+			_ = takeR.Body.Close()
+			_, m := readStreamFrameAndMarker(t, ws)
+			ackR := ackStreamMarker(t, env, d.ID, "o1", store.DesktopPrincipalHuman, m)
+			require.Equal(t, http.StatusOK, ackR.StatusCode)
+			_ = ackR.Body.Close()
+			alloc, ok := mgr.GetByDesktopID(d.ID)
+			require.True(t, ok)
+			assertAcceptedEdit(t, alloc.Mux.Gate(), ws, m.ControlGeneration, 'a')
+			var sawKeyDown bool
+			for _, ev := range src.InjectedEvents() {
+				if ev.Kind == desktop.InputKindKey && ev.Keysym == 'a' && ev.KeyDown {
+					sawKeyDown = true
+				}
+			}
+			require.True(t, sawKeyDown, "wrapped capture source must preserve InjectInput capability")
+			require.Equal(t, 1, tracked.startedCount())
+		})
+
+		// After the inner subtest's registered t.Cleanup ran, the allocation is
+		// gone and the started capture loop has already exited.
+		_, stillLive := mgr.GetByDesktopID(desktopID)
+		assert.False(t, stillLive, "mgr.Close cleanup must tear down active allocation")
+		require.NoError(t, tracked.waitAllStopped(time.Millisecond), "started capture loop must have exited before cleanup returned")
+	})
+
+	t.Run("NeverStarted", func(t *testing.T) {
+		var tracked *trackedCaptureSource
+		t.Run("inner", func(t *testing.T) {
+			env := newComponentEnv(t, true)
+			proj := env.seedProject(t, "cleanup-never-started", map[string]string{ProjectExperimentOptInLabel: "true"})
+			_, _, _, tracked = env.seedCapturingBrokerTracked(t, proj.ID)
+		})
+		assert.Zero(t, tracked.startedCount())
+		require.NoError(t, tracked.waitAllStopped(time.Millisecond))
+	})
+
+	t.Run("AlreadyClosed", func(t *testing.T) {
+		var tracked *trackedCaptureSource
+		t.Run("inner", func(t *testing.T) {
+			env := newComponentEnv(t, true)
+			proj := env.seedProject(t, "cleanup-already-closed", map[string]string{ProjectExperimentOptInLabel: "true"})
+			var src *desktop.SyntheticCaptureSource
+			var mgr *desktop.BrokerDesktopManager
+			_, src, mgr, tracked = env.seedCapturingBrokerTracked(t, proj.ID)
+
+			resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "CleanupClosed"})
+			require.Equal(t, http.StatusCreated, resp.StatusCode)
+			_ = resp.Body.Close()
+			src.WaitStarted()
+
+			// Explicitly close before t.Cleanup runs; cleanup must remain idempotent.
+			require.NoError(t, mgr.Close())
+		})
+		assert.Equal(t, 1, tracked.startedCount())
+		require.NoError(t, tracked.waitAllStopped(time.Millisecond))
+	})
+
+	t.Run("NoUnboundedGoroutineAccumulation", func(t *testing.T) {
+		countCaptureStarts := func() int {
+			t.Helper()
+			n, err := countStackMatches("(*SyntheticCaptureSource).Start", 256<<10, defaultStackSampleMaxBytes)
+			require.NoError(t, err)
+			return n
+		}
+		before := countCaptureStarts()
+		for i := range 10 {
+			var tracked *trackedCaptureSource
+			t.Run(fmt.Sprintf("iter-%d", i), func(t *testing.T) {
+				env := newComponentEnv(t, true)
+				proj := env.seedProject(t, fmt.Sprintf("cleanup-accum-%d", i), map[string]string{ProjectExperimentOptInLabel: "true"})
+				var src *desktop.SyntheticCaptureSource
+				_, src, _, tracked = env.seedCapturingBrokerTracked(t, proj.ID)
+				resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "Accum"})
+				require.Equal(t, http.StatusCreated, resp.StatusCode)
+				_ = resp.Body.Close()
+				src.WaitStarted()
+			})
+			require.Equal(t, 1, tracked.startedCount())
+			require.NoError(t, tracked.waitAllStopped(time.Millisecond), "iter-%d capture loop must have exited before cleanup returned", i)
+		}
+		after := countCaptureStarts()
+		assert.Equal(t, before, after,
+			"seedCapturingBroker cleanup must leave zero net accumulated SyntheticCaptureSource.Start goroutines")
+	})
 }
