@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/google/uuid"
@@ -35,16 +36,13 @@ import (
 // against canonical UTC text until the utc-timestamp-normalize maintenance
 // operation has rewritten them.
 
-// openLegacyTextDB opens a second connection to the in-memory SQLite database
-// behind enttest.NewClient for t, so a test can write raw column text.
-func openLegacyTextDB(t *testing.T) *sql.DB {
+// openLegacyTextScheduleStore opens a paired SQLite ScheduleStore and explicit
+// second *sql.DB handle connected to the same isolated in-memory database, so
+// a test can write raw column text bypassing Ent.
+func openLegacyTextScheduleStore(t *testing.T) (*ScheduleStore, *sql.DB) {
 	t.Helper()
-	enttest.SkipOnPostgres(t, "legacy created text only exists on SQLite")
-	db, err := sql.Open("sqlite", "file:"+t.Name()+"?mode=memory&cache=shared")
-	require.NoError(t, err)
-	db.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = db.Close() })
-	return db
+	client, db := enttest.NewSQLiteClientWithRawDB(t)
+	return NewScheduleStore(client), db
 }
 
 // setLegacyCreated rewrites the created column of each row to the text a
@@ -71,8 +69,7 @@ func mustLoadLocation(t *testing.T, name string) *time.Location {
 // legacy indexes to legacy text in loc. It returns IDs in creation order.
 func seedLegacyRows(t *testing.T, loc *time.Location, n int, legacy []int) (*ScheduleStore, string, []string, *sql.DB) {
 	t.Helper()
-	s := newTestScheduleStore(t)
-	db := openLegacyTextDB(t)
+	s, db := openLegacyTextScheduleStore(t)
 	projectID := uuid.NewString()
 	created := make([]time.Time, n)
 	for i := range created {
@@ -181,4 +178,38 @@ func TestListActiveZonePrefixedSchedules(t *testing.T) {
 
 	_, err = s.ListActiveZonePrefixedSchedules(ctx, 10, []string{"not-a-uuid"})
 	assert.Error(t, err)
+}
+
+func TestLegacyTextScheduleStore_PairedHandleVisibleAndSiblingIsolated(t *testing.T) {
+	ctx := context.Background()
+	loc := mustLoadLocation(t, "Asia/Tokyo")
+
+	storeA, rawA := openLegacyTextScheduleStore(t)
+	storeB := newTestScheduleStore(t)
+
+	entSQLDB := entc.SQLDB(storeA.client.Driver())
+	require.NotNil(t, entSQLDB)
+	assert.NotSame(t, entSQLDB, rawA, "paired raw handle must be distinct from Ent client pool")
+
+	projectID := uuid.NewString()
+	sharedSchedID := uuid.NewString()
+	created := cursorTestBase
+
+	for _, s := range []*ScheduleStore{storeA, storeB} {
+		sc := newTestSchedule(projectID, "shared-legacy-schedule")
+		sc.ID = sharedSchedID
+		require.NoError(t, s.CreateSchedule(ctx, sc))
+	}
+
+	setLegacyCreated(t, rawA, loc, []string{sharedSchedID}, []time.Time{created})
+
+	// Raw UPDATE via rawA must be visible through the paired Ent client's connection.
+	var createdViaClientA string
+	require.NoError(t, entSQLDB.QueryRowContext(ctx, "SELECT CAST(created AS TEXT) FROM schedules WHERE id = ?", sharedSchedID).Scan(&createdViaClientA))
+	assert.Equal(t, created.In(loc).String(), createdViaClientA)
+
+	// Sibling fixture storeB with the exact same schedule ID must remain untouched.
+	var createdViaClientB string
+	require.NoError(t, entc.SQLDB(storeB.client.Driver()).QueryRowContext(ctx, "SELECT CAST(created AS TEXT) FROM schedules WHERE id = ?", sharedSchedID).Scan(&createdViaClientB))
+	assert.NotEqual(t, createdViaClientA, createdViaClientB, "raw update on paired fixture A must not mutate sibling fixture B")
 }

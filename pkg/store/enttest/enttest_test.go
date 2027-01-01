@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/google/uuid"
 )
 
 func TestNewClient_ForwardsEntOptions(t *testing.T) {
@@ -49,5 +50,35 @@ func TestNewClient_ForwardsEntOptions(t *testing.T) {
 	}
 	if !sawSelect {
 		t.Fatalf("expected ent.Debug/ent.Log options to capture SELECT on users; got %d log lines: %v", len(captured), captured)
+	}
+}
+
+func TestNewClient_SameTIsolatesSimultaneousClients(t *testing.T) {
+	ctx := context.Background()
+
+	clientA := NewClient(t)
+	clientB := NewClient(t)
+
+	sentinelID := uuid.New()
+	const sharedSlug = "enttest-same-t-shared-slug"
+
+	if _, err := clientA.Project.Create().
+		SetID(sentinelID).
+		SetName("sentinel-A").
+		SetSlug(sharedSlug).
+		Save(ctx); err != nil {
+		t.Fatalf("clientA create sentinel project: %v", err)
+	}
+
+	if _, err := clientB.Project.Get(ctx, sentinelID); !ent.IsNotFound(err) {
+		t.Fatalf("expected clientB not to see clientA sentinel project, got err=%v", err)
+	}
+
+	if _, err := clientB.Project.Create().
+		SetID(uuid.New()).
+		SetName("sentinel-B").
+		SetSlug(sharedSlug).
+		Save(ctx); err != nil {
+		t.Fatalf("clientB create project with identical unique slug %q: %v", sharedSlug, err)
 	}
 }

@@ -33,6 +33,10 @@ package enttest
 
 import (
 	"context"
+	"crypto/rand"
+	"database/sql"
+	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
@@ -75,6 +79,31 @@ func MainSetup() { setup() }
 // after m.Run(). No-op for the SQLite backend.
 func MainTeardown() { teardown() }
 
+// sqliteDBSeq monotonically disambiguates per-call in-memory SQLite fixture
+// names alongside a random token, independent of t.Name().
+var sqliteDBSeq atomic.Uint64
+
+func nextSQLiteMemoryDSN() string {
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		panic(fmt.Sprintf("enttest: crypto/rand read failed: %v", err))
+	}
+	seq := sqliteDBSeq.Add(1)
+	return fmt.Sprintf("file:enttest_%d_%x?mode=memory&cache=shared", seq, rnd)
+}
+
+// NewSQLiteClientWithRawDB returns a fresh, isolated, migrated in-memory SQLite
+// Ent client paired with an explicit second *sql.DB handle connected to the
+// same in-memory database (for SQLite-only tests that must issue raw SQL writes
+// bypassing Ent). It skips via SkipOnPostgres when the Postgres backend is
+// active. Cleanup of both handles is registered in reverse acquisition order
+// (raw *sql.DB first, then *ent.Client).
+func NewSQLiteClientWithRawDB(t *testing.T, opts ...ent.Option) (*ent.Client, *sql.DB) {
+	t.Helper()
+	SkipOnPostgres(t, "paired SQLite raw connection is only available on SQLite")
+	return openSQLiteFixture(t, true, opts...)
+}
+
 // newSQLiteClient opens an in-memory SQLite-backed Ent client, migrates it, and
 // registers cleanup. It is the default backend and the fallback used by the
 // integration build when SCION_TEST_POSTGRES_URL is unset. MaxOpenConns is
@@ -82,9 +111,19 @@ func MainTeardown() { teardown() }
 // production SQLite behavior.
 func newSQLiteClient(t *testing.T, opts ...ent.Option) *ent.Client {
 	t.Helper()
+	client, _ := openSQLiteFixture(t, false, opts...)
+	return client
+}
+
+// openSQLiteFixture is the shared SQLite fixture factory backing both
+// NewClient (on SQLite) and NewSQLiteClientWithRawDB. Every call gets a
+// URI-safe opaque in-memory database identity independent of t.Name().
+func openSQLiteFixture(t *testing.T, withRawDB bool, opts ...ent.Option) (*ent.Client, *sql.DB) {
+	t.Helper()
+	dsn := nextSQLiteMemoryDSN()
 	// Diag runs every store test through the transaction diagnostics
 	// wrapper, as in production (output discarded).
-	client, err := entc.OpenSQLite("file:"+t.Name()+"?mode=memory&cache=shared", entc.PoolConfig{MaxOpenConns: 1, Diag: txdiag.QuietConfig()}, opts...)
+	client, err := entc.OpenSQLite(dsn, entc.PoolConfig{MaxOpenConns: 1, Diag: txdiag.QuietConfig()}, opts...)
 	if err != nil {
 		t.Fatalf("open sqlite ent client: %v", err)
 	}
@@ -92,5 +131,14 @@ func newSQLiteClient(t *testing.T, opts ...ent.Option) *ent.Client {
 	if err := entc.AutoMigrate(context.Background(), client); err != nil {
 		t.Fatalf("migrate sqlite ent client: %v", err)
 	}
-	return client
+	if !withRawDB {
+		return client, nil
+	}
+	rawDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("open paired sqlite raw db: %v", err)
+	}
+	rawDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = rawDB.Close() })
+	return client, rawDB
 }

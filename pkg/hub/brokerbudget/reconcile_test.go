@@ -386,9 +386,11 @@ func (f *failListDesktops) WithTx(ctx context.Context, fn func(tx store.Store) e
 }
 
 func TestAdmit_GatedPerBrokerUntilReconciled(t *testing.T) {
-	raw := entadapter.NewCompositeStore(enttest.NewClient(t))
-	wrapped := &failListDesktops{Store: raw, armed: true}
-	e := newEnv(t, func(c *Config) { c.Store = wrapped })
+	var wrapped *failListDesktops
+	e := newEnv(t, func(c *Config) {
+		wrapped = &failListDesktops{Store: c.Store, armed: true}
+		c.Store = wrapped
+	})
 	ctx := context.Background()
 	proj := e.createProject()
 	// A live desktop placed before the broker had a budget: uncharged.
