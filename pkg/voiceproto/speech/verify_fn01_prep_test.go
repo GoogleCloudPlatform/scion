@@ -189,13 +189,13 @@ func fn01TargetPairs() []fn01Pair {
 func fn01UndecidedPairs() []fn01Pair {
 	return []fn01Pair{
 		// Axis 1: Spoken paired year vs two separate digit numbers ("20 26").
-		// On a09483f9, foldNumbers folds "twenty twenty-six" -> ["20","26"], so
-		// all four currently ACCEPT in both VerifyTranscript and VerifyExactTranscript.
-		// Unconditionally folding "twenty twenty-six" -> "2026" will FLIP these to REJECT.
-		{"undecided_two_num_collision", "UD-01", "Tickets 20 26 passed verification on the staging cluster today.", "Tickets twenty twenty-six passed verification on the staging cluster today.", false, false, true, true, "20 26 vs twenty twenty-six (currently ACCEPT on a09483f9)"},
-		{"undecided_two_num_collision", "UD-02", "Tickets 20 26 passed verification on the staging cluster today.", "Tickets twenty twenty six passed verification on the staging cluster today.", false, false, true, true, "20 26 vs twenty twenty six (currently ACCEPT on a09483f9)"},
-		{"undecided_two_num_collision", "UD-03", "The release targets 20 26 milestones.", "The release targets twenty twenty-six milestones.", false, false, true, true, "FN-01 frame: 20 26 vs twenty twenty-six"},
-		{"undecided_two_num_collision", "UD-04", "The release targets 20 26 milestones.", "The release targets twenty twenty six milestones.", false, false, true, true, "FN-01 frame: 20 26 vs twenty twenty six"},
+		// Both VerifyTranscript (FN-01 paired-year tightening) and
+		// VerifyExactTranscript (tagExactClocks spoken-clock vs untagged-digit
+		// boundary hardening in GoogleCloudPlatform/scion#8280) reject these.
+		{"undecided_two_num_collision", "UD-01", "Tickets 20 26 passed verification on the staging cluster today.", "Tickets twenty twenty-six passed verification on the staging cluster today.", false, false, false, false, "20 26 vs twenty twenty-six"},
+		{"undecided_two_num_collision", "UD-02", "Tickets 20 26 passed verification on the staging cluster today.", "Tickets twenty twenty six passed verification on the staging cluster today.", false, false, false, false, "20 26 vs twenty twenty six"},
+		{"undecided_two_num_collision", "UD-03", "The release targets 20 26 milestones.", "The release targets twenty twenty-six milestones.", false, false, false, false, "FN-01 frame: 20 26 vs twenty twenty-six"},
+		{"undecided_two_num_collision", "UD-04", "The release targets 20 26 milestones.", "The release targets twenty twenty six milestones.", false, false, false, false, "FN-01 frame: 20 26 vs twenty twenty six"},
 
 		// Axis 2: Century / year range bounds outside 1910..1999 & 2010..2099.
 		{"undecided_century_bounds", "UD-05", "The treaty was signed in 1865.", "The treaty was signed in eighteen sixty-five.", false, false, false, false, "1800s historical year 1865"},
