@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -147,6 +148,26 @@ func (c *capture) count() int {
 	return len(c.reqs)
 }
 
+// newDeliverTestOptions builds hermetic control.DeliverOptions isolated from
+// container env (SCION_HARNESS_READY, SCION_HARNESS_DELIVERY) and container
+// state files under /tmp and $HOME so conduit delivery tests run identically
+// in agent sandboxes and CI.
+func newDeliverTestOptions(t *testing.T, tm tmuxdeliver.Runner) *control.DeliverOptions {
+	t.Helper()
+	dir := t.TempDir()
+	return &control.DeliverOptions{
+		Runner:                tm,
+		Getenv:                func(string) string { return "" },
+		InitRunPath:           filepath.Join(dir, "init-run"),
+		ReadyMarkerPath:       filepath.Join(dir, "ready"),
+		ReadyTimedOutPath:     filepath.Join(dir, "ready-timed-out"),
+		PromptEventsPath:      filepath.Join(dir, "prompt-events"),
+		LockPath:              filepath.Join(dir, "deliver.lock"),
+		AgentInfoPath:         filepath.Join(dir, "agent-info.json"),
+		StatusRelaySocketPath: filepath.Join(dir, "status-relay.sock"),
+	}
+}
+
 // startDeliverAgent connects the launched agent with deliver-message
 // registered; status 0 serves the real route, anything else answers that
 // status and body.
@@ -154,7 +175,7 @@ func (f *deliverFixture) startDeliverAgent(t *testing.T, status int, body string
 	t.Helper()
 	c := &capture{}
 	tm := &okTmux{}
-	f.startControlAgentWithDeliver(t, f.public.URL, true, &control.DeliverOptions{Runner: tm}, c.wrap(status, body))
+	f.startControlAgentWithDeliver(t, f.public.URL, true, newDeliverTestOptions(t, tm), c.wrap(status, body))
 	return c, tm
 }
 
@@ -374,7 +395,7 @@ func TestBrokerAgentDeliver_MayHavePasted(t *testing.T) {
 		f := newDeliverFixture(t)
 		release := make(chan struct{})
 		t.Cleanup(func() { close(release) })
-		f.startControlAgentWithDeliver(t, f.public.URL, true, &control.DeliverOptions{Runner: &okTmux{}}, func(conduit.RPCHandler) conduit.RPCHandler {
+		f.startControlAgentWithDeliver(t, f.public.URL, true, newDeliverTestOptions(t, &okTmux{}), func(conduit.RPCHandler) conduit.RPCHandler {
 			return conduit.RPCHandlerFunc(func(ctx context.Context, _ *conduitv1.RpcRequest) *conduitv1.RpcResponse {
 				select {
 				case <-release:
@@ -467,7 +488,7 @@ func TestBrokerAgentDeliver_ConcurrentSameIDHasOneOwner(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	calls := 0
-	f.startControlAgentWithDeliver(t, f.public.URL, true, &control.DeliverOptions{Runner: tm}, func(next conduit.RPCHandler) conduit.RPCHandler {
+	f.startControlAgentWithDeliver(t, f.public.URL, true, newDeliverTestOptions(t, tm), func(next conduit.RPCHandler) conduit.RPCHandler {
 		return conduit.RPCHandlerFunc(func(ctx context.Context, r *conduitv1.RpcRequest) *conduitv1.RpcResponse {
 			mu.Lock()
 			calls++
@@ -519,7 +540,7 @@ func TestBrokerAgentDeliver_OwnerUnbindOnlyAfterDuplicateRefused(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			body := `{"outcome":"busy"}`
-			f.startControlAgentWithDeliver(t, f.public.URL, true, &control.DeliverOptions{Runner: &okTmux{}}, func(conduit.RPCHandler) conduit.RPCHandler {
+			f.startControlAgentWithDeliver(t, f.public.URL, true, newDeliverTestOptions(t, &okTmux{}), func(conduit.RPCHandler) conduit.RPCHandler {
 				return conduit.RPCHandlerFunc(func(context.Context, *conduitv1.RpcRequest) *conduitv1.RpcResponse {
 					first := false
 					once.Do(func() { first = true })
@@ -644,7 +665,7 @@ func TestBrokerAgentDeliver_InFlightDuplicateLeavesOwnerResponsible(t *testing.T
 	entered, release := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	calls := 0
-	f.startControlAgentWithDeliver(t, f.public.URL, true, &control.DeliverOptions{Runner: tm}, func(next conduit.RPCHandler) conduit.RPCHandler {
+	f.startControlAgentWithDeliver(t, f.public.URL, true, newDeliverTestOptions(t, tm), func(next conduit.RPCHandler) conduit.RPCHandler {
 		return conduit.RPCHandlerFunc(func(ctx context.Context, r *conduitv1.RpcRequest) *conduitv1.RpcResponse {
 			mu.Lock()
 			calls++
@@ -1466,4 +1487,22 @@ func TestReadinessStreak_HubWritersAndNoticeCache(t *testing.T) {
 			assert.Contains(t, c.Message, "agent did not become ready — harness pane did not match ready prompt [pane_unmatched]; 4 consecutive not_ready failures since 2026-12-08T22:03:11Z. Inspect with `scion look "+f.launched.Slug+"`.")
 		}
 	})
+}
+
+// TestBrokerAgentDeliver_HermeticAgainstContainerHarnessEnv guards against
+// regressing to unisolated control.DeliverOptions that inherit the host/agent
+// container's SCION_HARNESS_READY and SCION_HARNESS_DELIVERY env vars.
+func TestBrokerAgentDeliver_HermeticAgainstContainerHarnessEnv(t *testing.T) {
+	t.Setenv(state.HarnessReadyEnv, `{"strategy":"delay","settle_ms":8000,"timeout_ms":0,"pane_pattern":"^NEVER_MATCHES$"}`)
+	t.Setenv(state.HarnessDeliveryEnv, `{"submit_keys":["Enter"],"verify":"hook","verify_events":["model-start"],"verify_timeout_ms":10000,"retries":1}`)
+
+	f := newDeliverFixture(t)
+	_, tm := f.startDeliverAgent(t, 0, "")
+	id := f.msg(t, store.MessageDispatchDispatched)
+
+	code, resp := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-hermetic-1", id))
+	require.Equal(t, http.StatusOK, code)
+	assert.Equal(t, agentcontrol.OutcomeDelivered, resp.Outcome)
+	assert.Equal(t, store.MessageDispatchDelivered, f.state(t, id))
+	assert.Equal(t, 5, tm.calls, "exactly one five-step flush without host hook verification retries")
 }
