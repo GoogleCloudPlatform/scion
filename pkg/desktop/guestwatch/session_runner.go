@@ -49,7 +49,10 @@ var (
 	ErrRunnerRetryExhausted            = errors.New("guestwatch: session recovery retry limit exhausted")
 	ErrCredentialRotationUnrecoverable = errors.New("guestwatch: workload credential rotation failed closed")
 	ErrCredentialRotationInProgress    = errors.New("guestwatch: workload credential rotation already in progress")
-	ErrCredentialAlreadyRotated        = errors.New("guestwatch: retired runner already consumed credential rotation")
+	ErrCredentialAlreadyRotated        = errors.New("guestwatch: current owner already consumed credential rotation")
+	ErrCredentialOwnerMismatch         = errors.New("guestwatch: runner does not match current credential owner")
+	ErrCredentialHandoffRequired       = errors.New("guestwatch: rotated credential handoff required before starting successor")
+	ErrCredentialGenerationOrder       = errors.New("guestwatch: successor generation id must exceed current owner")
 )
 
 // SessionDialFunc establishes one Conduit LocalSession for the guest.
@@ -69,14 +72,22 @@ type WorkloadCredential struct {
 type CredentialRefreshFunc func(ctx context.Context, currentToken []byte) (WorkloadCredential, error)
 
 // CredentialCoordinator serializes external post-join workload credential
-// rotation and enforces single rotation ownership and fail-closed unrecoverable
-// state when a rotation response is missing, conflicting, or ambiguous.
+// rotation and enforces bounded current-owner state, atomic single-use handoff
+// to one strictly newer generation in SessionRunner.Start, and fail-closed
+// unrecoverable state when a rotation response is missing, conflicting, or
+// ambiguous.
+//
+// The external lifecycle owner is responsible for retaining one
+// CredentialCoordinator per workload credential chain across generation
+// transitions.
 type CredentialCoordinator struct {
 	mu            sync.Mutex
 	cred          WorkloadCredential
+	owner         *SessionRunner
+	ownerGen      uint64
+	handoffReady  bool
 	rotating      bool
 	unrecoverable bool
-	rotated       map[*SessionRunner]struct{}
 	refresh       CredentialRefreshFunc
 }
 
@@ -91,7 +102,6 @@ func NewCredentialCoordinator(initial WorkloadCredential, refresh CredentialRefr
 			Token:  append([]byte(nil), initial.Token...),
 			Expiry: initial.Expiry,
 		},
-		rotated: make(map[*SessionRunner]struct{}),
 		refresh: refresh,
 	}, nil
 }
@@ -125,8 +135,10 @@ func (c *CredentialCoordinator) Unrecoverable() bool {
 	return c.unrecoverable
 }
 
-// CanStartRunner returns ErrCredentialRotationUnrecoverable if credential
-// rotation has failed closed.
+// CanStartRunner is an advisory check returning
+// ErrCredentialRotationUnrecoverable if credential rotation has failed closed.
+// SessionRunner.Start is decisive and atomically enforces ownership and
+// single-use handoff.
 func (c *CredentialCoordinator) CanStartRunner() error {
 	if c.Unrecoverable() {
 		return ErrCredentialRotationUnrecoverable
@@ -135,12 +147,14 @@ func (c *CredentialCoordinator) CanStartRunner() error {
 }
 
 // RotateAfterJoin invokes the configured HTTP credential refresh at most once
-// per cleanly joined retired runner, enforcing single rotation ownership. It
-// refuses rotation if retired is still running (ErrRunnerNotStopped), its
-// shutdown join has not yet settled (ErrRunnerUnsettled), another rotation is
-// currently in flight (ErrCredentialRotationInProgress), or retired has
-// already consumed its rotation (ErrCredentialAlreadyRotated). On any refresh
-// error or ambiguous/empty/unchanged response, it fails closed permanently
+// for the settled current owner runner, preparing a single-use handoff for one
+// strictly newer generation. It refuses rotation if retired is still running
+// (ErrRunnerNotStopped), its shutdown join has not yet settled
+// (ErrRunnerUnsettled), another rotation is in flight
+// (ErrCredentialRotationInProgress), retired is not the current owner
+// (ErrCredentialOwnerMismatch), or the current owner already rotated
+// (ErrCredentialAlreadyRotated). On any refresh error or
+// ambiguous/empty/unchanged/zero-expiry response, it fails closed permanently
 // without retrying the previous token or re-redeeming bootstrap state, wipes
 // the live credential, and returns ErrCredentialRotationUnrecoverable.
 func (c *CredentialCoordinator) RotateAfterJoin(ctx context.Context, retired *SessionRunner) error {
@@ -160,12 +174,15 @@ func (c *CredentialCoordinator) RotateAfterJoin(ctx context.Context, retired *Se
 		c.mu.Unlock()
 		return ErrCredentialRotationInProgress
 	}
-	if _, done := c.rotated[retired]; done {
+	if c.owner != retired {
+		c.mu.Unlock()
+		return ErrCredentialOwnerMismatch
+	}
+	if c.handoffReady {
 		c.mu.Unlock()
 		return ErrCredentialAlreadyRotated
 	}
 	c.rotating = true
-	c.rotated[retired] = struct{}{}
 	curToken := append([]byte(nil), c.cred.Token...)
 	refreshFn := c.refresh
 	c.mu.Unlock()
@@ -177,6 +194,7 @@ func (c *CredentialCoordinator) RotateAfterJoin(ctx context.Context, retired *Se
 	c.rotating = false
 	if err != nil || len(next.Token) == 0 || bytes.Equal(next.Token, curToken) || next.Expiry.IsZero() {
 		c.unrecoverable = true
+		c.handoffReady = false
 		c.cred = WorkloadCredential{}
 		return ErrCredentialRotationUnrecoverable
 	}
@@ -184,6 +202,44 @@ func (c *CredentialCoordinator) RotateAfterJoin(ctx context.Context, retired *Se
 		Token:  append([]byte(nil), next.Token...),
 		Expiry: next.Expiry,
 	}
+	c.handoffReady = true
+	return nil
+}
+
+// claimOwnership atomically validates and transfers coordinator ownership to r.
+// Failed preconditions never consume handoffReady. Lock order: caller holds
+// r.mu and acquires c.mu; no external work or I/O runs under c.mu.
+func (c *CredentialCoordinator) claimOwnership(r *SessionRunner, prev *SessionRunner) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.unrecoverable || len(c.cred.Token) == 0 {
+		return ErrCredentialRotationUnrecoverable
+	}
+	if c.rotating {
+		return ErrCredentialRotationInProgress
+	}
+	if prev == nil {
+		// First-start-only nil predecessor.
+		if c.owner != nil || c.handoffReady {
+			return ErrCredentialHandoffRequired
+		}
+		c.owner = r
+		c.ownerGen = r.genID
+		return nil
+	}
+	if prev != c.owner {
+		return ErrCredentialOwnerMismatch
+	}
+	if !c.handoffReady {
+		return ErrCredentialHandoffRequired
+	}
+	if r.genID <= c.ownerGen {
+		return ErrCredentialGenerationOrder
+	}
+	c.handoffReady = false
+	c.owner = r
+	c.ownerGen = r.genID
 	return nil
 }
 
@@ -193,12 +249,13 @@ type SessionRunnerConfig struct {
 	// GenerationID is the strictly positive immutable capture generation this
 	// runner serves. Required.
 	GenerationID uint64
-	// Registry, when set and CaptureSource is nil, is used to bind Guest to
-	// Registry.SourceFor(GenerationID) before any dial occurs.
+	// Registry is the CaptureRegistry from which NewSessionRunner derives the
+	// immutable generation-pinned CaptureSource via Registry.SourceFor(GenerationID)
+	// before any dial occurs. Required.
 	Registry *CaptureRegistry
-	// CaptureSource overrides Registry.SourceFor(GenerationID) when set.
-	// Either CaptureSource or Registry is required.
-	CaptureSource CaptureSource
+	// captureSourceOverride is an unexported test-only seam for unit tests on
+	// non-Linux platforms where CaptureRegistry.Publish is unsupported.
+	captureSourceOverride CaptureSource
 	// Guest is the fresh Guest instance for this generation. NewSessionRunner
 	// pins Guest.CaptureSource before any dial occurs. Required.
 	Guest *Guest
@@ -215,11 +272,13 @@ type SessionRunnerConfig struct {
 	// LiveToken returns the current live workload token for periodic in-band
 	// RefreshAuth(liveToken, 0) checks. Required unless Credentials is set.
 	LiveToken func() []byte
-	// Credentials, when set, gates startup against unrecoverable rotation state
-	// and supplies LiveToken if LiveToken is nil.
+	// Credentials, when set, binds runner startup to bounded current-owner
+	// state and atomic single-use handoff in Start, and supplies LiveToken if
+	// LiveToken is nil.
 	Credentials *CredentialCoordinator
-	// Previous, when set, must be sealed and strictly joined before this
-	// runner can be constructed or started.
+	// Previous, when set, names the retiring owner runner that must be sealed,
+	// settled, and rotated via Credentials.RotateAfterJoin before Start claims
+	// ownership. Cleared on the runner after successful Start claim.
 	Previous *SessionRunner
 	// Clock drives backoff and periodic RefreshAuth timers (default clock.Real).
 	Clock clock.Clock
@@ -238,8 +297,10 @@ type SessionRunnerConfig struct {
 	// OnSession, if set, is invoked in a runner-tracked goroutine for each
 	// established session.
 	OnSession func(ctx context.Context, s conduit.LocalSession, w *conduitv1.Welcome)
-	// OnFailure, if set, is invoked when the runner stops due to a terminal
-	// failure (such as retry exhaustion or unrecoverable credential state).
+	// OnFailure, if set, is invoked synchronously from the runner's producer
+	// goroutine when the runner stops due to a terminal failure (such as retry
+	// exhaustion or unrecoverable credential state). OnFailure must not call
+	// Stop synchronously (non-reentrant with Stop).
 	OnFailure func(err error)
 	// Logger receives diagnostics (default slog.Default()).
 	Logger *slog.Logger
@@ -256,7 +317,6 @@ type SessionRunner struct {
 	conduitCfg         conduit.Config
 	liveToken          func() []byte
 	credentials        *CredentialCoordinator
-	previous           *SessionRunner
 	clk                clock.Clock
 	backoff            *conduit.Backoff
 	initialCheckDelay  time.Duration
@@ -267,6 +327,7 @@ type SessionRunner struct {
 	logger             *slog.Logger
 
 	mu         sync.Mutex
+	previous   *SessionRunner
 	started    bool
 	sealed     bool
 	settled    bool
@@ -281,19 +342,12 @@ type SessionRunner struct {
 	settledCh  chan struct{}
 }
 
-// NewSessionRunner validates cfg, binds cfg.Guest to the generation-pinned
-// CaptureSource before any dial can occur, and returns a ready SessionRunner.
+// NewSessionRunner validates static cfg fields, binds cfg.Guest to the
+// immutable generation-pinned CaptureSource (derived from
+// cfg.Registry.SourceFor(cfg.GenerationID)) before any dial can occur, and
+// returns a ready SessionRunner. Lifecycle predecessor settlement and atomic
+// credential handoff are enforced decisively by Start.
 func NewSessionRunner(cfg SessionRunnerConfig) (*SessionRunner, error) {
-	if cfg.Previous != nil {
-		if err := cfg.Previous.checkSettled(); err != nil {
-			return nil, err
-		}
-	}
-	if cfg.Credentials != nil {
-		if err := cfg.Credentials.CanStartRunner(); err != nil {
-			return nil, err
-		}
-	}
 	if cfg.GenerationID == 0 || cfg.Guest == nil || cfg.Hello == nil {
 		return nil, ErrRunnerInvalidConfig
 	}
@@ -301,8 +355,10 @@ func NewSessionRunner(cfg SessionRunnerConfig) (*SessionRunner, error) {
 		return nil, ErrRunnerInvalidConfig
 	}
 
-	source := cfg.CaptureSource
-	if source == nil {
+	var source CaptureSource
+	if cfg.captureSourceOverride != nil {
+		source = cfg.captureSourceOverride
+	} else {
 		if cfg.Registry == nil {
 			return nil, ErrRunnerInvalidConfig
 		}
@@ -390,21 +446,14 @@ func NewSessionRunner(cfg SessionRunnerConfig) (*SessionRunner, error) {
 // GenerationID returns the immutable capture generation ID bound to this runner.
 func (r *SessionRunner) GenerationID() uint64 { return r.genID }
 
-// Start reserves and launches the runner's dial producer goroutine under
-// parentCtx. Start may be called at most once.
+// Start decisively validates predecessor settlement, atomically claims
+// single-use credential ownership when Credentials is configured, clears the
+// predecessor reference, reserves the dial producer goroutine serialized
+// against Stop, and launches the producer under parentCtx. Start may succeed
+// at most once.
 func (r *SessionRunner) Start(parentCtx context.Context) error {
 	if parentCtx == nil {
 		return ErrRunnerInvalidConfig
-	}
-	if r.previous != nil {
-		if err := r.previous.checkSettled(); err != nil {
-			return err
-		}
-	}
-	if r.credentials != nil {
-		if err := r.credentials.CanStartRunner(); err != nil {
-			return err
-		}
 	}
 
 	r.mu.Lock()
@@ -416,6 +465,33 @@ func (r *SessionRunner) Start(parentCtx context.Context) error {
 		r.mu.Unlock()
 		return ErrRunnerAlreadyStarted
 	}
+	prev := r.previous
+	r.mu.Unlock()
+
+	if prev != nil {
+		if err := prev.checkSettled(); err != nil {
+			return err
+		}
+	}
+
+	// Serialize runner state check, credential ownership claim, and producer
+	// reservation (wg.Add(1)) against Stop under r.mu.
+	r.mu.Lock()
+	if r.sealed {
+		r.mu.Unlock()
+		return ErrRunnerSealed
+	}
+	if r.started {
+		r.mu.Unlock()
+		return ErrRunnerAlreadyStarted
+	}
+	if r.credentials != nil {
+		if err := r.credentials.claimOwnership(r, prev); err != nil {
+			r.mu.Unlock()
+			return err
+		}
+	}
+	r.previous = nil
 	r.started = true
 	r.genCtx, r.genCancel = context.WithCancel(parentCtx)
 	// Reserve producer goroutine under r.mu before launching.
