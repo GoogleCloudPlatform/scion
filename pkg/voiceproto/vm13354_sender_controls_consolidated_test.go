@@ -938,3 +938,121 @@ func TestVM13354R4_PairedLongOriginalCases(t *testing.T) {
 		}
 	})
 }
+
+func TestVM13354R4_PlaybackAck_EmptySenderAgentIDCompletesAndRevokedNonEmptyCancels(t *testing.T) {
+	t.Run("empty_sender_agent_id_with_access_checker_completes", func(t *testing.T) {
+		env, _ := newVM13354R2Env(t, "")
+		msgID := "msg_empty_sender_ack"
+		if err := env.s.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:  msgID,
+			Sender:     "build-red",
+			Project:    "red",
+			Summary:    "Build finished cleanly.",
+			FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		var pbStart *PlaybackStartMessage
+		for _, item := range env.s.DrainOutboundOrdered() {
+			if ps, ok := item.Message.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindReply {
+				cp := ps
+				pbStart = &cp
+			}
+		}
+		if pbStart == nil {
+			t.Fatalf("expected reply playback.start for empty-SenderAgentID reply")
+		}
+		if err := env.s.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+			V:          ProtocolVersion,
+			Type:       TypePlaybackAck,
+			Epoch:      env.epoch,
+			Generation: pbStart.Generation,
+			PlaybackID: pbStart.PlaybackID,
+			Seq:        0,
+			Status:     PlaybackAckProgress,
+		}); err != nil {
+			t.Fatalf("HandlePlaybackAck(progress): %v", err)
+		}
+		if err := env.s.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+			V:          ProtocolVersion,
+			Type:       TypePlaybackAck,
+			Epoch:      env.epoch,
+			Generation: pbStart.Generation,
+			PlaybackID: pbStart.PlaybackID,
+			Seq:        3,
+			Status:     PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("HandlePlaybackAck(completed): %v", err)
+		}
+		var sawCompletedCard bool
+		for _, item := range env.s.DrainOutboundOrdered() {
+			if card, ok := item.Message.(ReplyCardMessage); ok && card.MessageID == msgID && card.PlaybackState == CardPlaybackCompleted {
+				sawCompletedCard = true
+			}
+		}
+		if !sawCompletedCard {
+			t.Fatalf("expected CardPlaybackCompleted for empty-SenderAgentID reply")
+		}
+		if !env.replyCompleted(msgID) {
+			t.Fatalf("expected Completed=true after validated EOF ack")
+		}
+		acks := env.s.DrainReplyAcks()
+		if len(acks) == 0 || acks[len(acks)-1].MessageID != msgID {
+			t.Fatalf("expected ReplyAckEvent for %s, got %+v", msgID, acks)
+		}
+	})
+
+	t.Run("non_empty_sender_agent_id_revoked_before_completed_ack_cancels_without_credit", func(t *testing.T) {
+		env, _ := newVM13354R2Env(t, "")
+		msgID := "msg_revoked_sender_ack"
+		if err := env.s.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:     msgID,
+			Sender:        "Birch",
+			SenderAgentID: vm13354AgentBirchOrchard,
+			Project:       vm13354ProjOrchardName,
+			ProjectID:     vm13354ProjOrchardID,
+			Summary:       "Audit finished cleanly.",
+			FrameCount:    4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		var pbStart *PlaybackStartMessage
+		for _, item := range env.s.DrainOutboundOrdered() {
+			if ps, ok := item.Message.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindReply {
+				cp := ps
+				pbStart = &cp
+			}
+		}
+		if pbStart == nil {
+			t.Fatalf("expected reply playback.start for Birch")
+		}
+		// Revoke access before EOF completion ACK arrives.
+		env.rec.revoke(vm13354AgentBirchOrchard)
+		if err := env.s.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+			V:          ProtocolVersion,
+			Type:       TypePlaybackAck,
+			Epoch:      env.epoch,
+			Generation: pbStart.Generation,
+			PlaybackID: pbStart.PlaybackID,
+			Seq:        3,
+			Status:     PlaybackAckCompleted,
+		}); err != nil {
+			t.Fatalf("HandlePlaybackAck(completed after revoke): %v", err)
+		}
+		var sawCancel bool
+		for _, item := range env.s.DrainOutboundOrdered() {
+			if end, ok := item.Message.(PlaybackEndMessage); ok && end.PlaybackID == pbStart.PlaybackID && end.Reason == PlaybackEndCancelled {
+				sawCancel = true
+			}
+		}
+		if !sawCancel {
+			t.Fatalf("expected cancelled playback.end on revoked non-empty SenderAgentID completion ACK")
+		}
+		if env.replyCompleted(msgID) {
+			t.Fatalf("revoked reply must not receive completion credit")
+		}
+		if acks := env.s.DrainReplyAcks(); len(acks) != 0 {
+			t.Fatalf("expected 0 ReplyAckEvents for revoked reply, got %+v", acks)
+		}
+	})
+}

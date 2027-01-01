@@ -2954,6 +2954,44 @@ func (s *Session) HandleSessionCancelWithScope(msg SessionCancelMessage) (scope 
 	return settledScope, true, nil
 }
 
+// checkReplyAccessDuringPlaybackLocked revalidates live per-sender access on
+// in-flight progress and completion ACKs for reply playbacks that carry a
+// non-empty SenderAgentID (matching pre-emit validation in
+// playReplyWithOptionsLocked). Returns false when the playback was superseded
+// while s.mu was released or was canceled due to revocation.
+// Caller holds s.mu.
+func (s *Session) checkReplyAccessDuringPlaybackLocked(ctx context.Context, pb *activePlaybackState) bool {
+	if pb.Kind != PlaybackKindReply || s.accessChecker == nil {
+		return true
+	}
+	rec, ok := s.replies[firstID(pb.MessageIDs)]
+	if !ok || rec.SenderAgentID == "" {
+		return true
+	}
+	senderAgentID := rec.SenderAgentID
+	pbEpoch, pbGen, pbID := s.epoch, pb.Generation, pb.PlaybackID
+	allowed := s.accessAllowedWithUnlockLocked(ctx, senderAgentID)
+	if s.activePlayback != pb || s.epoch != pbEpoch || pb.Generation != pbGen || pb.PlaybackID != pbID {
+		return false
+	}
+	if !allowed {
+		if r, exists := s.replies[firstID(pb.MessageIDs)]; exists && !r.Completed && !r.Dismissed {
+			r.AwaitExplicitSelection = true
+		}
+		s.stopActivePlaybackLocked(stopPlaybackOptions{
+			emitCancel:     true,
+			cancelMessage:  "access to replying agent revoked",
+			timelineDetail: "reply_access_revoked",
+			replyState:     CardPlaybackPending,
+			hasRemainder:   true,
+			emitCard:       false,
+		})
+		s.pruneFocusedAgentsLocked(s.epoch, map[string]bool{senderAgentID: true})
+		return false
+	}
+	return true
+}
+
 // HandlePlaybackAck processes client playback progress/completion/interruption.
 // Stale epoch or stale generation acknowledgments are rejected and cannot
 // consume cards, advance cursors, or complete replies.
@@ -3002,32 +3040,8 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			pb.LastProgressAckAt = s.clock()
 		}
 		s.spokenNoteAckLocked(pb, ack.Seq, false)
-		if pb.Kind == PlaybackKindReply && s.accessChecker != nil {
-			if rec, ok := s.replies[firstID(pb.MessageIDs)]; ok {
-				senderAgentID := rec.SenderAgentID
-				pbEpoch, pbGen, pbID := s.epoch, pb.Generation, pb.PlaybackID
-				allowed := s.accessAllowedWithUnlockLocked(ctx, senderAgentID)
-				if s.activePlayback != pb || s.epoch != pbEpoch || pb.Generation != pbGen || pb.PlaybackID != pbID {
-					return nil
-				}
-				if !allowed {
-					if r, exists := s.replies[firstID(pb.MessageIDs)]; exists && !r.Completed && !r.Dismissed {
-						r.AwaitExplicitSelection = true
-					}
-					s.stopActivePlaybackLocked(stopPlaybackOptions{
-						emitCancel:     true,
-						cancelMessage:  "access to replying agent revoked",
-						timelineDetail: "reply_access_revoked",
-						replyState:     CardPlaybackPending,
-						hasRemainder:   true,
-						emitCard:       false,
-					})
-					if senderAgentID != "" {
-						s.pruneFocusedAgentsLocked(s.epoch, map[string]bool{senderAgentID: true})
-					}
-					return nil
-				}
-			}
+		if !s.checkReplyAccessDuringPlaybackLocked(ctx, pb) {
+			return nil
 		}
 		s.pumpPlaybackFramesLocked()
 		return nil
@@ -3054,32 +3068,8 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			s.emitErrorLocked(ErrCodeInvalidMessage, fmt.Sprintf("completed ack seq %d requires final emitted frame seq %d", ack.Seq, lastFrameIdx), true, "")
 			return fmt.Errorf("completed ack seq %d requires final emitted frame seq %d (generated=%t)", ack.Seq, lastFrameIdx, pb.GeneratedSent)
 		}
-		if pb.Kind == PlaybackKindReply && s.accessChecker != nil {
-			if rec, ok := s.replies[firstID(pb.MessageIDs)]; ok {
-				senderAgentID := rec.SenderAgentID
-				pbEpoch, pbGen, pbID := s.epoch, pb.Generation, pb.PlaybackID
-				allowed := s.accessAllowedWithUnlockLocked(ctx, senderAgentID)
-				if s.activePlayback != pb || s.epoch != pbEpoch || pb.Generation != pbGen || pb.PlaybackID != pbID {
-					return nil
-				}
-				if !allowed {
-					if r, exists := s.replies[firstID(pb.MessageIDs)]; exists && !r.Completed && !r.Dismissed {
-						r.AwaitExplicitSelection = true
-					}
-					s.stopActivePlaybackLocked(stopPlaybackOptions{
-						emitCancel:     true,
-						cancelMessage:  "access to replying agent revoked",
-						timelineDetail: "reply_access_revoked",
-						replyState:     CardPlaybackPending,
-						hasRemainder:   true,
-						emitCard:       false,
-					})
-					if senderAgentID != "" {
-						s.pruneFocusedAgentsLocked(s.epoch, map[string]bool{senderAgentID: true})
-					}
-					return nil
-				}
-			}
+		if !s.checkReplyAccessDuringPlaybackLocked(ctx, pb) {
+			return nil
 		}
 		if ack.Seq > pb.LastAckedSeq {
 			pb.LastAckedSeq = ack.Seq
