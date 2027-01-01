@@ -15,8 +15,11 @@
 package desktops
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -458,6 +461,22 @@ func TestCheckinDisconnectRacesRefreshAndExpiry(t *testing.T) {
 type releaserFunc func(ctx context.Context) (bool, error)
 
 func (f releaserFunc) Release(ctx context.Context, _, _ string) (bool, error) { return f(ctx) }
+
+func TestReleaseGuestConnectionReportsUnresolvedOnce(t *testing.T) {
+	var out bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var calls int
+	err := ReleaseGuestConnection(context.Background(), releaserFunc(func(context.Context) (bool, error) {
+		calls++
+		return false, errors.New("store down")
+	}), "b", "s", "a", time.Minute)
+	require.Error(t, err)
+	assert.Equal(t, 1, calls, "no retry")
+	assert.Equal(t, 1, strings.Count(out.String(), "level="))
+	assert.Contains(t, out.String(), "unresolved")
+}
 
 func TestReleaseGuestConnectionIsDetachedAndBounded(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())

@@ -924,7 +924,8 @@ func serveConduitDesktop(s *Server, w http.ResponseWriter, r *http.Request, a co
 		return
 	}
 	release := func() {
-		desktops.ReleaseGuestConnection(r.Context(), desktops.NewGuestCredentials(s.store),
+		// The helper logs an unresolved release; there is nothing to retry.
+		_ = desktops.ReleaseGuestConnection(r.Context(), desktops.NewGuestCredentials(s.store),
 			a.desktopBindingID, p.SessionID, p.ID, rt.checkins.ReleaseTimeout())
 	}
 	conn, err := ws.Upgrade(w, r, nil, ws.Options{})
