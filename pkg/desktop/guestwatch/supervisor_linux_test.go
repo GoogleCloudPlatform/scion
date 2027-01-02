@@ -61,7 +61,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
+	"syscall"
+	"time"
 )
 
 const (
@@ -116,6 +119,15 @@ func runChild(mode string) {
 	}
 	marker := byte(markerVal)
 
+	if os.Getenv("GUESTWATCH_HELPER_IGNORE_TERM") == "1" {
+		signal.Ignore(syscall.SIGTERM)
+	}
+	if mode == "hang-before-listen" {
+		time.Sleep(time.Hour)
+	}
+	if mode == "exit-nonzero" {
+		os.Exit(17)
+	}
 	if mode == "exit-before-listen" {
 		os.Exit(0)
 	}
