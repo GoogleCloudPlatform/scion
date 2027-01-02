@@ -59,19 +59,19 @@ running_agents() {
   fi
 }
 
-# Collect agent identifiers from existing herdr panes that belong to this plugin.
-# Panes are tracked by their .label, set via `herdr pane rename` right after
-# split, with the format "scion:<identifier>".
-existing_pane_agents() {
+# Collect existing herdr panes that belong to this plugin as "pane_id<TAB>identifier"
+# rows. Panes are tracked by their .label, set via `herdr pane rename` right
+# after split, with the format "scion:<identifier>".
+existing_agent_panes() {
   local panes_json
   if ! panes_json="$("$HERDR_BIN" pane list)"; then
     log "Warning: herdr pane list failed — assuming no existing panes."
     return 0
   fi
-  echo "$panes_json" \
-    | jq -r '.result.panes[] | select(.label != null) | .label' \
-    | grep '^scion:' \
-    | sed 's|^scion:||' || true
+  jq -r '.result.panes[]
+    | select(.label != null and (.label | startswith("scion:")) and (.pane_id != null))
+    | [.pane_id, (.label | ltrimstr("scion:"))] | @tsv' \
+    <<<"$panes_json" || true
 }
 
 # ---------------------------------------------------------------------------
@@ -131,7 +131,7 @@ main() {
 
   t_panes="$(now_ms)"
   local existing
-  existing="$(existing_pane_agents)"
+  existing="$(existing_agent_panes)"
   t_diff_end="$(now_ms)"
 
   local created=0 failed=0
@@ -153,12 +153,29 @@ main() {
     # another `scion use`, or all mode) share the workspace.
     local identifier="${SCOPE_LABEL}/${name}"
 
-    if grep -qxF "$identifier" <<<"$existing"; then
-      log "Pane already exists for $identifier — skipping."
+    local has_live=0
+    local -a stale_ids=()
+    local p_id p_ident
+    while IFS=$'\t' read -r p_id p_ident; do
+      [[ -n "$p_id" && "$p_ident" == "$identifier" ]] || continue
+      if pane_wrapper_is_live "$p_id"; then
+        has_live=1
+      else
+        stale_ids+=("$p_id")
+      fi
+    done <<<"$existing"
+
+    if [[ "$has_live" == "1" ]]; then
+      log "Pane already exists with a live wrapper for $identifier — skipping."
       continue
     fi
 
-    log "Creating pane for agent: $identifier"
+    if [[ ${#stale_ids[@]} -gt 0 ]]; then
+      log "Replacing unattached pane(s) for agent: $identifier (${stale_ids[*]})"
+    else
+      log "Creating pane for agent: $identifier"
+    fi
+
     open_t="$(now_ms)"
     if ! open_agent_pane "$name" >/dev/null; then
       open_ms=$((open_ms + $(now_ms) - open_t))
@@ -168,6 +185,14 @@ main() {
     fi
     open_ms=$((open_ms + $(now_ms) - open_t))
     created=$((created + 1))
+
+    # Close stale pane(s) only after the replacement pane opened successfully.
+    local old_id
+    for old_id in "${stale_ids[@]}"; do
+      if ! close_stale_pane "$old_id"; then
+        log "Warning: could not close stale pane ${old_id} for ${identifier}."
+      fi
+    done
   done <<< "$agents"
 
   local t_end

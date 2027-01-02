@@ -380,11 +380,17 @@ scope_wrapper_argv() {
   return 0
 }
 
+# Shared plugin state directory (used for scope records and wrapper PID files).
+_scion_state_dir() {
+  echo "${HERDR_PLUGIN_STATE_DIR:-${TMPDIR:-/tmp}/scion-herdr-state}"
+}
+
 # Scope records let the state bridge (one per herdr server, shared by panes
 # of several projects) poll each pane's project with the scope the pane was
 # opened with. One file per label, in the plugin's state dir.
 _scope_record_path() {
-  local dir="${HERDR_PLUGIN_STATE_DIR:-${TMPDIR:-/tmp}/scion-herdr-state}/scopes"
+  local dir
+  dir="$(_scion_state_dir)/scopes"
   mkdir -p "$dir" || return 1
   echo "${dir}/${1//\//_}"
 }
@@ -411,6 +417,119 @@ scope_record_load() {
 # This is a documentation-only helper — the actual jq expression
 # '.slug // .name' must be inlined in each jq call.
 
+# ---------------------------------------------------------------------------
+# Wrapper process tracking (pane liveness)
+# ---------------------------------------------------------------------------
+#
+# After `herdr server stop` and a restart (or a reboot), herdr restores panes
+# as plain shells with their saved labels but does not re-run their commands.
+# Each scion-attach-wrapper.sh process records its PID and start timestamp
+# keyed by HERDR_PANE_ID so discover/refresh/pick/start treat a pane as live
+# only if that process is still running and is the wrapper.
+
+# Path to the wrapper PID record for <pane_id>. Rejects pane IDs that could
+# escape the panes directory.
+_pane_pid_path() {
+  local pane_id="$1" dir
+  [[ -n "$pane_id" && "$pane_id" != "." && "$pane_id" != ".." ]] || return 1
+  [[ "$pane_id" =~ ^[A-Za-z0-9._:-]+$ ]] || return 1
+  dir="$(_scion_state_dir)/panes"
+  echo "${dir}/${pane_id}.pid"
+}
+
+# Process start timestamp for <pid> in the C locale (portable across Linux
+# procps-ng and macOS BSD ps), trimmed of leading/trailing whitespace.
+_pid_lstart() {
+  LC_ALL=C ps -p "$1" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+# Record the current process ($$) as the live attach wrapper for $HERDR_PANE_ID,
+# and register an EXIT cleanup that removes the record if it still belongs to $$.
+pane_wrapper_record_pid() {
+  [[ -n "${HERDR_PANE_ID:-}" ]] || return 0
+  local f dir tmp lstart
+  f="$(_pane_pid_path "$HERDR_PANE_ID")" || return 1
+  dir="$(dirname "$f")"
+  mkdir -p "$dir" || return 1
+  lstart="$(_pid_lstart "$$")"
+  tmp="$(mktemp "${dir}/.pid.XXXXXX")" || return 1
+  if ! printf '%s\n%s\n' "$$" "$lstart" >"$tmp" || ! mv -f "$tmp" "$f"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  on_exit "pane_wrapper_clear_own_pid '${HERDR_PANE_ID}' '$$'"
+}
+
+# Remove the PID file for <pane_id> if it still records <owner_pid>.
+pane_wrapper_clear_own_pid() {
+  local pane_id="$1" owner_pid="$2" f recorded_pid=""
+  f="$(_pane_pid_path "$pane_id")" || return 0
+  [[ -f "$f" && ! -L "$f" ]] || return 0
+  IFS= read -r recorded_pid <"$f" || true
+  if [[ "$recorded_pid" == "$owner_pid" ]]; then
+    rm -f -- "$f"
+  fi
+}
+
+# Remove any stale PID record for <pane_id>.
+pane_wrapper_remove_pid() {
+  local pane_id="$1" f
+  f="$(_pane_pid_path "$pane_id")" || return 0
+  rm -f -- "$f"
+}
+
+# Return 0 only if <pane_id> has a recorded wrapper PID that is still running,
+# not a zombie/dead process, matches its recorded start timestamp (when
+# recorded), and whose command line is scion-attach-wrapper.sh.
+pane_wrapper_is_live() {
+  local pane_id="$1" f pid="" recorded_lstart="" state args current_lstart
+  f="$(_pane_pid_path "$pane_id")" || return 1
+  [[ -f "$f" && ! -L "$f" ]] || return 1
+  {
+    IFS= read -r pid || true
+    IFS= read -r recorded_lstart || true
+  } <"$f"
+
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+
+  state="$(LC_ALL=C ps -p "$pid" -o state= 2>/dev/null)" || return 1
+  state="${state#"${state%%[![:space:]]*}"}"
+  [[ -n "$state" && "$state" != Z* && "$state" != X* ]] || return 1
+
+  args="$(LC_ALL=C ps -ww -p "$pid" -o args= 2>/dev/null)" || return 1
+  if [[ "$args" != *"scion-attach-wrapper.sh "* && "$args" != *"scion-attach-wrapper.sh" ]]; then
+    return 1
+  fi
+  if [[ ! "$args" =~ ^[[:space:]]*([^[:space:]]*/)?(env[[:space:]]+)?([^[:space:]]*/)?(bash[[:space:]]|scion-attach-wrapper\.sh([[:space:]]|$)) ]]; then
+    return 1
+  fi
+
+  if [[ -n "$recorded_lstart" ]]; then
+    current_lstart="$(_pid_lstart "$pid")"
+    [[ -n "$current_lstart" && "$current_lstart" == "$recorded_lstart" ]] || return 1
+  fi
+
+  return 0
+}
+
+# Print all pane_ids of existing herdr panes labelled "scion:<identifier>",
+# one per line. Returns 1 if `herdr pane list` fails.
+pane_ids_for_agent() {
+  local identifier="$1" panes_json
+  panes_json="$("$HERDR_BIN" pane list)" || return 1
+  jq -r --arg lbl "scion:${identifier}" \
+    '.result.panes[] | select(.label == $lbl) | .pane_id // empty' \
+    <<<"$panes_json"
+}
+
+# Close a stale herdr pane and remove its PID file.
+close_stale_pane() {
+  local pane_id="$1"
+  pane_wrapper_remove_pid "$pane_id"
+  "$HERDR_BIN" pane close "$pane_id" >/dev/null
+}
+
 # Check whether a herdr pane already exists for a given scion agent.
 # We track scion panes by the pane .label, set via `herdr pane rename`
 # immediately after the pane is split — format "scion:<identifier>".
@@ -423,7 +542,7 @@ pane_exists_for_agent() {
   local panes_json
   panes_json="$("$HERDR_BIN" pane list)" || return 1
   echo "$panes_json" \
-    | jq -e ".result.panes[] | select(.label == \"scion:${identifier}\")" \
+    | jq -e --arg lbl "scion:${identifier}" '.result.panes[] | select(.label == $lbl)' \
     >/dev/null
 }
 
@@ -431,11 +550,7 @@ pane_exists_for_agent() {
 # Returns the pane_id or empty string.
 pane_id_for_agent() {
   local identifier="$1"
-  local panes_json
-  panes_json="$("$HERDR_BIN" pane list)" || return 1
-  echo "$panes_json" \
-    | jq -r ".result.panes[] | select(.label == \"scion:${identifier}\") | .pane_id" \
-    | head -1
+  pane_ids_for_agent "$identifier" | head -1
 }
 
 # Open a herdr pane attached to agent <name> in the current scope: split
@@ -448,8 +563,10 @@ pane_id_for_agent() {
 open_agent_pane() {
   local name="$1"; shift
   local identifier="${SCOPE_LABEL}/${name}"
+  local state_dir
+  state_dir="$(_scion_state_dir)"
 
-  local -a split_args=(--direction right --env "SCION_AGENT=${name}" --env "SCION_PROJECT=${SCOPE_LABEL}")
+  local -a split_args=(--direction right --env "SCION_AGENT=${name}" --env "SCION_PROJECT=${SCOPE_LABEL}" --env "HERDR_PLUGIN_STATE_DIR=${state_dir}")
   if [[ -n "${SCION_TARGET_PANE:-}" ]]; then
     split_args=(--pane "$SCION_TARGET_PANE" "${split_args[@]}")
   fi
