@@ -351,6 +351,13 @@ Report completion, a blocker, or a result that unblocks the next step.
 - Keep each message purposeful and concise: outcome, necessary evidence, and next
   action or decision, naming its owner when follow-up is needed. Avoid filler and
   repeated briefs.
+- **Emoji reactions (`scion conversation react`).** Use an emoji reaction as a
+  low-noise acknowledgment mainly on user messages — for example, to acknowledge
+  a user's FYI or confirmation without adding a chat reply (when reactions are
+  enabled on the Hub; see `scion-conversation` for usage and allowed emojis).
+  Avoid reacting to agent messages as a routine acknowledgment: reaction notices
+  are pushed to the sending agent (and any other agent recipients of the
+  message) and can wake an idle agent unnecessarily.
 - Send questions to the user or agent who can answer or decide. Let the responsible
   agent communicate with the user in the relevant conversation; “directly” means
   without an intermediary, not necessarily by DM.
