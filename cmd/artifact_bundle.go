@@ -52,6 +52,48 @@ type localFile struct {
 // published without --entry.
 var defaultEntries = []string{"index.html", "index.md", "README.md"}
 
+const (
+	htmlReviewHelperFilename = "scion-review-helper.js"
+	htmlAppHelperFilename    = "scion-app-helper.js"
+	htmlReviewPublishHint    = "HTML artifact published without scion-review-helper.js; for inline element reviews, start from html-review/ in the scion-artifacts skill or run `scion artifact build-pack list`."
+)
+
+// isHTMLArtifactPath reports whether p names an HTML file (.html or .htm).
+func isHTMLArtifactPath(p string) bool {
+	ext := strings.ToLower(path.Ext(filepath.ToSlash(p)))
+	return ext == ".html" || ext == ".htm"
+}
+
+// shouldEmitHTMLReviewHint reports whether publishing an artifact with the
+// given entry and bundle file paths should emit the non-blocking HTML review
+// discoverability hint.
+func shouldEmitHTMLReviewHint(entry string, paths []string, isApp bool) bool {
+	if isApp {
+		return false
+	}
+	hasHTML := isHTMLArtifactPath(entry)
+	for _, p := range paths {
+		slash := filepath.ToSlash(p)
+		if isHTMLArtifactPath(slash) {
+			hasHTML = true
+		}
+		switch path.Base(slash) {
+		case htmlReviewHelperFilename, htmlAppHelperFilename:
+			return false
+		}
+	}
+	return hasHTML
+}
+
+// maybeWriteHTMLReviewHint writes a non-blocking discoverability note to errOut
+// when publishing an HTML artifact that lacks review or app helper scripts.
+func maybeWriteHTMLReviewHint(errOut io.Writer, entry string, paths []string, isApp bool) {
+	if errOut == nil || !shouldEmitHTMLReviewHint(entry, paths, isApp) {
+		return
+	}
+	_, _ = fmt.Fprintf(errOut, "note: %s\n", htmlReviewPublishHint)
+}
+
 // collectBundle lists the files root publishes as: root itself when it is
 // a regular file, or the regular files under it (hidden names skipped,
 // symbolic links refused).
@@ -206,6 +248,11 @@ func publishBundle(ctx context.Context, svc hubclient.ArtifactService, out, errO
 	if title := strings.TrimSpace(opts.Title); title != "" && resp.Artifact.Title != title {
 		_, _ = fmt.Fprintf(errOut, "note: the artifact keeps its title %q; --title applies when an artifact is created\n", resp.Artifact.Title)
 	}
+	bundlePaths := make([]string, len(files))
+	for i, f := range files {
+		bundlePaths[i] = f.rel
+	}
+	maybeWriteHTMLReviewHint(errOut, entry, bundlePaths, opts.App)
 	_, _ = fmt.Fprintf(out, "%s  (v%d)\n", artifacts.FormatRef(id, 0), seq)
 	if page := artifactPageURL(hubEndpoint, resp.Artifact.ScopeRef, id); page != "" {
 		_, _ = fmt.Fprintln(out, page)

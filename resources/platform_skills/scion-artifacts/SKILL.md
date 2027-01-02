@@ -27,6 +27,14 @@ project (your project), and anyone a user shared it with. Anyone else gets
 
 ## Publish
 
+<!-- scion:experiment hub.artifacts_html_reviews -->
+**Review-ready HTML (default):** when creating or updating an HTML artifact,
+use the bundled `html-review/` starter kit in this skill directory by default
+unless the user asks for a view-only page (or discover installed starter packs
+with `scion artifact build-pack list`; see *Interactive reviews for HTML
+artifacts* below).
+<!-- scion:end-experiment -->
+
 ```bash
 scion artifact publish design.md --title "Artifact system design" --key design
 scion artifact publish ./report --entry index.html --title "Q3 report" --key q3-report
@@ -63,12 +71,6 @@ https://hub.example.com/projects/<project-id>/artifacts/5f1c2d3e-6b1a-4c55-9f3e-
   `scion artifact build-pack get`. The maintained starter-pack sources,
   packager, and release index live in the repository under
   `resources/artifact-build-packs/`.
-<!-- scion:experiment hub.artifacts_html_reviews -->
-- **Review-ready HTML (default):** when creating or updating an HTML artifact,
-  use the bundled `html-review/` starter kit in this skill directory by default
-  unless the user asks for a view-only page (see *Interactive reviews for HTML
-  artifacts* below).
-<!-- scion:end-experiment -->
 - By default a file may be up to 32 MiB, and a version up to 256 MiB and 200
   files; the Hub may set other limits.
 

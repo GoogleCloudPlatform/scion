@@ -313,3 +313,245 @@ func TestMissingScopeHint(t *testing.T) {
 	t.Setenv("SCION_AGENT_SLUG", "")
 	assert.Contains(t, missingScopeHint(nil), "scion reset-auth <agent> --reissue-scopes")
 }
+
+func TestShouldEmitHTMLReviewHint(t *testing.T) {
+	tests := []struct {
+		name  string
+		entry string
+		paths []string
+		isApp bool
+		want  bool
+	}{
+		{
+			name:  "single plain html file",
+			entry: "architecture.html",
+			paths: []string{"architecture.html"},
+			want:  true,
+		},
+		{
+			name:  "single plain htm file uppercase",
+			entry: "REPORT.HTM",
+			paths: []string{"REPORT.HTM"},
+			want:  true,
+		},
+		{
+			name:  "plain html bundle without helpers",
+			entry: "index.html",
+			paths: []string{"index.html", "css/site.css"},
+			want:  true,
+		},
+		{
+			name:  "bundle with non-html entry and html content",
+			entry: "README.md",
+			paths: []string{"README.md", "demo/index.html"},
+			want:  true,
+		},
+		{
+			name:  "html bundle with root review helper",
+			entry: "index.html",
+			paths: []string{"index.html", "scion-review-helper.js"},
+			want:  false,
+		},
+		{
+			name:  "html bundle with nested review helper",
+			entry: "index.html",
+			paths: []string{"index.html", "assets/scion-review-helper.js"},
+			want:  false,
+		},
+		{
+			name:  "html bundle with root app helper",
+			entry: "index.html",
+			paths: []string{"index.html", "scion-app-helper.js"},
+			want:  false,
+		},
+		{
+			name:  "html bundle with nested app helper",
+			entry: "index.html",
+			paths: []string{"index.html", "js/scion-app-helper.js"},
+			want:  false,
+		},
+		{
+			name:  "app mode html bundle suppressed",
+			entry: "index.html",
+			paths: []string{"index.html", "scion-app.json"},
+			isApp: true,
+			want:  false,
+		},
+		{
+			name:  "non-html single file suppressed",
+			entry: "design.md",
+			paths: []string{"design.md"},
+			want:  false,
+		},
+		{
+			name:  "non-html bundle suppressed",
+			entry: "README.md",
+			paths: []string{"README.md", "img/chart.png"},
+			want:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, shouldEmitHTMLReviewHint(tc.entry, tc.paths, tc.isApp))
+		})
+	}
+}
+
+// fakeBundlePublishHub serves the single-file and two-step bundle publish
+// endpoints used to test CLI publish hints without SQLite.
+func fakeBundlePublishHub(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/artifacts":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(hubclient.ArtifactResponse{
+				Artifact: hubclient.Artifact{ID: testArtifactID, ScopeRef: "proj-1", CurrentSeq: 1, Title: r.URL.Query().Get("title")},
+				Version:  &hubclient.ArtifactVersion{Seq: 1, EntryPath: r.URL.Query().Get("name")},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/artifacts/versions":
+			var req hubclient.CreateVersionRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"artifact": hubclient.Artifact{ID: testArtifactID, ScopeRef: "proj-1", CurrentSeq: 0, Title: req.Title},
+				"version":  hubclient.ArtifactVersion{Seq: 1, EntryPath: req.Entry},
+				"upload":   map[string]any{"required": []string{}},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/finalize"):
+			_ = json.NewEncoder(w).Encode(hubclient.ArtifactResponse{
+				Artifact: hubclient.Artifact{ID: testArtifactID, ScopeRef: "proj-1", CurrentSeq: 1},
+				Version:  &hubclient.ArtifactVersion{Seq: 1},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"code":"not_found","message":"not found"}}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestPublishHTMLReviewHint(t *testing.T) {
+	srv := fakeBundlePublishHub(t)
+	c, err := hubclient.New(srv.URL)
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	t.Run("plain single html file emits hint to stderr only", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "live-architecture.html")
+		require.NoError(t, os.WriteFile(file, []byte("<!doctype html><h1>Arch</h1>"), 0o644))
+
+		var stdout, stderr bytes.Buffer
+		require.NoError(t, publishArtifact(ctx, c.Artifacts(), &stdout, &stderr, "https://hub.example", file, "Arch", "proj-1"))
+
+		assert.Equal(t, "scion://artifact/"+testArtifactID+"  (v1)\nhttps://hub.example/projects/proj-1/artifacts/"+testArtifactID+"\n", stdout.String())
+		assert.NotContains(t, stdout.String(), "scion-review-helper.js")
+		assert.Contains(t, stderr.String(), "note: ")
+		assert.Contains(t, stderr.String(), "scion-review-helper.js")
+		assert.Contains(t, stderr.String(), "html-review/")
+		assert.Contains(t, stderr.String(), "scion artifact build-pack list")
+	})
+
+	t.Run("plain html with --format json keeps stdout clean of hint", func(t *testing.T) {
+		prevFormat := outputFormat
+		prevTitle, prevKey, prevNote, prevEntry := artifactPublishTitle, artifactPublishKey, artifactPublishNote, artifactPublishEntry
+		prevReview, prevOf, prevExpires, prevApp := artifactPublishReview, artifactPublishOf, artifactPublishExpiresIn, artifactPublishApp
+		t.Cleanup(func() {
+			outputFormat = prevFormat
+			artifactPublishTitle, artifactPublishKey, artifactPublishNote, artifactPublishEntry = prevTitle, prevKey, prevNote, prevEntry
+			artifactPublishReview, artifactPublishOf, artifactPublishExpiresIn, artifactPublishApp = prevReview, prevOf, prevExpires, prevApp
+		})
+		outputFormat = "json"
+		artifactPublishTitle, artifactPublishKey, artifactPublishNote, artifactPublishEntry = "", "", "", ""
+		artifactPublishReview, artifactPublishOf, artifactPublishExpiresIn, artifactPublishApp = "", "", "", false
+
+		file := filepath.Join(t.TempDir(), "page.html")
+		require.NoError(t, os.WriteFile(file, []byte("<!doctype html><p>hi</p>"), 0o644))
+
+		var stdout, stderr bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetContext(ctx)
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		settings := &config.Settings{Hub: &config.HubClientConfig{ProjectID: "proj-1"}}
+		t.Setenv("SCION_AGENT_ID", "")
+
+		require.NoError(t, publishArtifactCmd(cmd, settings, c, "https://hub.example", file))
+		assert.NotContains(t, stdout.String(), "note:")
+		assert.NotContains(t, stdout.String(), "scion-review-helper.js")
+		assert.Contains(t, stderr.String(), "note: ")
+		assert.Contains(t, stderr.String(), "html-review/")
+		assert.Contains(t, stderr.String(), "scion artifact build-pack list")
+	})
+
+	t.Run("non-html single file suppresses hint", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "design.md")
+		require.NoError(t, os.WriteFile(file, []byte("# Design\n"), 0o644))
+
+		var stdout, stderr bytes.Buffer
+		require.NoError(t, publishArtifact(ctx, c.Artifacts(), &stdout, &stderr, "https://hub.example", file, "Design", "proj-1"))
+		assert.Empty(t, stderr.String())
+	})
+
+	t.Run("plain html bundle emits hint", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><p>plain</p>"), 0o644))
+
+		var stdout, stderr bytes.Buffer
+		require.NoError(t, publishBundle(ctx, c.Artifacts(), &stdout, &stderr, "https://hub.example", dir, bundlePublishOptions{Scope: "proj-1"}))
+		assert.NotContains(t, stdout.String(), "scion-review-helper.js")
+		assert.Contains(t, stderr.String(), "note: ")
+		assert.Contains(t, stderr.String(), "html-review/")
+		assert.Contains(t, stderr.String(), "scion artifact build-pack list")
+	})
+
+	t.Run("html bundle with scion-review-helper.js suppresses hint", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><script src=\"./scion-review-helper.js\"></script>"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "scion-review-helper.js"), []byte("// review helper"), 0o644))
+
+		var stdout, stderr bytes.Buffer
+		require.NoError(t, publishBundle(ctx, c.Artifacts(), &stdout, &stderr, "https://hub.example", dir, bundlePublishOptions{Scope: "proj-1"}))
+		assert.Empty(t, stderr.String())
+	})
+
+	t.Run("html bundle with scion-app-helper.js suppresses hint", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><script src=\"./scion-app-helper.js\"></script>"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "scion-app-helper.js"), []byte("// app helper"), 0o644))
+
+		var stdout, stderr bytes.Buffer
+		require.NoError(t, publishBundle(ctx, c.Artifacts(), &stdout, &stderr, "https://hub.example", dir, bundlePublishOptions{Scope: "proj-1"}))
+		assert.Empty(t, stderr.String())
+	})
+
+	t.Run("app mode html bundle suppresses hint", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><p>app</p>"), 0o644))
+		manifest := `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"type":"boolean"}}}]}`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "scion-app.json"), []byte(manifest), 0o644))
+
+		var stdout, stderr bytes.Buffer
+		require.NoError(t, publishBundle(ctx, c.Artifacts(), &stdout, &stderr, "https://hub.example", dir, bundlePublishOptions{Scope: "proj-1", App: true}))
+		assert.Empty(t, stderr.String())
+	})
+
+	t.Run("non-html bundle suppresses hint", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Hello\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("notes"), 0o644))
+
+		var stdout, stderr bytes.Buffer
+		require.NoError(t, publishBundle(ctx, c.Artifacts(), &stdout, &stderr, "https://hub.example", dir, bundlePublishOptions{Scope: "proj-1"}))
+		assert.Empty(t, stderr.String())
+	})
+
+	t.Run("publish help mentions html review instrumentation and build packs", func(t *testing.T) {
+		assert.Contains(t, artifactPublishCmd.Long, "scion-review-helper.js")
+		assert.Contains(t, artifactPublishCmd.Long, "scion-review.json")
+		assert.Contains(t, artifactPublishCmd.Long, "scion artifact build-pack list")
+	})
+}
