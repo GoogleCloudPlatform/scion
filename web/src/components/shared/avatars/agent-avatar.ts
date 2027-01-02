@@ -61,6 +61,25 @@ import type {
 
 let nextAvatarInstanceId = 0;
 
+interface PrimaryLoopSpec {
+  readonly name: string;
+  readonly periodSeconds: number;
+  readonly periodMs: number;
+}
+
+/**
+ * Primary (longest-period) CSS animation for each animated rail state.
+ * State changes arriving mid-loop are held until this animation completes its
+ * current iteration back at the neutral, centered pose.
+ */
+const PRIMARY_LOOP_ANIMATION: Partial<Record<AvatarRailState, PrimaryLoopSpec>> = {
+  idle: { name: 'avatar-breathe', periodSeconds: 5.2, periodMs: 5200 },
+  active: { name: 'avatar-shift', periodSeconds: 2.5, periodMs: 2500 },
+  suspended: { name: 'avatar-rest', periodSeconds: 4, periodMs: 4000 },
+  waiting: { name: 'avatar-tilt', periodSeconds: 3.2, periodMs: 3200 },
+  error: { name: 'avatar-nudge', periodSeconds: 3.6, periodMs: 3600 },
+};
+
 /**
  * Shared module-level IntersectionObserver so scrolling a large roster of
  * animated avatars creates a single observer rather than one per instance.
@@ -213,12 +232,20 @@ export class ScionAgentAvatar extends LitElement {
   @litState()
   private inViewport = true;
 
+  @litState()
+  private renderedState: AvatarRailState = 'static';
+
   /** Unique per-instance prefix so `<linearGradient>` IDs never collide on a page. */
   private readonly instanceId = `scion-av-${++nextAvatarInstanceId}`;
 
   private mediaQuery: MediaQueryList | null = null;
   private viewportObserved = false;
   private unsubscribeCatalog: (() => void) | null = null;
+  private hasInitializedState = false;
+  private pendingState: AvatarRailState | null = null;
+  private loopActive = false;
+  private hasTransitionedFromLoop = false;
+  private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly handleReducedMotionChange = (event: MediaQueryListEvent): void => {
     this.reducedMotion = event.matches;
@@ -226,6 +253,42 @@ export class ScionAgentAvatar extends LitElement {
 
   private readonly handleViewportChange = (isIntersecting: boolean): void => {
     this.inViewport = isIntersecting;
+  };
+
+  private clearPendingTransition(): void {
+    this.pendingState = null;
+    if (this.fallbackTimer !== null) {
+      clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+  }
+
+  private commitPendingState(): void {
+    if (this.pendingState === null) {
+      return;
+    }
+    const nextState = this.pendingState;
+    this.clearPendingTransition();
+    this.renderedState = nextState;
+    this.hasTransitionedFromLoop = nextState !== 'static';
+    this.loopActive = false;
+  }
+
+  private readonly handleAnimationStart = (event: AnimationEvent): void => {
+    const primary = PRIMARY_LOOP_ANIMATION[this.renderedState];
+    if (primary && event.animationName === primary.name) {
+      this.loopActive = true;
+    }
+  };
+
+  private readonly handleAnimationIteration = (event: AnimationEvent): void => {
+    const primary = PRIMARY_LOOP_ANIMATION[this.renderedState];
+    if (!primary || event.animationName !== primary.name) {
+      return;
+    }
+    if (this.pendingState !== null) {
+      this.commitPendingState();
+    }
   };
 
   private syncViewportObserver(): void {
@@ -259,6 +322,59 @@ export class ScionAgentAvatar extends LitElement {
     this.syncViewportObserver();
   }
 
+  protected override willUpdate(changedProperties: PropertyValues<this>): void {
+    if (!this.hasInitializedState) {
+      this.hasInitializedState = true;
+      this.renderedState = this.state;
+      return;
+    }
+
+    const motionStopped = !this.animated || this.reducedMotion || this.renderedState === 'static';
+    if (motionStopped) {
+      this.clearPendingTransition();
+      this.loopActive = false;
+      this.hasTransitionedFromLoop = false;
+      if (this.renderedState !== this.state) {
+        this.renderedState = this.state;
+      }
+      return;
+    }
+
+    if (!this.inViewport) {
+      this.clearPendingTransition();
+      if (this.renderedState !== this.state) {
+        this.renderedState = this.state;
+        this.loopActive = false;
+        this.hasTransitionedFromLoop = false;
+      }
+      return;
+    }
+
+    if (changedProperties.has('state')) {
+      if (this.state === this.renderedState) {
+        this.clearPendingTransition();
+        return;
+      }
+
+      const primary = PRIMARY_LOOP_ANIMATION[this.renderedState];
+      if (!primary || !this.loopActive) {
+        this.clearPendingTransition();
+        this.renderedState = this.state;
+        this.loopActive = false;
+        this.hasTransitionedFromLoop = false;
+        return;
+      }
+
+      this.pendingState = this.state;
+      if (this.fallbackTimer === null) {
+        this.fallbackTimer = setTimeout(() => {
+          this.fallbackTimer = null;
+          this.commitPendingState();
+        }, primary.periodMs);
+      }
+    }
+  }
+
   protected override updated(changedProperties: PropertyValues<this>): void {
     if (changedProperties.has('animated')) {
       this.syncViewportObserver();
@@ -270,6 +386,8 @@ export class ScionAgentAvatar extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.clearPendingTransition();
+    this.loopActive = false;
     if (this.mediaQuery) {
       this.mediaQuery.removeEventListener?.('change', this.handleReducedMotionChange);
       this.mediaQuery = null;
@@ -358,7 +476,7 @@ export class ScionAgentAvatar extends LitElement {
     }
 
     .avatar.motion-enabled.state-active .gesture-feeler-wiggle {
-      animation: gesture-feeler-wiggle 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-feeler-wiggle 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-ear-pop {
@@ -366,11 +484,11 @@ export class ScionAgentAvatar extends LitElement {
     }
 
     .avatar.motion-enabled.state-active .gesture-antenna-whip {
-      animation: gesture-antenna-whip 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-antenna-whip 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-bell-swing {
-      animation: gesture-bell-swing 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-bell-swing 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-fins-fan {
@@ -378,7 +496,7 @@ export class ScionAgentAvatar extends LitElement {
     }
 
     .avatar.motion-enabled.state-active .gesture-dish-ping {
-      animation: gesture-dish-ping 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-dish-ping 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-thruster-flare {
@@ -390,15 +508,15 @@ export class ScionAgentAvatar extends LitElement {
     }
 
     .avatar.motion-enabled.state-active .gesture-ear-tilt {
-      animation: gesture-ear-tilt 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-ear-tilt 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-handle-rock {
-      animation: gesture-handle-rock 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-handle-rock 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-beacon-glow {
-      animation: gesture-beacon-glow 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-beacon-glow 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-ear-perk {
@@ -410,7 +528,7 @@ export class ScionAgentAvatar extends LitElement {
     }
 
     .avatar.motion-enabled.state-active .gesture-rotor-spin {
-      animation: gesture-rotor-spin 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-rotor-spin 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-tail-flutter {
@@ -459,9 +577,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes avatar-shift {
       0%,
       100% {
+        transform: translateX(0);
+      }
+      25% {
         transform: translateX(-8px);
       }
-      50% {
+      75% {
         transform: translateX(8px);
       }
     }
@@ -469,9 +590,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes avatar-bounce {
       0%,
       100% {
+        transform: translateY(0);
+      }
+      25% {
         transform: translateY(1px);
       }
-      50% {
+      65% {
         transform: translateY(-3px);
       }
     }
@@ -479,9 +603,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes avatar-glance {
       0%,
       100% {
+        transform: translate(0, 0);
+      }
+      25% {
         transform: translate(-3px, -1px);
       }
-      50% {
+      75% {
         transform: translate(3px, -1px);
       }
     }
@@ -489,21 +616,24 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes avatar-rest {
       0%,
       100% {
-        transform: scaleY(0.94);
+        transform: scaleY(1);
       }
       50% {
-        transform: scaleY(1);
+        transform: scaleY(0.94);
       }
     }
 
     @keyframes avatar-tilt {
       0%,
-      12%,
       100% {
+        transform: rotate(0deg);
+      }
+      22%,
+      34% {
         transform: rotate(-9deg);
       }
-      45%,
-      62% {
+      66%,
+      78% {
         transform: rotate(9deg);
       }
     }
@@ -527,9 +657,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-antenna-flex {
       0%,
       100% {
+        transform: rotate(0deg) scaleY(1);
+      }
+      25% {
         transform: rotate(-8deg) scaleY(0.94);
       }
-      50% {
+      75% {
         transform: rotate(8deg) scaleY(1.04);
       }
     }
@@ -547,9 +680,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-feeler-wiggle {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-7deg);
       }
-      50% {
+      75% {
         transform: rotate(7deg);
       }
     }
@@ -567,9 +703,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-antenna-whip {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-9deg);
       }
-      50% {
+      75% {
         transform: rotate(7deg);
       }
     }
@@ -577,9 +716,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-bell-swing {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-10deg);
       }
-      50% {
+      75% {
         transform: rotate(10deg);
       }
     }
@@ -587,9 +729,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-fins-fan {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(4deg);
       }
-      50% {
+      75% {
         transform: rotate(-9deg);
       }
     }
@@ -597,9 +742,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-dish-ping {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-8deg);
       }
-      50% {
+      75% {
         transform: rotate(8deg);
       }
     }
@@ -607,9 +755,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-thruster-flare {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(3deg);
       }
-      50% {
+      75% {
         transform: rotate(-7deg);
       }
     }
@@ -627,9 +778,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-ear-tilt {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-6deg);
       }
-      50% {
+      75% {
         transform: rotate(6deg);
       }
     }
@@ -637,9 +791,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-handle-rock {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-5deg);
       }
-      50% {
+      75% {
         transform: rotate(5deg);
       }
     }
@@ -647,10 +804,14 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-beacon-glow {
       0%,
       100% {
+        transform: scale(1);
+        opacity: 1;
+      }
+      25% {
         transform: scale(0.95);
         opacity: 0.9;
       }
-      50% {
+      75% {
         transform: scale(1.12);
         opacity: 1;
       }
@@ -700,9 +861,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-tail-flutter {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(3deg);
       }
-      50% {
+      75% {
         transform: rotate(-7deg);
       }
     }
@@ -730,9 +894,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-claw-snip {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(4deg);
       }
-      50% {
+      75% {
         transform: rotate(-9deg);
       }
     }
@@ -1074,9 +1241,9 @@ export class ScionAgentAvatar extends LitElement {
         : palette.eyes;
     const ey = y + height * 0.45;
     const mouthY = y + height * 0.73;
-    const isAlert = this.state === 'active';
-    const isSleeping = this.state === 'suspended';
-    const isError = this.state === 'error';
+    const isAlert = this.renderedState === 'active';
+    const isSleeping = this.renderedState === 'suspended';
+    const isError = this.renderedState === 'error';
 
     const renderEye = (side: -1 | 1): SVGTemplateResult => {
       const ex = 50 + side * width * 0.222;
@@ -1188,7 +1355,7 @@ export class ScionAgentAvatar extends LitElement {
   }
 
   private renderErrorMark(size: number): SVGTemplateResult | typeof nothing {
-    if (this.state !== 'error') {
+    if (this.renderedState !== 'error') {
       return nothing;
     }
     const scale = size <= 18 ? 1.4 : size <= 32 ? 1.2 : 1;
@@ -1258,14 +1425,18 @@ export class ScionAgentAvatar extends LitElement {
     const safeSize = normalizeSize(this.size);
     const compact = this.placement === 'dense' || safeSize <= 20;
 
-    const motionEnabled = this.animated && this.state !== 'static' && !this.reducedMotion;
-    const staticWaitingTilt = !motionEnabled && this.state === 'waiting';
+    const activeState = this.renderedState;
+    const motionEnabled = this.animated && activeState !== 'static' && !this.reducedMotion;
+    const staticWaitingTilt = !motionEnabled && activeState === 'waiting';
     const phaseSeed = this.phaseSeed || `${bodyDef.id}:${palette.id}`;
-    const phaseSeconds = computePhaseOffset(phaseSeed, 5.2);
+    const primaryPeriod = PRIMARY_LOOP_ANIMATION[activeState]?.periodSeconds ?? 5.2;
+    const phaseSeconds = this.hasTransitionedFromLoop
+      ? 0
+      : computePhaseOffset(phaseSeed, primaryPeriod);
 
     const svgClasses = [
       'avatar',
-      `state-${this.state}`,
+      `state-${activeState}`,
       `variant-${resolvedVariant}`,
       compact ? 'compact' : '',
       motionEnabled ? 'motion-enabled' : 'motion-static',
@@ -1295,11 +1466,13 @@ export class ScionAgentAvatar extends LitElement {
         data-body=${bodyDef.id}
         data-finish=${palette.id}
         data-variant=${resolvedVariant}
-        data-state=${this.state}
+        data-state=${activeState}
         data-gesture=${bodyDef.gesture?.preset ?? 'none'}
         role=${this.decorative ? nothing : 'img'}
         aria-label=${this.decorative ? nothing : accessibleLabel}
         aria-hidden=${this.decorative ? 'true' : nothing}
+        @animationstart=${this.handleAnimationStart}
+        @animationiteration=${this.handleAnimationIteration}
       >
         ${shaded ? this.renderGradientDefs(palette) : nothing}
         <g class="slide">

@@ -253,12 +253,12 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
   it('defines ±8 SVG unit active slide over 2.5s, matched 2.5s eye glance, 2 Hz bounce, and all 20 body gestures', () => {
     const styles = ScionAgentAvatar.styles.cssText;
 
-    // Active slide uses ±8 SVG units over 2.5s
+    // Active slide uses ±8 SVG units over 2.5s, starting and ending at center (0)
     expect(styles).toMatch(
       /\.avatar\.motion-enabled\.state-active\s+\.slide\s*\{[^}]*animation:\s*avatar-shift\s+2\.5s\s+ease-in-out/
     );
     expect(styles).toMatch(
-      /@keyframes\s+avatar-shift\s*\{[\s\S]*?0%,\s*100%\s*\{[^}]*transform:\s*translateX\(-8px\)[\s\S]*?50%\s*\{[^}]*transform:\s*translateX\(8px\)/
+      /@keyframes\s+avatar-shift\s*\{[\s\S]*?0%,\s*100%\s*\{[^}]*transform:\s*translateX\(0\)[\s\S]*?25%\s*\{[^}]*transform:\s*translateX\(-8px\)[\s\S]*?75%\s*\{[^}]*transform:\s*translateX\(8px\)/
     );
 
     // Eye glance period matches the 2.5s slide cadence
@@ -488,14 +488,266 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     applyBranding(null);
   });
 
-  it('computes deterministic per-agent phase offsets across sample assignments', () => {
+  it('computes deterministic non-negative per-agent phase offsets across sample assignments', () => {
     const offsets = SAMPLE_AGENT_ASSIGNMENTS.map((sample) => computePhaseOffset(sample.agentId));
     expect(new Set(offsets).size).toBe(SAMPLE_AGENT_ASSIGNMENTS.length);
     for (const offset of offsets) {
-      expect(offset).toBeLessThanOrEqual(0);
-      expect(offset).toBeGreaterThan(-5.2);
+      expect(offset).toBeGreaterThanOrEqual(0);
+      expect(offset).toBeLessThan(5.2);
     }
     expect(computePhaseOffset('agent-coordinator')).toBe(computePhaseOffset('agent-coordinator'));
+  });
+
+  it('starts and ends every state and gesture @keyframes loop at the neutral centered pose', () => {
+    const styles = ScionAgentAvatar.styles.cssText;
+    const neutralTokenRe =
+      /^(?:none|translateX\(0(?:px)?\)|translateY\(0(?:px)?\)|translate\(0(?:px)?,\s*0(?:px)?\)|rotate\(0(?:deg)?\)|scale\(1\)|scaleX\(1\)|scaleY\(1\))$/;
+
+    const isNeutralTransform = (value: string): boolean => {
+      const trimmed = value.trim();
+      if (trimmed === 'none') return true;
+      const fns = trimmed.match(/[a-zA-Z]+\([^)]*\)/g);
+      if (!fns || fns.join(' ') !== trimmed.replace(/\s+/g, ' ')) {
+        return false;
+      }
+      return fns.every((fn) => neutralTokenRe.test(fn));
+    };
+
+    const keyframeRegex = /@keyframes\s+([a-z0-9-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/gi;
+    const seen = new Set<string>();
+    let match: RegExpExecArray | null;
+    while ((match = keyframeRegex.exec(styles)) !== null) {
+      const [, name, body] = match;
+      seen.add(name);
+      const stopRegex = /([^{}]+)\{([^{}]*)\}/g;
+      let startBlock: string | null = null;
+      let endBlock: string | null = null;
+      let stopMatch: RegExpExecArray | null;
+      while ((stopMatch = stopRegex.exec(body)) !== null) {
+        const selectors = stopMatch[1]
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (selectors.includes('0%') || selectors.includes('from')) {
+          startBlock = stopMatch[2];
+        }
+        if (selectors.includes('100%') || selectors.includes('to')) {
+          endBlock = stopMatch[2];
+        }
+      }
+      expect(startBlock, `${name} missing 0% keyframe`).not.toBeNull();
+      expect(endBlock, `${name} missing 100% keyframe`).not.toBeNull();
+
+      for (const [label, block] of [
+        ['0%', startBlock!],
+        ['100%', endBlock!],
+      ] as const) {
+        const transformMatch = /transform\s*:\s*([^;]+)/.exec(block);
+        expect(transformMatch, `${name} ${label} missing transform`).not.toBeNull();
+        expect(
+          isNeutralTransform(transformMatch![1]),
+          `${name} ${label} transform "${transformMatch![1].trim()}" is not neutral`
+        ).toBe(true);
+
+        const opacityMatch = /opacity\s*:\s*([^;]+)/.exec(block);
+        if (opacityMatch) {
+          expect(Number(opacityMatch[1].trim()), `${name} ${label} opacity`).toBe(1);
+        }
+      }
+    }
+
+    // 8 core state keyframes + 20 body gesture keyframes = 28 total
+    expect(seen.size).toBe(28);
+  });
+
+  it('holds mid-loop state changes until the primary loop iteration completes', async () => {
+    const dispatchAnim = (svgEl: SVGSVGElement, type: string, animationName: string): void => {
+      const ev = new Event(type, { bubbles: true }) as Event & { animationName: string };
+      ev.animationName = animationName;
+      svgEl.dispatchEvent(ev);
+    };
+
+    const el = await mountAvatar({
+      body: 'pip',
+      state: 'active',
+      animated: true,
+      phaseSeed: 'agent-hold-1',
+    });
+    const svgEl = el.shadowRoot!.querySelector('svg')!;
+    expect(svgEl.classList.contains('state-active')).toBe(true);
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+    expect(svgEl.getAttribute('style')).toMatch(/--avatar-phase:[0-9]+(?:\.[0-9]+)?s/);
+
+    // Primary active loop starts
+    dispatchAnim(svgEl, 'animationstart', 'avatar-shift');
+
+    // Change to idle mid-loop: must be held
+    el.state = 'idle';
+    await el.updateComplete;
+    expect(svgEl.classList.contains('state-active')).toBe(true);
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+
+    // Non-primary bounce iteration must not commit the pending change
+    dispatchAnim(svgEl, 'animationiteration', 'avatar-bounce');
+    await el.updateComplete;
+    expect(svgEl.classList.contains('state-active')).toBe(true);
+
+    // Primary shift loop iteration commits the pending change
+    dispatchAnim(svgEl, 'animationiteration', 'avatar-shift');
+    await el.updateComplete;
+    expect(svgEl.classList.contains('state-idle')).toBe(true);
+    expect(svgEl.getAttribute('data-state')).toBe('idle');
+    expect(svgEl.getAttribute('style')).toContain('--avatar-phase:0s');
+  });
+
+  it('applies only the latest pending state on rapid mid-loop changes and cancels on return to current state', async () => {
+    const dispatchAnim = (svgEl: SVGSVGElement, type: string, animationName: string): void => {
+      const ev = new Event(type, { bubbles: true }) as Event & { animationName: string };
+      ev.animationName = animationName;
+      svgEl.dispatchEvent(ev);
+    };
+
+    const el = await mountAvatar({
+      body: 'fin',
+      state: 'active',
+      animated: true,
+      phaseSeed: 'agent-latest-1',
+    });
+    const svgEl = el.shadowRoot!.querySelector('svg')!;
+    dispatchAnim(svgEl, 'animationstart', 'avatar-shift');
+
+    // Rapid changes within one loop: latest state wins
+    el.state = 'idle';
+    await el.updateComplete;
+    el.state = 'waiting';
+    await el.updateComplete;
+    el.state = 'error';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+
+    // Returning to current state cancels pending change
+    el.state = 'active';
+    await el.updateComplete;
+    dispatchAnim(svgEl, 'animationiteration', 'avatar-shift');
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+
+    // Subsequent rapid changes apply only the latest at boundary
+    el.state = 'idle';
+    await el.updateComplete;
+    el.state = 'suspended';
+    await el.updateComplete;
+    dispatchAnim(svgEl, 'animationiteration', 'avatar-shift');
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('suspended');
+    expect(svgEl.classList.contains('state-suspended')).toBe(true);
+  });
+
+  it('completes a pending state change within one loop period via fallback timer without extending on overwrites', async () => {
+    vi.useFakeTimers();
+    try {
+      const el = await mountAvatar({
+        body: 'pip',
+        state: 'active',
+        animated: true,
+        phaseSeed: 'agent-fallback-1',
+      });
+      const svgEl = el.shadowRoot!.querySelector('svg')!;
+      const startEv = new Event('animationstart', { bubbles: true }) as Event & {
+        animationName: string;
+      };
+      startEv.animationName = 'avatar-shift';
+      svgEl.dispatchEvent(startEv);
+
+      el.state = 'idle';
+      await el.updateComplete;
+      expect(svgEl.getAttribute('data-state')).toBe('active');
+
+      // Overwrite pending state halfway through — timer must not reset
+      vi.advanceTimersByTime(1500);
+      el.state = 'waiting';
+      await el.updateComplete;
+      expect(svgEl.getAttribute('data-state')).toBe('active');
+
+      // Remaining 1000ms completes the 2500ms period and applies latest ('waiting')
+      vi.advanceTimersByTime(1000);
+      await el.updateComplete;
+      expect(svgEl.getAttribute('data-state')).toBe('waiting');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies state changes immediately under reduced motion or offscreen, flushing any pending change', async () => {
+    const listenerHolder: { fn: ((event: MediaQueryListEvent) => void) | null } = { fn: null };
+    const mql = {
+      matches: false,
+      media: '(prefers-reduced-motion: reduce)',
+      addEventListener: vi.fn((_type: string, fn: (event: MediaQueryListEvent) => void) => {
+        listenerHolder.fn = fn;
+      }),
+      removeEventListener: vi.fn(),
+    };
+    vi.spyOn(window, 'matchMedia').mockReturnValue(mql as unknown as MediaQueryList);
+
+    const observerHolder: { cb: IntersectionObserverCallback | null } = { cb: null };
+    class MockObserver {
+      constructor(cb: IntersectionObserverCallback) {
+        observerHolder.cb = cb;
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('IntersectionObserver', MockObserver);
+
+    const el = await mountAvatar({ body: 'pip', state: 'active', animated: true });
+    const svgEl = el.shadowRoot!.querySelector('svg')!;
+    const startEv = new Event('animationstart', { bubbles: true }) as Event & {
+      animationName: string;
+    };
+    startEv.animationName = 'avatar-shift';
+    svgEl.dispatchEvent(startEv);
+
+    // Hold a pending change, then go offscreen -> must flush immediately
+    el.state = 'idle';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+
+    observerHolder.cb?.(
+      [{ target: el, isIntersecting: false } as unknown as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    );
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('idle');
+
+    // Changes while offscreen apply immediately
+    el.state = 'waiting';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('waiting');
+
+    // Return onscreen, start loop, hold change, then enable reduced motion -> flushes immediately
+    observerHolder.cb?.(
+      [{ target: el, isIntersecting: true } as unknown as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    );
+    await el.updateComplete;
+    const waitStart = new Event('animationstart', { bubbles: true }) as Event & {
+      animationName: string;
+    };
+    waitStart.animationName = 'avatar-tilt';
+    svgEl.dispatchEvent(waitStart);
+
+    el.state = 'error';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('waiting');
+
+    listenerHolder.fn?.({ matches: true } as MediaQueryListEvent);
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('error');
+
+    el.remove();
+    vi.unstubAllGlobals();
   });
 
   it('applies decorative aria-hidden by default and role="img" with aria-label when standalone', async () => {

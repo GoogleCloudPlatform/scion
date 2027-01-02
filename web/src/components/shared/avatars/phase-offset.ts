@@ -15,9 +15,10 @@
  */
 
 /**
- * Compute a deterministic negative CSS animation-delay in seconds within
- * `(-periodSeconds, 0]` using 32-bit FNV-1a so multiple agents in the same
- * rail blink and bounce independently without popping on initial render.
+ * Compute a deterministic non-negative CSS animation-delay in seconds within
+ * `[0, periodSeconds)` using 32-bit FNV-1a so multiple agents in the same
+ * rail blink and bounce independently while always starting from the neutral,
+ * centered pose.
  */
 export function computePhaseOffset(seed: string, periodSeconds = 5.2): number {
   if (!seed || periodSeconds <= 0) {
@@ -29,5 +30,5 @@ export function computePhaseOffset(seed: string, periodSeconds = 5.2): number {
     hash = Math.imul(hash, 0x01000193);
   }
   const fraction = (hash >>> 0) / 0x100000000;
-  return -Number((fraction * periodSeconds).toFixed(3));
+  return Number((fraction * periodSeconds).toFixed(3));
 }
