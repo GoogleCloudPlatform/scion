@@ -55,6 +55,7 @@
     "pages/desktop-viewer-delete.test.ts",
     "desktop/delete-outcome.test.ts",
     "desktop/create-errors.test.ts",
+    "desktop/rfb-framing-contract.test.ts",
     "pages/login.test.ts",
     "pages/admin-server-config-env-keys.test.ts",
     "pages/broker-capabilities-contract.test.ts",
