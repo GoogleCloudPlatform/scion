@@ -68,8 +68,8 @@ func TestHandleAgentCloudLogs_NotConfigured(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if resp.Error.Message != "Cloud Logging is not configured" {
-		t.Errorf("message = %q, want %q", resp.Error.Message, "Cloud Logging is not configured")
+	if resp.Error.Message != errMsgNoLogBackend {
+		t.Errorf("message = %q, want %q", resp.Error.Message, errMsgNoLogBackend)
 	}
 	if resp.Error.Code != "not_implemented" {
 		t.Errorf("code = %q, want %q", resp.Error.Code, "not_implemented")
@@ -122,7 +122,7 @@ func TestHandleAgentCloudLogs_NotConfigured_NotLoggedAtError(t *testing.T) {
 
 	var matched int
 	for _, rawLine := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
-		if rawLine == "" || !strings.Contains(rawLine, "Cloud Logging is not configured") {
+		if rawLine == "" || !strings.Contains(rawLine, errMsgNoLogBackend) {
 			continue
 		}
 		matched++
@@ -136,12 +136,12 @@ func TestHandleAgentCloudLogs_NotConfigured_NotLoggedAtError(t *testing.T) {
 		if entry["severity"] == "ERROR" || entry["severity"] == "WARNING" {
 			t.Errorf("unconfigured Cloud Logging logged at %v, want below WARNING: %s", entry["severity"], rawLine)
 		}
-		if entry["error_message"] != "Cloud Logging is not configured" {
-			t.Errorf("error_message = %v, want %q", entry["error_message"], "Cloud Logging is not configured")
+		if entry["error_message"] != errMsgNoLogBackend {
+			t.Errorf("error_message = %v, want %q", entry["error_message"], errMsgNoLogBackend)
 		}
 	}
 	if matched != 1 {
-		t.Fatalf("found %d log lines mentioning Cloud Logging is not configured, want 1\nlogs:\n%s", matched, logBuf.String())
+		t.Fatalf("found %d log lines with the 501 message, want 1\nlogs:\n%s", matched, logBuf.String())
 	}
 }
 
@@ -241,8 +241,8 @@ func TestHandleAgentMessageLogs_NotConfigured(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if resp.Error.Message != "Cloud Logging is not configured" {
-		t.Errorf("message = %q, want %q", resp.Error.Message, "Cloud Logging is not configured")
+	if resp.Error.Message != errMsgNoLogBackend {
+		t.Errorf("message = %q, want %q", resp.Error.Message, errMsgNoLogBackend)
 	}
 }
 

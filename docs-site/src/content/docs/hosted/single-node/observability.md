@@ -160,7 +160,7 @@ These harness-specific env vars are injected at agent start time via the harness
 
 ## Exporting Logs over OTLP
 
-The hub, the broker and the agents can send their logs to any OTLP log receiver, such as an OpenTelemetry Collector or [Grafana Loki](https://grafana.com/oss/loki/), separately from traces and metrics. The hub and broker send the server log, the message log and the artifact log, and agents send theirs through their telemetry pipeline. This is export only: the Web UI log viewers read from Cloud Logging.
+The hub, the broker and the agents can send their logs to any OTLP log receiver, such as an OpenTelemetry Collector or [Grafana Loki](https://grafana.com/oss/loki/), separately from traces and metrics. The hub and broker send the server log, the message log and the artifact log, and agents send theirs through their telemetry pipeline. This is export only: the Web UI log viewers read from Cloud Logging, or from a log query adapter with the [`hub.log_query_http`](/scion/reference/experiments/) experiment.
 
 ### Sending Hub and Broker Logs
 

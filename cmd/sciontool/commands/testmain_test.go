@@ -183,6 +183,13 @@ const selfCheckHelperEnv = "SUBSTRATE_SELFCHECK_HELPER_TEST"
 //  6. log.SetLogPath redirects pkg/sciontool/log's own file target to the
 //     same per-binary temp directory, before any log call in this binary
 //     can lazily Init() itself against the real path.
+//  7. GIT_CONFIG_NOSYSTEM=1 keeps every git this binary launches off the
+//     machine's system-wide config. GIT_CONFIG_SYSTEM=/dev/null, which some
+//     fixtures set, is not enough: Apple's git also reads the gitconfig
+//     bundled with Xcode, which sets credential.helper=osxkeychain, and only
+//     GIT_CONFIG_NOSYSTEM turns that file off. Layer 4's HOME has no
+//     default keychain, so after an authenticated fetch that helper opens a
+//     macOS dialog and the test hangs until someone answers.
 func TestMain(m *testing.M) {
 	if os.Getenv(selfCheckHelperEnv) != "" {
 		if err := verifySelfBinaryRootOwned(); err != nil {
@@ -268,6 +275,7 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv("XDG_CACHE_HOME", filepath.Join(tmpHome, ".cache"))
 	_ = os.Setenv("XDG_STATE_HOME", filepath.Join(tmpHome, ".local", "state"))
 	_ = os.Setenv("SCION_WORKSPACE_PATH", filepath.Join(tmpHome, "workspace"))
+	_ = os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	log.SetLogPath(filepath.Join(tmpHome, "agent.log"))
 	// Keep RunInit and hook tests off the container's real harness
 	// readiness files under /tmp.

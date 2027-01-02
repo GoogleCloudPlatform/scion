@@ -589,6 +589,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.AgentVersionSkewVisibility: testAdminPolicyDeny,
 	experiments.VoiceMode:                  testAdminPolicyDeny,
 	experiments.VoiceDebugTranscript:       testAdminPolicyDeny,
+	experiments.LogQueryHTTP:               testAdminPolicyDeny,
 	experiments.UserPresence:               testAdminPolicyDeny,
 	experiments.PresenceTriggers:           testAdminPolicyDeny,
 	experiments.Desktops:                   testAdminPolicyDeny,

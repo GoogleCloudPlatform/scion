@@ -6,6 +6,7 @@ package commands
 import (
 	"context"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -112,12 +113,32 @@ func tokenRemoteBareRepo(t *testing.T, root string) string {
 
 // --- in-container clone (sciontool init) ---
 
+// systemHelperReset returns .gitconfig content that makes git drop the
+// credential helpers its system config sets, such as the osxkeychain one of
+// Apple's git, which opens a dialog when HOME has no keychain. Tests that run
+// gitCloneWorkspace need it in the agent home: the clone's environment is
+// built from scratch (initenv.Policy.StartupChildEnv), so TestMain's
+// GIT_CONFIG_NOSYSTEM does not reach it. The reset is in an included file,
+// which `git config --file` does not follow, so the code under test and the
+// assertions on .gitconfig do not see it.
+func systemHelperReset(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "reset.gitconfig")
+	if err := os.WriteFile(path, []byte("[credential]\n\thelper =\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("[include]\n\tpath = %q\n", path)
+}
+
 // initCloneWithTokenRemote runs gitCloneWorkspace for cloneURL with the
 // token in GITHUB_TOKEN and tokenRemote in api.EnvGitTokenRemote ("" leaves
 // it unset), and returns the agent home it used and the clone error.
 func initCloneWithTokenRemote(t *testing.T, cloneURL, tokenRemote string) (agentHome string, err error) {
 	t.Helper()
 	agentHome = t.TempDir()
+	if wErr := os.WriteFile(filepath.Join(agentHome, ".gitconfig"), []byte(systemHelperReset(t)), 0o644); wErr != nil {
+		t.Fatal(wErr)
+	}
 	workspace := filepath.Join(t.TempDir(), "workspace")
 	if mkErr := os.MkdirAll(workspace, 0o755); mkErr != nil {
 		t.Fatal(mkErr)
@@ -538,7 +559,7 @@ func TestGitCloneWorkspace_AgentHelperScopedToTokenRemote(t *testing.T) {
 	seedUnscoped := func(t *testing.T) string {
 		t.Helper()
 		home := t.TempDir()
-		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[credential]\n\thelper = !old-helper\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(systemHelperReset(t)+"[credential]\n\thelper = !old-helper\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return home
