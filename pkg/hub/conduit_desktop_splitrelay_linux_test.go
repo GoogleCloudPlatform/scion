@@ -367,6 +367,27 @@ func TestConduitDesktopSplitRelay_CheckinRecoversSupersededGuest(t *testing.T) {
 	assert.Equal(t, int32(2), x.dials.Load(), "one replacement")
 }
 
+// waitSoleRow waits until sessionID's row is the desktop's only row: a closed
+// predecessor's row is deleted asynchronously and may briefly remain. It polls
+// on the test goroutine, and its queries are bound by the deadline.
+func (x *splitRelayFixture) waitSoleRow(t *testing.T, sessionID string) registry.SessionView {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		ps, err := x.regStore.ListPrincipalSessions(ctx, registry.PrincipalDesktop, x.d.AllocationID)
+		require.NoError(t, err)
+		if len(ps.Sessions) == 1 && ps.Sessions[0].Session.SessionID == sessionID {
+			return ps.Sessions[0]
+		}
+		select {
+		case <-ctx.Done():
+			require.FailNowf(t, "session rows did not settle", "want only %s, got %+v", sessionID, ps.Sessions)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 // Each new Welcome followed by a delayed refusal spends one replacement; the
 // sixth refusal ends the runner visibly.
 func TestConduitDesktopSplitRelay_ReplacementCapIsTerminal(t *testing.T) {
@@ -383,13 +404,7 @@ func TestConduitDesktopSplitRelay_ReplacementCapIsTerminal(t *testing.T) {
 		s, w = x.next(t)
 		// Another relay's refused admission: the counter advances and its
 		// row is gone.
-		// The closed session's row is deleted asynchronously.
-		var row []registry.SessionView
-		require.Eventually(t, func() bool {
-			row = x.guestRows(t)
-			return len(row) == 1 && row[0].Session.SessionID == w.GetSessionId()
-		}, 10*time.Second, 10*time.Millisecond, "only the replacement's row remains")
-		other := row[0].Session
+		other := x.waitSoleRow(t, w.GetSessionId()).Session
 		other.SessionID, other.RelayInstanceID = tid("refused"), "hub-b"
 		other.RelayGeneration = x.srvB.conduit.Load().relay.Generation()
 		_, err := rt.registry.InsertSessionWithNextEpoch(ctx, other)
