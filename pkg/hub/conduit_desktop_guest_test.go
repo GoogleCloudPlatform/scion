@@ -178,6 +178,27 @@ func (f *desktopGuestFixture) guestRows(t *testing.T) []registry.SessionView {
 	return ps.Sessions
 }
 
+// waitSoleRow waits until sessionID's row is the desktop's only row: a closed
+// predecessor's row is deleted asynchronously and may briefly remain. It polls
+// on the test goroutine, and its queries are bound by the deadline.
+func (f *desktopGuestFixture) waitSoleRow(t *testing.T, sessionID string) registry.SessionView {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		ps, err := f.regStore.ListPrincipalSessions(ctx, registry.PrincipalDesktop, f.d.AllocationID)
+		require.NoError(t, err)
+		if len(ps.Sessions) == 1 && ps.Sessions[0].Session.SessionID == sessionID {
+			return ps.Sessions[0]
+		}
+		select {
+		case <-ctx.Done():
+			require.FailNowf(t, "session rows did not settle", "want only %s, got %+v", sessionID, ps.Sessions)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 func TestConduitDesktopGuest_AdmitBindsConnectionAndEpoch_BothOrders(t *testing.T) {
 	for _, providerFirst := range []bool{true, false} {
 		name := "redemption-first"

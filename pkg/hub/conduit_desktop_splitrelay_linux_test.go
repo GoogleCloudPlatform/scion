@@ -283,8 +283,8 @@ func (x *splitRelayFixture) refuseDelayedE3(t *testing.T) (conduit.LocalSession,
 	got := relaytest.Wait(t, e3, "E3 handshake")
 	require.NoError(t, got.err)
 	waitSessionClosed(t, got.s)
-	require.Eventually(t, func() bool { return len(x.guestRows(t)) == 1 }, 10*time.Second, 10*time.Millisecond, "E3's row is deleted")
-	assert.Equal(t, w2.GetSessionId(), x.guestRows(t)[0].Session.SessionID)
+	row := x.waitSoleRow(t, w2.GetSessionId()) // E3's row is deleted
+	assert.Equal(t, w2.GetSessionId(), row.Session.SessionID)
 	assert.Equal(t, w2.GetSessionId(), x.binding(t).SessionID, "E3 never bound")
 	return s2, w2
 }
@@ -365,27 +365,6 @@ func TestConduitDesktopSplitRelay_CheckinRecoversSupersededGuest(t *testing.T) {
 	assertSessionOpen(t, s4)
 	assert.Equal(t, w4.GetSessionId(), x.binding(t).SessionID)
 	assert.Equal(t, int32(2), x.dials.Load(), "one replacement")
-}
-
-// waitSoleRow waits until sessionID's row is the desktop's only row: a closed
-// predecessor's row is deleted asynchronously and may briefly remain. It polls
-// on the test goroutine, and its queries are bound by the deadline.
-func (x *splitRelayFixture) waitSoleRow(t *testing.T, sessionID string) registry.SessionView {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	for {
-		ps, err := x.regStore.ListPrincipalSessions(ctx, registry.PrincipalDesktop, x.d.AllocationID)
-		require.NoError(t, err)
-		if len(ps.Sessions) == 1 && ps.Sessions[0].Session.SessionID == sessionID {
-			return ps.Sessions[0]
-		}
-		select {
-		case <-ctx.Done():
-			require.FailNowf(t, "session rows did not settle", "want only %s, got %+v", sessionID, ps.Sessions)
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
 }
 
 // Each new Welcome followed by a delayed refusal spends one replacement; the

@@ -108,7 +108,7 @@ func TestConduitDesktopCheckin_StaleDisconnectKeepsSuccessorArmed(t *testing.T) 
 	f.waitBound(t, welB.GetSessionId())
 	waitArmed(t, ck)
 	require.NoError(t, a.Close())
-	require.Eventually(t, func() bool { return len(f.guestRows(t)) == 1 }, 10*time.Second, 10*time.Millisecond)
+	f.waitSoleRow(t, welB.GetSessionId())
 
 	ck.Advance(30 * time.Second) // past A's deadline
 	require.NoError(t, b.RefreshAuth([]byte(tok), 0))
@@ -122,7 +122,21 @@ func TestConduitDesktopCheckin_StaleDisconnectKeepsSuccessorArmed(t *testing.T) 
 type bindPausingStore struct {
 	store.Store
 	entered, release chan struct{}
+	opened           sync.Once
 }
+
+// pauseBind installs a bindPausingStore. The test's cleanup opens it too, so a
+// failed test never tears down around a held bind.
+func pauseBind(t *testing.T, f *desktopGuestFixture) *bindPausingStore {
+	t.Helper()
+	p := &bindPausingStore{Store: f.srv.store, entered: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(p.open)
+	f.srv.store = p
+	return p
+}
+
+// open releases the bind for good. It is safe to call more than once.
+func (p *bindPausingStore) open() { p.opened.Do(func() { close(p.release) }) }
 
 func (p *bindPausingStore) BindDesktopGuestEpoch(ctx context.Context, bindingID, sessionID string, epoch int64, l store.DesktopGuestLaunch) (*store.DesktopGuestBinding, error) {
 	close(p.entered)
@@ -140,15 +154,14 @@ func TestConduitDesktopCheckin_RefreshRacingPausedBindIsRefused(t *testing.T) {
 		o.testHookRevalidated = func() { revalidated <- struct{}{} }
 	})
 	tok, _ := f.redeem(t)
-	paused := &bindPausingStore{Store: f.srv.store, entered: make(chan struct{}), release: make(chan struct{})}
-	f.srv.store = paused
+	paused := pauseBind(t, f)
 
 	ls, _, err := f.dialGuest(t, tok, f.hello())
 	require.NoError(t, err)
 	relaytest.Wait(t, paused.entered, "bind in flight")
 	require.NoError(t, ls.RefreshAuth([]byte(tok), 0))
 	assert.Equal(t, uint32(conduit.CloseUnauthenticated), waitSessionClosed(t, ls))
-	close(paused.release)
+	paused.open()
 	relaytest.Wait(t, revalidated, "bind returned")
 	assert.Zero(t, ck.Pending(), "the refused session was never armed")
 	f.waitBound(t, "")
@@ -269,7 +282,11 @@ type gatedCheckStore struct {
 	store.Store
 	entered, release, returned chan struct{}
 	calls                      atomic.Int32
+	opened                     sync.Once
 }
+
+// open releases every held and later check. It is safe to call more than once.
+func (g *gatedCheckStore) open() { g.opened.Do(func() { close(g.release) }) }
 
 func (g *gatedCheckStore) CheckDesktopGuestSession(ctx context.Context, bindingID, sessionID, hash string, l store.DesktopGuestLaunch, now time.Time) (*store.DesktopGuestBinding, error) {
 	g.calls.Add(1)
@@ -280,8 +297,11 @@ func (g *gatedCheckStore) CheckDesktopGuestSession(ctx context.Context, bindingI
 	return b, err
 }
 
-func gate(f *desktopGuestFixture) *gatedCheckStore {
+// gate installs a gatedCheckStore, opened by the test's cleanup at the latest.
+func gate(t *testing.T, f *desktopGuestFixture) *gatedCheckStore {
+	t.Helper()
 	g := &gatedCheckStore{Store: f.srv.store, entered: make(chan struct{}, 16), release: make(chan struct{}), returned: make(chan struct{}, 16)}
+	t.Cleanup(g.open)
 	f.srv.store = g
 	return g
 }
@@ -332,7 +352,7 @@ func (g *trafficGuest) ping(t *testing.T) {
 // the deadline, and the late success arms nothing.
 func TestConduitDesktopCheckin_TrafficDuringBlockedEvaluationGivesNoCredit(t *testing.T) {
 	f, ck, tok := newCheckinFixture(t)
-	gated := gate(f)
+	gated := gate(t, f)
 	g := dialTrafficGuest(t, f, tok)
 	waitArmed(t, ck)
 	ck.Advance(30 * time.Second)
@@ -351,7 +371,7 @@ func TestConduitDesktopCheckin_TrafficDuringBlockedEvaluationGivesNoCredit(t *te
 	assert.Equal(t, uint32(conduit.CloseUnauthenticated), waitSessionClosed(t, g.ls), "closed at the original deadline, evaluator still blocked")
 	assert.Zero(t, ck.Pending())
 
-	close(gated.release) // late success
+	gated.open() // late success
 	relaytest.Wait(t, gated.returned, "late check result")
 	f.waitBound(t, "")
 	assert.Zero(t, ck.Pending(), "late success armed nothing")
@@ -361,7 +381,7 @@ func TestConduitDesktopCheckin_TrafficDuringBlockedEvaluationGivesNoCredit(t *te
 // Refreshes coalesced behind a blocked one earn no deadline of their own.
 func TestConduitDesktopCheckin_CoalescedRefreshesGiveNoCredit(t *testing.T) {
 	f, ck, tok := newCheckinFixture(t)
-	gated := gate(f)
+	gated := gate(t, f)
 	g := dialTrafficGuest(t, f, tok)
 	waitArmed(t, ck)
 	ck.Advance(10 * time.Second)
@@ -381,7 +401,7 @@ func TestConduitDesktopCheckin_CoalescedRefreshesGiveNoCredit(t *testing.T) {
 	assertSessionOpen(t, g.ls)
 	ck.Advance(time.Nanosecond)
 	waitSessionClosed(t, g.ls)
-	close(gated.release)
+	gated.open()
 	assert.Equal(t, int32(2), gated.calls.Load(), "six frames, two evaluations")
 	f.waitBound(t, "")
 	assert.Zero(t, ck.Pending())
@@ -466,11 +486,10 @@ func TestConduitDesktopCheckin_NeverArmedBindFailureIsCleanedUp(t *testing.T) {
 }
 
 // A disconnect the relay has seen while the bind is in flight creates no
-// deadline timer, and nothing closes the session a second time.
+// deadline timer, and leaves the session's end reason unchanged.
 func TestConduitDesktopCheckin_DisconnectDuringPausedBind(t *testing.T) {
 	f, ck, revalidated, tok := newArmCountingFixture(t)
-	paused := &bindPausingStore{Store: f.srv.store, entered: make(chan struct{}), release: make(chan struct{})}
-	f.srv.store = paused
+	paused := pauseBind(t, f)
 	ls, wel, err := f.dialGuest(t, tok, f.hello())
 	require.NoError(t, err)
 	relaytest.Wait(t, paused.entered, "bind in flight")
@@ -481,7 +500,7 @@ func TestConduitDesktopCheckin_DisconnectDuringPausedBind(t *testing.T) {
 	require.NoError(t, ls.Close())
 	relaytest.Wait(t, relaySide.Done(), "relay saw the disconnect")
 	ended := relaySide.Err()
-	close(paused.release)
+	paused.open()
 	relaytest.Wait(t, revalidated, "bind returned")
 	assertRecordRemoved(t, f, wel.GetSessionId())
 	assert.Zero(t, ck.arms.Load(), "a disconnected session is never armed")
