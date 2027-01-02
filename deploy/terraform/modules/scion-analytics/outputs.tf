@@ -110,6 +110,11 @@ output "warehouse_view_ids" {
     usage_reconciliation              = google_bigquery_table.view_usage_reconciliation[0].table_id
     usage_by_run                      = google_bigquery_table.view_usage_by_run[0].table_id
     usage_by_task                     = google_bigquery_table.view_usage_by_task[0].table_id
+    message_metadata                  = google_bigquery_table.view_message_metadata[0].table_id
+    message_bookkeeping_events        = google_bigquery_table.view_message_bookkeeping_events[0].table_id
+    delivery_attempts                 = google_bigquery_table.view_delivery_attempts[0].table_id
+    delivery_outcomes                 = google_bigquery_table.view_delivery_outcomes[0].table_id
+    message_delivery_links            = google_bigquery_table.view_message_delivery_links[0].table_id
   } : {}
 }
 

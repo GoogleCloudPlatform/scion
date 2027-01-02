@@ -19,8 +19,9 @@ Service) can be added alongside without restructuring existing state:
 - `warehouse_transfers.tf` — Hourly `google_bigquery_data_transfer_config`
   Cloud Storage transfers for each Tier A prefix.
 - `warehouse_curated_tables.tf` — Curated tables (`curated_usage_records`,
-  `curated_usage_events`, `curated_lifecycle_events`) and curation state tables
-  (`run_release_active`, `run_release_quarantine`, `curation_watermarks`,
+  `curated_usage_events`, `curated_lifecycle_events`, `curated_message_events`,
+  `curated_delivery_events`, `curated_delivery_messages`) and curation state
+  tables (`run_release_active`, `run_release_quarantine`, `curation_watermarks`,
   `curation_event_quarantine`) backed by checked-in JSON schemas under `schemas/`.
 - `warehouse_curated_iam.tf` — Dedicated curation service account with
   table-level `roles/bigquery.dataViewer` on `raw_*`, table-level
@@ -31,11 +32,13 @@ Service) can be added alongside without restructuring existing state:
 - `warehouse_curated_schedule.tf` — Scheduled multi-statement GoogleSQL curation
   query rendering `sql/curate.sql.tftpl` via `templatefile()`.
 - `warehouse_views.tf` — Operator-editable `usage_source_precedence` data table
-  + idempotent seed job (`sql/seed_usage_source_precedence.sql.tftpl`) and the 10
+  + idempotent seed job (`sql/seed_usage_source_precedence.sql.tftpl`) and the 15
   analytical views over the curated layer (`usage_source_precedence_effective`,
   `run_aliases`, `agent_dim_history`, `agent_dim_current`, `agent_runs`,
   `usage_rows`, `usage_best`, `usage_reconciliation`, `usage_by_run`,
-  `usage_by_task`) rendered via `templatefile()`.
+  `usage_by_task`, `message_metadata`, `message_bookkeeping_events`,
+  `delivery_attempts`, `delivery_outcomes`, `message_delivery_links`) rendered
+  via `templatefile()`.
 - `warehouse_pricing.tf` — Immutable pricing catalog literal views
   (`pricing_snapshots`, per-snapshot `pricing_snapshot_<yyyymmdd>_{prices,aliases,normalization,unpriceable}`,
   and thin `UNION ALL` views `model_prices`, `model_aliases`,
@@ -163,6 +166,8 @@ provisions **only the raw landing layer** for one hub (`var.hub_id`):
   - `raw_run_inventories` (`schemas/raw_run_inventories.json`)
   - `raw_usage_events` (`schemas/raw_usage_events.json`)
   - `raw_lifecycle_events` (`schemas/raw_lifecycle_events.json`)
+  - `raw_message_events` (`schemas/raw_message_events.json`)
+  - `raw_delivery_events` (`schemas/raw_delivery_events.json`)
 - **Hourly DTS transfers** (`google_bigquery_data_transfer_config.raw_gcs`), one
   per prefix under `gs://<bucket>/<hub_id>/analytics/v1/` (with one `*` wildcard
   per path level because DTS wildcards do not expand directories):
@@ -170,6 +175,8 @@ provisions **only the raw landing layer** for one hub (`var.hub_id`):
   - `run_inventories/dt=*/project=*/*.inventory.json` -> `raw_run_inventories`
   - `usage_events/dt=*/*.jsonl.gz` -> `raw_usage_events`
   - `lifecycle_events/dt=*/*.jsonl.gz` -> `raw_lifecycle_events`
+  - `message_events/dt=*/*.jsonl.gz` -> `raw_message_events`
+  - `delivery_events/dt=*/*.jsonl.gz` -> `raw_delivery_events`
   All configured with `file_format = "JSON"`, `write_disposition = "APPEND"`,
   `ignore_unknown_values = "true"`, `max_bad_records = "0"`, and default schedule
   `"every 1 hours"` (minimum recurring interval for Cloud Storage transfers is
@@ -225,8 +232,21 @@ running under a dedicated curation service account:
     by `project_id, agent_id, transition`.
   - `curation_watermarks` — Per-stream `_PARTITIONTIME` high-water marks used
     for incremental scans.
-  - `curation_event_quarantine` — `usage_events` and `lifecycle_events` rows
-    whose timestamps failed parsing (`DAY`-partitioned on `detected_at`).
+  - `curation_event_quarantine` — `usage_events`, `lifecycle_events`,
+    `message_events`, and `delivery_events` rows whose timestamps failed
+    parsing (`DAY`-partitioned on `detected_at`).
+  - `curated_message_events` — Persisted message metadata deduplicated on
+    `(hub_id, message_id)` with parsed `TIMESTAMP` `event_ts`,
+    `DAY`-partitioned on `event_ts`, clustered by
+    `project_id, conversation_id, msg_type, sender_kind`.
+  - `curated_delivery_events` — Conduit delivery attempt events deduplicated on
+    `(hub_id, event_id)` with parsed `TIMESTAMP` `event_ts`, `DAY`-partitioned
+    on `event_ts`, clustered by `project_id, agent_id, delivery_id, outcome`.
+  - `curated_delivery_messages` — Message-to-delivery mapping exploded
+    transactionally via `UNNEST(message_links)` from valid staged
+    `raw_delivery_events`, keyed by `(hub_id, event_id, message_id)`,
+    `DAY`-partitioned on `event_ts`, clustered by
+    `project_id, message_id, delivery_id, agent_id`.
 - **What curation does:**
   1. **Track 2 atomic per-run release activation:** for each `run_id` with
      recent rows in `raw_run_inventories` or `raw_usage_records`, reads
@@ -246,13 +266,15 @@ running under a dedicated curation service account:
      rows in `curated_usage_records` via
      `MERGE ... WHEN NOT MATCHED BY SOURCE AND T.hub_id = target_hub_id AND T.run_id IN UNNEST(changed_run_ids) THEN DELETE`
      and upserting `run_release_active`.
-  2. **Track 1 & lifecycle deduplication:** incrementally scans
-     `raw_usage_events` and `raw_lifecycle_events` from
-     `watermark - warehouse_curation_overlap_hours`, deduplicates on
-     `(hub_id, event_id)`, parses RFC3339/RFC3339Nano timestamps truncated to
-     microseconds via `SAFE.TIMESTAMP`, routes unparseable rows to
-     `curation_event_quarantine`, and merges valid rows into
-     `curated_usage_events` / `curated_lifecycle_events`.
+  2. **Incremental event streams (`usage_events`, `lifecycle_events`,
+     `message_events`, `delivery_events`):** incrementally scans each raw event
+     table from `watermark - warehouse_curation_overlap_hours`, deduplicates on
+     `(hub_id, event_id)` (or `(hub_id, message_id)` for `message_events`),
+     parses RFC3339/RFC3339Nano timestamps truncated to microseconds via
+     `SAFE.TIMESTAMP`, routes unparseable rows to `curation_event_quarantine`,
+     merges valid rows into their respective curated tables with
+     `T.event_ts >= min_*_event_ts` partition pruning, and transactionally
+     explodes valid `message_links` into `curated_delivery_messages`.
 - **Schedule, overlap window, and end-to-end latency:**
   - `warehouse_curation_schedule` defaults to
     `"every 1 hours from 00:30 to 23:30"` (hourly at `:30` past each UTC hour,
@@ -297,10 +319,12 @@ running under a dedicated curation service account:
     temporarily increase `warehouse_curation_chunk_lookback_days` for a backfill
     run or re-emit the chunk objects.
   - **Curated `MERGE` target scans:**
-    - `curated_usage_events` and `curated_lifecycle_events` `MERGE`s are
-      skipped via `IF min_*_event_ts IS NOT NULL` when no valid events were
-      staged in the scan window, and when active they prune target partitions
-      via `T.event_ts >= min_*_event_ts` (bounded by the oldest staged event's
+    - `curated_usage_events`, `curated_lifecycle_events`,
+      `curated_message_events`, `curated_delivery_events`, and
+      `curated_delivery_messages` `MERGE`s are skipped via
+      `IF min_*_event_ts IS NOT NULL` when no valid events were staged in the
+      scan window, and when active they prune target partitions via
+      `T.event_ts >= min_*_event_ts` (bounded by the oldest staged event's
       `event_ts`; an older backfilled event widens that run's target scan).
     - `curated_usage_records` is partitioned on `DATE(event_ts)` and clustered
       on `project_id, harness_config, model, billing_user_id` (contract C7),
@@ -312,9 +336,9 @@ running under a dedicated curation service account:
       `IF ARRAY_LENGTH(changed_run_ids) > 0`.
 - **Curation IAM (table-level least privilege):**
   - The dedicated curation SA (`warehouse_curation_service_account_email`) holds
-    table-level `roles/bigquery.dataViewer` on the 4 `raw_*` tables (read-only;
+    table-level `roles/bigquery.dataViewer` on the 6 `raw_*` tables (read-only;
     cannot modify or truncate raw replay data), table-level
-    `roles/bigquery.dataEditor` on the 7 curated/state tables, project
+    `roles/bigquery.dataEditor` on the 10 curated/state tables, project
     `roles/bigquery.jobUser`, and DTS `roles/iam.serviceAccountTokenCreator`.
     It has zero GCS roles and no dataset-wide editor role.
 - **Quarantine meaning and how to inspect:**
@@ -367,8 +391,8 @@ running under a dedicated curation service account:
 
 When `enable_warehouse = true`, the module also provisions the operator-editable
 `usage_source_precedence` data table (seeded idempotently via
-`google_bigquery_job.warehouse_precedence_seed`) and 10 plain BigQuery views over
-the curated tables. All 10 analytical relations are plain views by default (no
+`google_bigquery_job.warehouse_precedence_seed`) and 15 plain BigQuery views over
+the curated tables. All 15 analytical relations are plain views by default (no
 scheduled materialization cost; pricing views are added in P8.3b).
 
 ### View Catalog
@@ -386,6 +410,11 @@ scheduled materialization cost; pricing views are added in P8.3b).
 | `usage_reconciliation` | View | `(row_grain, hub_id, run_id, model)` | Track 1 vs. Track 2 summable token totals and signed `%` delta at both per-model (`row_grain = 'run_model'`) and per-run roll-up (`row_grain = 'run_total'`, `model IS NULL`) grains, sharing `usage_best`'s `run_aliases` canonicalization, cross-run Track 2 deduplication via `agent_runs`, and harness/precedence selection rule via `usage_source_precedence_effective`. |
 | `usage_by_run` | View | `(hub_id, agent_id, run_id)` | Anti-fan-out per-run rollup pre-aggregating `usage_best` before joining `agent_dim_current` (the run's own final labels) and `agent_runs`, with namespaced `task_key` (`task:` / `issue:` / `pr:` / `run:`). Primary surface for per-label spend filtering via `EXISTS`. |
 | `usage_by_task` | View | `(hub_id, project_id, task_key)` | Anti-fan-out task rollup over `usage_by_run` distinguishing `task_wall_clock_sec` from `summed_agent_runtime_sec` across concurrent agents sharing a namespaced `task_key`, plus `open_run_count` (`COUNTIF(duration_sec IS NULL)`) to flag partial/in-progress tasks. Because `usage_by_run` and `usage_by_task` are built from `usage_best`, runs with zero usage rows are omitted; query `agent_runs` directly for zero-usage runs. |
+| `message_metadata` | View | `(hub_id, message_id)` | Non-bookkeeping persisted message metadata (`is_bookkeeping = FALSE`) over `curated_message_events` with `event_ts` exposed unmasked for `DAY` partition pruning. Use `fanout_copy = FALSE` for visible conversation counts and retain `fanout_copy = TRUE` for full delivery coverage. |
+| `message_bookkeeping_events` | View | `(hub_id, message_id)` | Bookkeeping message rows (`is_bookkeeping = TRUE`, e.g., `recipient_kind = 'participant'` or `msg_type = 'event'`) over `curated_message_events` with `event_ts` exposed unmasked. |
+| `delivery_attempts` | View | `(hub_id, event_id)` | Per-attempt conduit delivery events over `curated_delivery_events` joined with `run_aliases` (`canonical_run_id`), preserving retries, replays, conflicts (`bound`/`in_flight`), pre-bind failures (`bind_verified = FALSE`), and stale sweeps. |
+| `delivery_outcomes` | View | `(hub_id, delivery_id)` | Canonical conduit delivery outcome view (strictly 1 row per `(hub_id, delivery_id)`) using deterministic precedence (`hub_conduit` non-replayed terminal -> `replayed = TRUE` -> `hub_stale_sweep` -> transient non-pasting; tie-break `event_ts DESC, event_id DESC`). Exposes `replay_only`, `has_outcome_conflict`, `original_latency_ms` (`NULL` on replay), `canonical_run_id` (`run_aliases`), and `effective_harness_config` / `effective_template` / `effective_broker_id` via exact half-open `agent_dim_history` (`[valid_from, valid_to)`). |
+| `message_delivery_links` | View | `(hub_id, delivery_id, message_id)` | Canonical message-to-delivery link view joining `curated_delivery_messages` to the winning `(hub_id, event_id)` of `delivery_outcomes` before projecting distinct links, preserving `message_created_at`, delivery `event_ts`, `canonical_run_id`, and `curated_message_events` metadata (`conversation_id`, `msg_type`, `sender_kind`, `recipient_kind`, `created_ts`). |
 
 ### Summable Token Contract & `NULL` `run_id` Coverage
 
@@ -520,7 +549,7 @@ scheduled materialization cost; pricing views are added in P8.3b).
 
 ### View Cost & Bytes-Scanned Profile
 
-All 10 views are plain (unmaterialized) views over `DAY`-partitioned curated
+All 15 views are plain (unmaterialized) views over `DAY`-partitioned curated
 tables. BigQuery can only push a caller's `WHERE` predicate down to prune
 partitions or clustered blocks when the predicate column is not blocked by an
 upstream `GROUP BY`, window `PARTITION BY`, or `COALESCE` expression:
@@ -538,6 +567,10 @@ upstream `GROUP BY`, window `PARTITION BY`, or `COALESCE` expression:
 | `usage_priced` | `usage_rows` (`curated_usage_events`, `curated_usage_records`) + literal catalog views + `model_price_overrides` | `WHERE event_ts >= ...` (prunes `DAY` partitions on `usage_rows`); `project_id`, `model`, `billing_user_id` (clustering) | Raw-track per-row priced usage (includes both tracks and any cross-run replayed Track 2 rows; does not join `run_aliases`/`agent_runs` so 1-day `event_ts` partition pruning stays intact — use `usage_best` / `usage_priced_by_run` / `usage_priced_by_task` for cross-run deduped, single-track spend). Joins on the natural row key `(hub_id, track, run_id, row_key, event_ts)` (no unordered `ROW_NUMBER`), allowing outer `event_ts` predicates to prune underlying `DAY` partitions (~150–300 MB per 1M rows scanned; literal catalog views scan 0 bytes). Assumes `(hub_id, track, run_id, row_key)` is unique in `usage_rows` (enforced by C7 curation dedupe/quarantine; duplicate keys would cross-match). Each catalog view is read once via CTEs; per-query slot compute still grows linearly with snapshot count `N` because `row_snap_pairs` evaluates `rows × N` eligible snapshots `<= active_snapshot_date` (~65 KB resolved SQL/snapshot; Terraform HCL render ~1.5–1.9 s/snapshot linear across N=1..12; ZetaSQL parity suite evaluates 63 rows across 2 snapshots in ~1.5 s). |
 | `usage_priced_by_run` | `usage_best`, `usage_priced` | `WHERE run_id = ...` / `agent_id = ...` (grouping keys); `first_event_ts` (`MIN`) and `project_id` (`ARRAY_AGG`) do **not** prune. | **Scans full history** of the referenced usage columns across both curated usage tables plus `run_aliases` on every query (~200–400 MB per 1M rows, inheriting `usage_best`'s full-history `run_tracks` aggregation). Joins `usage_best` on `raw_run_id` and groups by canonical `run_id` (never reads `usage_source_precedence` directly); saturates INT64 token sums in `BIGNUMERIC` to match Go `AggregateGroup`. |
 | `usage_priced_by_task` | `usage_priced_by_run`, `usage_by_run` | `WHERE agent_id = ...` / `run_id = ...` do not push past `GROUP BY task_key`; `project_id` and `first_event_ts` (`MIN`) do **not** prune. | **Scans full history** of referenced curated usage columns plus `curated_lifecycle_events` (via `usage_by_run`, reusing the single canonical namespaced `task_key`) on every query (~350–700 MB per 1M rows). Remains a plain view by default because label updates mutate attribution; materialize only if dashboard query volume warrants scheduled refresh cost. |
+| `message_metadata` / `message_bookkeeping_events` | `curated_message_events` | `WHERE event_ts >= ...` (prunes `DAY` partitions); `project_id`, `conversation_id`, `msg_type`, `sender_kind` (clustering) | Pruned cleanly by `event_ts`. |
+| `delivery_attempts` | `curated_delivery_events`, `run_aliases` | `WHERE event_ts >= ...` (prunes `curated_delivery_events` `DAY` partitions); `project_id`, `agent_id`, `delivery_id`, `outcome` (clustering) | Prunes `curated_delivery_events` cleanly by `event_ts`; `run_aliases` scans `curated_lifecycle_events` adoption columns. |
+| `delivery_outcomes` | `curated_delivery_events`, `run_aliases`, `agent_dim_history` | `WHERE hub_id = ...`, `delivery_id = ...`; `event_ts` exposed unmasked | Windowed per `(hub_id, delivery_id)` over `curated_delivery_events` plus `run_aliases` and `agent_dim_history`. |
+| `message_delivery_links` | `delivery_outcomes`, `curated_delivery_messages`, `curated_message_events` | `WHERE event_ts >= ...` on `curated_delivery_messages`; `project_id`, `message_id`, `delivery_id`, `agent_id` (clustering) | Joins `curated_delivery_messages` to winning `(hub_id, event_id)` of `delivery_outcomes` and `LEFT JOIN`s `curated_message_events`. |
 
 ### Pricing Layer (`warehouse_pricing.tf`, P8.3b)
 

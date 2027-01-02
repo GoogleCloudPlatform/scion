@@ -1,0 +1,71 @@
+-- Canonical message-to-delivery link view: joins curated_delivery_messages to
+-- the winning (hub_id, event_id) of delivery_outcomes BEFORE projecting
+-- distinct (hub_id, delivery_id, message_id) links, preserving
+-- message_created_at, delivery event_ts, canonical_run_id, and message
+-- metadata fields.
+--
+-- Exposes event_ts directly unmasked for BigQuery DAY partition pruning.
+
+WITH winning_links AS (
+  SELECT
+    dm.hub_id,
+    dm.event_id,
+    dm.delivery_id,
+    dm.message_id,
+    dm.message_created_at,
+    d.event_ts,
+    dm.project_id,
+    dm.agent_id,
+    dm.run_id,
+    d.canonical_run_id,
+    d.source,
+    d.stage,
+    d.outcome,
+    d.replayed,
+    d.verified,
+    d.verify,
+    d.attempts,
+    d.latency_ms,
+    d.original_latency_ms,
+    dm.batch_message_count
+  FROM `${project_id}.${dataset_id}.delivery_outcomes` AS d
+  INNER JOIN `${project_id}.${dataset_id}.curated_delivery_messages` AS dm
+    ON dm.hub_id = d.hub_id
+    AND dm.event_id = d.event_id
+    AND dm.delivery_id = d.delivery_id
+  WHERE TRUE
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY dm.hub_id, dm.delivery_id, dm.message_id
+    ORDER BY dm.event_ts DESC, dm.event_id DESC
+  ) = 1
+)
+SELECT
+  wl.hub_id,
+  wl.event_id,
+  wl.delivery_id,
+  wl.message_id,
+  wl.message_created_at,
+  wl.event_ts,
+  wl.project_id,
+  wl.agent_id,
+  wl.run_id,
+  wl.canonical_run_id,
+  wl.source,
+  wl.stage,
+  wl.outcome,
+  wl.replayed,
+  wl.verified,
+  wl.verify,
+  wl.attempts,
+  wl.latency_ms,
+  wl.original_latency_ms,
+  wl.batch_message_count,
+  m.conversation_id,
+  m.msg_type,
+  m.sender_kind,
+  m.recipient_kind,
+  m.event_ts AS created_ts
+FROM winning_links AS wl
+LEFT JOIN `${project_id}.${dataset_id}.curated_message_events` AS m
+  ON m.hub_id = wl.hub_id
+  AND m.message_id = wl.message_id

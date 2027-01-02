@@ -92,15 +92,17 @@ run "curated_enabled_provisions_tables_partitioning_clustering_and_scheduled_que
   assert {
     condition = (
       google_bigquery_table.raw["raw_usage_records"].clustering == tolist(["run_id", "chunk_id"]) &&
-      google_bigquery_table.raw["raw_run_inventories"].clustering == tolist(["run_id"])
+      google_bigquery_table.raw["raw_run_inventories"].clustering == tolist(["run_id"]) &&
+      google_bigquery_table.raw["raw_message_events"].clustering == tolist(["project_id", "conversation_id"]) &&
+      google_bigquery_table.raw["raw_delivery_events"].clustering == tolist(["project_id", "agent_id", "delivery_id"])
     )
-    error_message = "raw_usage_records must cluster on [run_id, chunk_id] and raw_run_inventories on [run_id] for bounded curation reads."
+    error_message = "Raw table clustering must match contract for bounded curation reads."
   }
 
-  # --- All 7 curated/state tables created ---
+  # --- All 10 curated/state tables created ---
   assert {
-    condition     = length(google_bigquery_table.curated) == 7
-    error_message = "Exactly 7 curated/state BigQuery tables must be created when enable_warehouse = true."
+    condition     = length(google_bigquery_table.curated) == 10
+    error_message = "Exactly 10 curated/state BigQuery tables must be created when enable_warehouse = true."
   }
 
   assert {
@@ -112,8 +114,11 @@ run "curated_enabled_provisions_tables_partitioning_clustering_and_scheduled_que
       "curated_lifecycle_events",
       "curation_watermarks",
       "curation_event_quarantine",
+      "curated_message_events",
+      "curated_delivery_events",
+      "curated_delivery_messages",
     ])
-    error_message = "Curated/state table set does not match contract C7."
+    error_message = "Curated/state table set does not match contract C7 + Priority 1 expansion."
   }
 
   assert {
@@ -184,6 +189,33 @@ run "curated_enabled_provisions_tables_partitioning_clustering_and_scheduled_que
       google_bigquery_table.curated["curation_event_quarantine"].time_partitioning[0].field == "detected_at"
     )
     error_message = "curation_event_quarantine must be DAY-partitioned on detected_at."
+  }
+
+  assert {
+    condition = (
+      google_bigquery_table.curated["curated_message_events"].time_partitioning[0].type == "DAY" &&
+      google_bigquery_table.curated["curated_message_events"].time_partitioning[0].field == "event_ts" &&
+      google_bigquery_table.curated["curated_message_events"].clustering == tolist(["project_id", "conversation_id", "msg_type", "sender_kind"])
+    )
+    error_message = "curated_message_events must be DAY-partitioned on event_ts and clustered by [project_id, conversation_id, msg_type, sender_kind]."
+  }
+
+  assert {
+    condition = (
+      google_bigquery_table.curated["curated_delivery_events"].time_partitioning[0].type == "DAY" &&
+      google_bigquery_table.curated["curated_delivery_events"].time_partitioning[0].field == "event_ts" &&
+      google_bigquery_table.curated["curated_delivery_events"].clustering == tolist(["project_id", "agent_id", "delivery_id", "outcome"])
+    )
+    error_message = "curated_delivery_events must be DAY-partitioned on event_ts and clustered by [project_id, agent_id, delivery_id, outcome]."
+  }
+
+  assert {
+    condition = (
+      google_bigquery_table.curated["curated_delivery_messages"].time_partitioning[0].type == "DAY" &&
+      google_bigquery_table.curated["curated_delivery_messages"].time_partitioning[0].field == "event_ts" &&
+      google_bigquery_table.curated["curated_delivery_messages"].clustering == tolist(["project_id", "message_id", "delivery_id", "agent_id"])
+    )
+    error_message = "curated_delivery_messages must be DAY-partitioned on event_ts and clustered by [project_id, message_id, delivery_id, agent_id]."
   }
 
   # --- Scheduled query config ---
@@ -290,15 +322,17 @@ run "curated_enabled_iam_grantees_and_least_privilege" {
     error_message = "DTS service agent must receive roles/iam.serviceAccountTokenCreator on the curation SA."
   }
 
-  # --- Table-level bigquery.dataViewer on all 4 raw_* tables (read-only) ---
+  # --- Table-level bigquery.dataViewer on all 6 raw_* tables (read-only) ---
   assert {
     condition = (
-      length(google_bigquery_table_iam_member.warehouse_curation_raw_viewer) == 4 &&
+      length(google_bigquery_table_iam_member.warehouse_curation_raw_viewer) == 6 &&
       toset(keys(google_bigquery_table_iam_member.warehouse_curation_raw_viewer)) == toset([
         "raw_usage_records",
         "raw_run_inventories",
         "raw_usage_events",
         "raw_lifecycle_events",
+        "raw_message_events",
+        "raw_delivery_events",
       ]) &&
       alltrue([
         for k, m in google_bigquery_table_iam_member.warehouse_curation_raw_viewer :
@@ -308,13 +342,13 @@ run "curated_enabled_iam_grantees_and_least_privilege" {
         m.member == "serviceAccount:${google_service_account.warehouse_curation[0].email}"
       ])
     )
-    error_message = "Curation SA must receive table-level roles/bigquery.dataViewer on all 4 raw_* tables."
+    error_message = "Curation SA must receive table-level roles/bigquery.dataViewer on all 6 raw_* tables."
   }
 
-  # --- Table-level bigquery.dataEditor ONLY on the 7 curated/state tables ---
+  # --- Table-level bigquery.dataEditor ONLY on the 10 curated/state tables ---
   assert {
     condition = (
-      length(google_bigquery_table_iam_member.warehouse_curation_curated_editor) == 7 &&
+      length(google_bigquery_table_iam_member.warehouse_curation_curated_editor) == 10 &&
       toset(keys(google_bigquery_table_iam_member.warehouse_curation_curated_editor)) == toset([
         "curated_usage_records",
         "run_release_active",
@@ -323,6 +357,9 @@ run "curated_enabled_iam_grantees_and_least_privilege" {
         "curated_lifecycle_events",
         "curation_watermarks",
         "curation_event_quarantine",
+        "curated_message_events",
+        "curated_delivery_events",
+        "curated_delivery_messages",
       ]) &&
       alltrue([
         for k, m in google_bigquery_table_iam_member.warehouse_curation_curated_editor :
@@ -332,7 +369,7 @@ run "curated_enabled_iam_grantees_and_least_privilege" {
         m.member == "serviceAccount:${google_service_account.warehouse_curation[0].email}"
       ])
     )
-    error_message = "Curation SA must receive table-level roles/bigquery.dataEditor only on the 7 curated/state tables."
+    error_message = "Curation SA must receive table-level roles/bigquery.dataEditor only on the 10 curated/state tables."
   }
 
   # --- Project bigquery.jobUser granted to curation SA ---

@@ -38,6 +38,11 @@ var p82cSQLTemplates = []string{
 	"usage_reconciliation.sql.tftpl",
 	"usage_by_run.sql.tftpl",
 	"usage_by_task.sql.tftpl",
+	"message_metadata.sql.tftpl",
+	"message_bookkeeping_events.sql.tftpl",
+	"delivery_attempts.sql.tftpl",
+	"delivery_outcomes.sql.tftpl",
+	"message_delivery_links.sql.tftpl",
 }
 
 func moduleSQLDir(t *testing.T) string {
@@ -116,6 +121,11 @@ func TestViewSQLTemplatesRenderAndReferenceKnownRelations(t *testing.T) {
 		"usage_reconciliation",
 		"usage_by_run",
 		"usage_by_task",
+		"message_metadata",
+		"message_bookkeeping_events",
+		"delivery_attempts",
+		"delivery_outcomes",
+		"message_delivery_links",
 	} {
 		knownRelations[view] = true
 	}
@@ -487,5 +497,96 @@ func TestCrossRunTrack2DeduplicationContract(t *testing.T) {
 		if strings.Contains(pricedSQL, forbidden) {
 			t.Errorf("usage_priced.sql.tftpl must not reference %s (would break 1-day event_ts partition pruning)", forbidden)
 		}
+	}
+}
+
+// TestPriority1MessageAndDeliveryViewContracts verifies the structural
+// invariants of the Priority 1 message and delivery analytical views:
+//   - message_metadata filters is_bookkeeping = FALSE and exposes event_ts
+//   - message_bookkeeping_events filters is_bookkeeping = TRUE and exposes event_ts
+//   - delivery_attempts exposes 1 row per (hub_id, event_id) with canonical_run_id
+//   - delivery_outcomes enforces deterministic precedence per (hub_id, delivery_id),
+//     exposes replay_only, has_outcome_conflict, original_latency_ms (NULL on replay),
+//     run_aliases, and exact half-open agent_dim_history join
+//   - message_delivery_links joins curated_delivery_messages to the winning
+//     (hub_id, event_id) of delivery_outcomes before projecting distinct links
+func TestPriority1MessageAndDeliveryViewContracts(t *testing.T) {
+	const (
+		projectID = "example-project"
+		datasetID = "example_dataset"
+	)
+	stripComments := regexp.MustCompile(`(?m)--.*$`)
+
+	cases := []struct {
+		tmpl     string
+		required []string
+	}{
+		{
+			tmpl: "message_metadata.sql.tftpl",
+			required: []string{
+				"curated_message_events",
+				"event_ts,",
+				"WHERE is_bookkeeping = FALSE",
+			},
+		},
+		{
+			tmpl: "message_bookkeeping_events.sql.tftpl",
+			required: []string{
+				"curated_message_events",
+				"event_ts,",
+				"WHERE is_bookkeeping = TRUE",
+			},
+		},
+		{
+			tmpl: "delivery_attempts.sql.tftpl",
+			required: []string{
+				"curated_delivery_events",
+				"run_aliases",
+				"d.event_ts,",
+				"AS canonical_run_id",
+			},
+		},
+		{
+			tmpl: "delivery_outcomes.sql.tftpl",
+			required: []string{
+				"curated_delivery_events",
+				"run_aliases",
+				"agent_dim_history",
+				"AS replay_only",
+				"AS has_outcome_conflict",
+				"IF(COALESCE(replayed, FALSE), CAST(NULL AS INT64), latency_ms) AS original_latency_ms",
+				"ORDER BY precedence_rank ASC, event_ts DESC, event_id DESC",
+				"d.event_ts >= adh.valid_from",
+				"(adh.valid_to IS NULL OR d.event_ts < adh.valid_to)",
+				"adh.harness_config AS effective_harness_config",
+				"adh.effective_template AS effective_template",
+				"adh.broker_id AS effective_broker_id",
+			},
+		},
+		{
+			tmpl: "message_delivery_links.sql.tftpl",
+			required: []string{
+				"delivery_outcomes",
+				"curated_delivery_messages",
+				"curated_message_events",
+				"ON dm.hub_id = d.hub_id",
+				"AND dm.event_id = d.event_id",
+				"AND dm.delivery_id = d.delivery_id",
+				"PARTITION BY dm.hub_id, dm.delivery_id, dm.message_id",
+				"wl.message_created_at,",
+				"wl.event_ts,",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.tmpl, func(t *testing.T) {
+			execSQL := stripComments.ReplaceAllString(renderViewTemplate(t, tc.tmpl, projectID, datasetID), "")
+			for _, needle := range tc.required {
+				if !strings.Contains(execSQL, needle) {
+					t.Errorf("%s missing required SQL clause %q", tc.tmpl, needle)
+				}
+			}
+		})
 	}
 }

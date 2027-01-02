@@ -38,6 +38,11 @@ locals {
     usage_reconciliation              = templatefile("${path.module}/sql/usage_reconciliation.sql.tftpl", local.warehouse_view_template_vars)
     usage_by_run                      = templatefile("${path.module}/sql/usage_by_run.sql.tftpl", local.warehouse_view_template_vars)
     usage_by_task                     = templatefile("${path.module}/sql/usage_by_task.sql.tftpl", local.warehouse_view_template_vars)
+    message_metadata                  = templatefile("${path.module}/sql/message_metadata.sql.tftpl", local.warehouse_view_template_vars)
+    message_bookkeeping_events        = templatefile("${path.module}/sql/message_bookkeeping_events.sql.tftpl", local.warehouse_view_template_vars)
+    delivery_attempts                 = templatefile("${path.module}/sql/delivery_attempts.sql.tftpl", local.warehouse_view_template_vars)
+    delivery_outcomes                 = templatefile("${path.module}/sql/delivery_outcomes.sql.tftpl", local.warehouse_view_template_vars)
+    message_delivery_links            = templatefile("${path.module}/sql/message_delivery_links.sql.tftpl", local.warehouse_view_template_vars)
   } : {}
 }
 
@@ -303,5 +308,111 @@ resource "google_bigquery_table" "view_usage_by_task" {
 
   depends_on = [
     google_bigquery_table.view_usage_by_run,
+  ]
+}
+
+# --- Priority 1 Message & Delivery analytical views ---
+
+resource "google_bigquery_table" "view_message_metadata" {
+  count = var.enable_warehouse ? 1 : 0
+
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
+  table_id            = "message_metadata"
+  description         = "Non-bookkeeping persisted message metadata (is_bookkeeping = FALSE) over curated_message_events with unmasked event_ts."
+  deletion_protection = false
+  labels              = var.labels
+
+  view {
+    query          = local.warehouse_view_sql["message_metadata"]
+    use_legacy_sql = false
+  }
+
+  depends_on = [
+    google_bigquery_table.curated,
+  ]
+}
+
+resource "google_bigquery_table" "view_message_bookkeeping_events" {
+  count = var.enable_warehouse ? 1 : 0
+
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
+  table_id            = "message_bookkeeping_events"
+  description         = "Bookkeeping message rows (is_bookkeeping = TRUE) over curated_message_events with unmasked event_ts."
+  deletion_protection = false
+  labels              = var.labels
+
+  view {
+    query          = local.warehouse_view_sql["message_bookkeeping_events"]
+    use_legacy_sql = false
+  }
+
+  depends_on = [
+    google_bigquery_table.curated,
+  ]
+}
+
+resource "google_bigquery_table" "view_delivery_attempts" {
+  count = var.enable_warehouse ? 1 : 0
+
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
+  table_id            = "delivery_attempts"
+  description         = "Per-attempt conduit delivery events (1 row per hub_id, event_id) over curated_delivery_events joined with run_aliases."
+  deletion_protection = false
+  labels              = var.labels
+
+  view {
+    query          = local.warehouse_view_sql["delivery_attempts"]
+    use_legacy_sql = false
+  }
+
+  depends_on = [
+    google_bigquery_table.curated,
+    google_bigquery_table.view_run_aliases,
+  ]
+}
+
+resource "google_bigquery_table" "view_delivery_outcomes" {
+  count = var.enable_warehouse ? 1 : 0
+
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
+  table_id            = "delivery_outcomes"
+  description         = "Canonical conduit delivery outcomes (strictly 1 row per hub_id, delivery_id) with deterministic precedence, replay_only, has_outcome_conflict, original_latency_ms, run_aliases, and half-open agent_dim_history."
+  deletion_protection = false
+  labels              = var.labels
+
+  view {
+    query          = local.warehouse_view_sql["delivery_outcomes"]
+    use_legacy_sql = false
+  }
+
+  depends_on = [
+    google_bigquery_table.curated,
+    google_bigquery_table.view_run_aliases,
+    google_bigquery_table.view_agent_dim_history,
+  ]
+}
+
+resource "google_bigquery_table" "view_message_delivery_links" {
+  count = var.enable_warehouse ? 1 : 0
+
+  project             = var.project_id
+  dataset_id          = google_bigquery_dataset.warehouse[0].dataset_id
+  table_id            = "message_delivery_links"
+  description         = "Canonical message-to-delivery mapping joining curated_delivery_messages to the winning (hub_id, event_id) of delivery_outcomes and curated_message_events."
+  deletion_protection = false
+  labels              = var.labels
+
+  view {
+    query          = local.warehouse_view_sql["message_delivery_links"]
+    use_legacy_sql = false
+  }
+
+  depends_on = [
+    google_bigquery_table.curated,
+    google_bigquery_table.view_delivery_outcomes,
   ]
 }

@@ -1,0 +1,190 @@
+[
+  {
+    "name": "schema_version",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "DeliveryExportRecordV1 schema version."
+  },
+  {
+    "name": "producer_build",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hub build commit SHA that exported this record."
+  },
+  {
+    "name": "hub_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hub identifier."
+  },
+  {
+    "name": "event_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Unique delivery attempt event UUID (deduplication key with hub_id)."
+  },
+  {
+    "name": "delivery_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Sanitized conduit flush delivery identifier."
+  },
+  {
+    "name": "event_ts",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "RFC3339Nano UTC completion timestamp (stored as STRING in raw; parsed in curated)."
+  },
+  {
+    "name": "source",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Producer discriminator (hub_conduit or hub_stale_sweep)."
+  },
+  {
+    "name": "project_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion project UUID."
+  },
+  {
+    "name": "agent_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion agent UUID."
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Agent run identifier (canonicalized via run_aliases in views)."
+  },
+  {
+    "name": "broker_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Runtime broker UUID (NULL on stale sweep when unavailable)."
+  },
+  {
+    "name": "harness_config",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Allowlisted harness config name or 'custom'."
+  },
+  {
+    "name": "harness_config_hash",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Deterministic per-hub HMAC pseudonym when harness_config is 'custom'."
+  },
+  {
+    "name": "op",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Conduit delivery operation (paste, interrupt_paste, submit_only, interrupt_submit, interrupt_only)."
+  },
+  {
+    "name": "http_status",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "HTTP status code returned to the broker."
+  },
+  {
+    "name": "stage",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Delivery stage reached (lock, ready, load_buffer, paste, submit, extra_submit, confirm, unknown)."
+  },
+  {
+    "name": "outcome",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Allowlisted delivery outcome (delivered, unconfirmed, partial, not_ready, busy, in_progress, not_reached, unknown, bound, in_flight, invalid, too_large)."
+  },
+  {
+    "name": "bind_verified",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "True when BindMessageDelivery succeeded or stale_sweep read committed bound rows."
+  },
+  {
+    "name": "reason",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hub-owned closed reason enum (no_session, not_advertised, hub_rejected, stale_delivering)."
+  },
+  {
+    "name": "ready_reason",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Sanitized ReadyDiag reason enum (never free-text detail)."
+  },
+  {
+    "name": "replayed",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "True when the Hub served a cached replay response for an already-settled delivery_id."
+  },
+  {
+    "name": "held",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether delivery was held for agent readiness."
+  },
+  {
+    "name": "latency_ms",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "End-to-end delivery latency in milliseconds (NULL on stale sweep/unknown; excluded from percentiles when replayed)."
+  },
+  {
+    "name": "message_count",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Count of verified bound messages in this delivery event (0 for interrupt_only or pre-bind failures)."
+  },
+  {
+    "name": "text_bytes",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "UTF-8 byte length of delivered text (NULL on stale sweep when unavailable)."
+  },
+  {
+    "name": "verified",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether in-container delivery confirmation succeeded."
+  },
+  {
+    "name": "verify",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Allowlisted verification method/signal (e.g. hook:model-start, busy; NULL when unavailable)."
+  },
+  {
+    "name": "attempts",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Number of in-container verification attempts."
+  },
+  {
+    "name": "message_links",
+    "type": "RECORD",
+    "mode": "REPEATED",
+    "description": "Verified bound messages carried by this delivery attempt (exploded into curated_delivery_messages).",
+    "fields": [
+      {
+        "name": "message_id",
+        "type": "STRING",
+        "mode": "NULLABLE",
+        "description": "Bound message UUID."
+      },
+      {
+        "name": "message_created_at",
+        "type": "STRING",
+        "mode": "NULLABLE",
+        "description": "RFC3339Nano UTC creation timestamp of the bound message (stored as STRING in raw; parsed to TIMESTAMP in curated_delivery_messages)."
+      }
+    ]
+  }
+]

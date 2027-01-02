@@ -31,6 +31,9 @@ var curatedSchemaFiles = map[string]bool{
 	"curated_lifecycle_events.json":  true,
 	"curation_watermarks.json":       true,
 	"curation_event_quarantine.json": true,
+	"curated_message_events.json":    true,
+	"curated_delivery_events.json":   true,
+	"curated_delivery_messages.json": true,
 }
 
 // referenceSchemaFiles are non-raw, non-curation-script native data tables
@@ -184,6 +187,55 @@ func TestCuratedSchemasStructureAndAlignment(t *testing.T) {
 			"run_changed_at": true,
 			"adopted_at":     true,
 		})
+	})
+
+	t.Run("raw_to_curated_message_events", func(t *testing.T) {
+		assertRawToCuratedPromotion(t, "raw_message_events.json", "curated_message_events.json", map[string]bool{
+			"event_ts": true,
+		})
+	})
+
+	t.Run("raw_to_curated_delivery_events", func(t *testing.T) {
+		assertRawToCuratedPromotion(t, "raw_delivery_events.json", "curated_delivery_events.json", map[string]bool{
+			"event_ts": true,
+		})
+	})
+
+	t.Run("curated_delivery_messages", func(t *testing.T) {
+		fields := loadSchema(t, filepath.Join(dir, "curated_delivery_messages.json"))
+		wantCols := map[string]string{
+			"hub_id":              "STRING",
+			"event_id":            "STRING",
+			"delivery_id":         "STRING",
+			"message_id":          "STRING",
+			"message_created_at":  "TIMESTAMP",
+			"event_ts":            "TIMESTAMP",
+			"project_id":          "STRING",
+			"agent_id":            "STRING",
+			"run_id":              "STRING",
+			"source":              "STRING",
+			"stage":               "STRING",
+			"outcome":             "STRING",
+			"replayed":            "BOOLEAN",
+			"verified":            "BOOLEAN",
+			"verify":              "STRING",
+			"attempts":            "INTEGER",
+			"latency_ms":          "INTEGER",
+			"batch_message_count": "INTEGER",
+		}
+		if len(fields) != len(wantCols) {
+			t.Fatalf("curated_delivery_messages.json has %d columns, want %d", len(fields), len(wantCols))
+		}
+		for _, f := range fields {
+			wt, ok := wantCols[f.Name]
+			if !ok {
+				t.Errorf("curated_delivery_messages.json: unexpected column %q", f.Name)
+				continue
+			}
+			if f.Type != wt {
+				t.Errorf("curated_delivery_messages.json: column %q has type %s, want %s", f.Name, f.Type, wt)
+			}
+		}
 	})
 
 	stateExpectations := map[string]map[string]string{
@@ -532,6 +584,12 @@ func TestCurateSQLSafetyInvariants(t *testing.T) {
 				"AND T.event_ts >= min_ue_event_ts",
 				"IF min_le_event_ts IS NOT NULL THEN",
 				"AND T.event_ts >= min_le_event_ts",
+				"IF min_me_event_ts IS NOT NULL THEN",
+				"AND T.event_ts >= min_me_event_ts",
+				"IF min_de_event_ts IS NOT NULL THEN",
+				"AND T.event_ts >= min_de_event_ts",
+				"IF min_dm_event_ts IS NOT NULL THEN",
+				"AND T.event_ts >= min_dm_event_ts",
 			},
 		},
 		{
@@ -560,7 +618,21 @@ func TestCurateSQLSafetyInvariants(t *testing.T) {
 				"TIMESTAMP_SUB(rec_watermark, INTERVAL overlap_hours HOUR)",
 				"TIMESTAMP_SUB(ue_watermark, INTERVAL overlap_hours HOUR)",
 				"TIMESTAMP_SUB(le_watermark, INTERVAL overlap_hours HOUR)",
+				"TIMESTAMP_SUB(me_watermark, INTERVAL overlap_hours HOUR)",
+				"TIMESTAMP_SUB(de_watermark, INTERVAL overlap_hours HOUR)",
 				"GREATEST(T.watermark_partition_time, S.watermark_partition_time)",
+			},
+		},
+		{
+			name: "delivery_messages_unnest_dedupe_and_quarantine",
+			required: []string{
+				"CREATE TEMP TABLE staged_message_events AS",
+				"CREATE TEMP TABLE staged_delivery_events AS",
+				"CREATE TEMP TABLE staged_delivery_messages AS",
+				"JOIN UNNEST(e.message_links) AS ml WITH OFFSET AS ml_offset",
+				"PARTITION BY e.hub_id, e.event_id, ml.message_id",
+				"'message_events' AS stream_name",
+				"'delivery_events' AS stream_name",
 			},
 		},
 	}

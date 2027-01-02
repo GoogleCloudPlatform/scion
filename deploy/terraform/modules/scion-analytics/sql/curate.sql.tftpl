@@ -51,14 +51,21 @@ DECLARE inv_watermark TIMESTAMP DEFAULT epoch_ts;
 DECLARE rec_watermark TIMESTAMP DEFAULT epoch_ts;
 DECLARE ue_watermark TIMESTAMP DEFAULT epoch_ts;
 DECLARE le_watermark TIMESTAMP DEFAULT epoch_ts;
+DECLARE me_watermark TIMESTAMP DEFAULT epoch_ts;
+DECLARE de_watermark TIMESTAMP DEFAULT epoch_ts;
 
 DECLARE max_inv_pt TIMESTAMP DEFAULT NULL;
 DECLARE max_rec_pt TIMESTAMP DEFAULT NULL;
 DECLARE max_ue_pt TIMESTAMP DEFAULT NULL;
 DECLARE max_le_pt TIMESTAMP DEFAULT NULL;
+DECLARE max_me_pt TIMESTAMP DEFAULT NULL;
+DECLARE max_de_pt TIMESTAMP DEFAULT NULL;
 
 DECLARE min_ue_event_ts TIMESTAMP DEFAULT NULL;
 DECLARE min_le_event_ts TIMESTAMP DEFAULT NULL;
+DECLARE min_me_event_ts TIMESTAMP DEFAULT NULL;
+DECLARE min_de_event_ts TIMESTAMP DEFAULT NULL;
+DECLARE min_dm_event_ts TIMESTAMP DEFAULT NULL;
 
 DECLARE min_eligible_inv_pt TIMESTAMP DEFAULT NULL;
 
@@ -127,6 +134,26 @@ SET le_watermark = COALESCE(
     SELECT watermark_partition_time
     FROM `${project_id}.${dataset_id}.curation_watermarks`
     WHERE hub_id = target_hub_id AND stream_name = 'raw_lifecycle_events'
+    LIMIT 1
+  ),
+  epoch_ts
+);
+
+SET me_watermark = COALESCE(
+  (
+    SELECT watermark_partition_time
+    FROM `${project_id}.${dataset_id}.curation_watermarks`
+    WHERE hub_id = target_hub_id AND stream_name = 'raw_message_events'
+    LIMIT 1
+  ),
+  epoch_ts
+);
+
+SET de_watermark = COALESCE(
+  (
+    SELECT watermark_partition_time
+    FROM `${project_id}.${dataset_id}.curation_watermarks`
+    WHERE hub_id = target_hub_id AND stream_name = 'raw_delivery_events'
     LIMIT 1
   ),
   epoch_ts
@@ -719,7 +746,153 @@ SET max_le_pt = (SELECT MAX(pt) FROM staged_lifecycle_events WHERE pt IS NOT NUL
 SET min_le_event_ts = (SELECT MIN(event_ts) FROM staged_lifecycle_events WHERE NOT ts_invalid);
 
 -- ============================================================================
--- Part 4: Atomic transactional apply across all curated and state tables
+-- Part 4: Message events — incremental dedupe on (hub_id, message_id)
+-- ============================================================================
+
+CREATE TEMP TABLE staged_message_events AS
+SELECT
+  schema_version,
+  producer_build,
+  COALESCE(hub_id, target_hub_id) AS hub_id,
+  message_id,
+  project_id,
+  conversation_id,
+  conversation_seq,
+  event_ts AS raw_event_ts,
+  parse_ts_micros(event_ts) AS event_ts,
+  (parse_ts_micros(event_ts) IS NULL) AS ts_invalid,
+  sender_kind,
+  sender_id,
+  recipient_kind,
+  recipient_id,
+  agent_id,
+  id_redacted,
+  msg_type,
+  channel,
+  is_bookkeeping,
+  urgent,
+  broadcasted,
+  chat_v2_origin,
+  fanout_copy,
+  fanout_primary_id,
+  reply_to_message_id,
+  source_conversation_id,
+  source_message_id,
+  sender_project_id,
+  recipient_project_id,
+  is_scheduled,
+  is_triggered,
+  is_delegated,
+  msg_bytes,
+  _PARTITIONTIME AS pt
+FROM `${project_id}.${dataset_id}.raw_message_events`
+WHERE (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(me_watermark, INTERVAL overlap_hours HOUR))
+  AND COALESCE(hub_id, target_hub_id) = target_hub_id
+  AND message_id IS NOT NULL
+  AND message_id != ''
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY COALESCE(hub_id, target_hub_id), message_id
+  ORDER BY _PARTITIONTIME ASC
+) = 1;
+
+SET max_me_pt = (SELECT MAX(pt) FROM staged_message_events WHERE pt IS NOT NULL);
+SET min_me_event_ts = (SELECT MIN(event_ts) FROM staged_message_events WHERE NOT ts_invalid);
+
+-- ============================================================================
+-- Part 5: Delivery events & message links — incremental dedupe + UNNEST
+-- ============================================================================
+
+CREATE TEMP TABLE staged_delivery_events AS
+SELECT
+  schema_version,
+  producer_build,
+  COALESCE(hub_id, target_hub_id) AS hub_id,
+  event_id,
+  delivery_id,
+  event_ts AS raw_event_ts,
+  parse_ts_micros(event_ts) AS event_ts,
+  (
+    parse_ts_micros(event_ts) IS NULL
+    OR EXISTS (
+      SELECT 1
+      FROM UNNEST(message_links) AS ml
+      WHERE ml.message_created_at IS NOT NULL
+        AND TRIM(ml.message_created_at) != ''
+        AND parse_ts_micros(ml.message_created_at) IS NULL
+    )
+  ) AS ts_invalid,
+  source,
+  project_id,
+  agent_id,
+  run_id,
+  broker_id,
+  harness_config,
+  harness_config_hash,
+  op,
+  http_status,
+  stage,
+  outcome,
+  bind_verified,
+  reason,
+  ready_reason,
+  replayed,
+  held,
+  latency_ms,
+  message_count,
+  text_bytes,
+  verified,
+  verify,
+  attempts,
+  message_links,
+  _PARTITIONTIME AS pt
+FROM `${project_id}.${dataset_id}.raw_delivery_events`
+WHERE (_PARTITIONTIME IS NULL OR _PARTITIONTIME >= TIMESTAMP_SUB(de_watermark, INTERVAL overlap_hours HOUR))
+  AND COALESCE(hub_id, target_hub_id) = target_hub_id
+  AND event_id IS NOT NULL
+  AND event_id != ''
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY COALESCE(hub_id, target_hub_id), event_id
+  ORDER BY _PARTITIONTIME ASC
+) = 1;
+
+CREATE TEMP TABLE staged_delivery_messages AS
+SELECT
+  e.hub_id,
+  e.event_id,
+  e.delivery_id,
+  ml.message_id,
+  parse_ts_micros(ml.message_created_at) AS message_created_at,
+  e.event_ts,
+  e.project_id,
+  e.agent_id,
+  e.run_id,
+  e.source,
+  e.stage,
+  e.outcome,
+  e.replayed,
+  e.verified,
+  e.verify,
+  e.attempts,
+  e.latency_ms,
+  e.message_count AS batch_message_count
+FROM staged_delivery_events AS e
+JOIN UNNEST(e.message_links) AS ml WITH OFFSET AS ml_offset
+WHERE NOT e.ts_invalid
+  AND e.delivery_id IS NOT NULL
+  AND e.delivery_id != ''
+  AND ml.message_id IS NOT NULL
+  AND ml.message_id != ''
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY e.hub_id, e.event_id, ml.message_id
+  ORDER BY ml_offset ASC
+) = 1;
+
+SET max_de_pt = (SELECT MAX(pt) FROM staged_delivery_events WHERE pt IS NOT NULL);
+SET min_de_event_ts = (SELECT MIN(event_ts) FROM staged_delivery_events WHERE NOT ts_invalid);
+SET min_dm_event_ts = (SELECT MIN(event_ts) FROM staged_delivery_messages);
+
+-- ============================================================================
+-- Part 6: Atomic transactional apply across all curated and state tables
 -- ============================================================================
 
 BEGIN
@@ -1033,9 +1206,11 @@ BEGIN
     );
   END IF;
 
-  -- 4c. Quarantine usage_events / lifecycle_events with unparseable timestamps.
+  -- 6c. Quarantine events with unparseable timestamps across all event streams.
   IF EXISTS (SELECT 1 FROM staged_usage_events WHERE ts_invalid)
-     OR EXISTS (SELECT 1 FROM staged_lifecycle_events WHERE ts_invalid) THEN
+     OR EXISTS (SELECT 1 FROM staged_lifecycle_events WHERE ts_invalid)
+     OR EXISTS (SELECT 1 FROM staged_message_events WHERE ts_invalid)
+     OR EXISTS (SELECT 1 FROM staged_delivery_events WHERE ts_invalid) THEN
     MERGE `${project_id}.${dataset_id}.curation_event_quarantine` AS T
     USING (
       SELECT
@@ -1054,6 +1229,24 @@ BEGIN
         'invalid_timestamp' AS reason,
         raw_event_ts
       FROM staged_lifecycle_events
+      WHERE ts_invalid
+      UNION ALL
+      SELECT
+        hub_id,
+        'message_events' AS stream_name,
+        message_id AS event_id,
+        'invalid_timestamp' AS reason,
+        raw_event_ts
+      FROM staged_message_events
+      WHERE ts_invalid
+      UNION ALL
+      SELECT
+        hub_id,
+        'delivery_events' AS stream_name,
+        event_id,
+        'invalid_timestamp' AS reason,
+        raw_event_ts
+      FROM staged_delivery_events
       WHERE ts_invalid
     ) AS S
     ON T.hub_id = S.hub_id
@@ -1336,7 +1529,274 @@ BEGIN
     );
   END IF;
 
-  -- 4f. Advance incremental watermarks monotonically (never move backwards).
+  -- 6f. Upsert deduplicated valid message_events into curated_message_events.
+  -- Skipped when no valid events were staged; partition-pruned via
+  -- T.event_ts >= min_me_event_ts.
+  IF min_me_event_ts IS NOT NULL THEN
+    MERGE `${project_id}.${dataset_id}.curated_message_events` AS T
+    USING (
+      SELECT
+        schema_version,
+        producer_build,
+        hub_id,
+        message_id,
+        project_id,
+        conversation_id,
+        conversation_seq,
+        event_ts,
+        sender_kind,
+        sender_id,
+        recipient_kind,
+        recipient_id,
+        agent_id,
+        id_redacted,
+        msg_type,
+        channel,
+        is_bookkeeping,
+        urgent,
+        broadcasted,
+        chat_v2_origin,
+        fanout_copy,
+        fanout_primary_id,
+        reply_to_message_id,
+        source_conversation_id,
+        source_message_id,
+        sender_project_id,
+        recipient_project_id,
+        is_scheduled,
+        is_triggered,
+        is_delegated,
+        msg_bytes
+      FROM staged_message_events
+      WHERE NOT ts_invalid
+    ) AS S
+    ON T.hub_id = S.hub_id
+      AND T.message_id = S.message_id
+      AND T.event_ts >= min_me_event_ts
+    WHEN NOT MATCHED BY TARGET THEN INSERT (
+      schema_version,
+      producer_build,
+      hub_id,
+      message_id,
+      project_id,
+      conversation_id,
+      conversation_seq,
+      event_ts,
+      sender_kind,
+      sender_id,
+      recipient_kind,
+      recipient_id,
+      agent_id,
+      id_redacted,
+      msg_type,
+      channel,
+      is_bookkeeping,
+      urgent,
+      broadcasted,
+      chat_v2_origin,
+      fanout_copy,
+      fanout_primary_id,
+      reply_to_message_id,
+      source_conversation_id,
+      source_message_id,
+      sender_project_id,
+      recipient_project_id,
+      is_scheduled,
+      is_triggered,
+      is_delegated,
+      msg_bytes
+    ) VALUES (
+      S.schema_version,
+      S.producer_build,
+      S.hub_id,
+      S.message_id,
+      S.project_id,
+      S.conversation_id,
+      S.conversation_seq,
+      S.event_ts,
+      S.sender_kind,
+      S.sender_id,
+      S.recipient_kind,
+      S.recipient_id,
+      S.agent_id,
+      S.id_redacted,
+      S.msg_type,
+      S.channel,
+      S.is_bookkeeping,
+      S.urgent,
+      S.broadcasted,
+      S.chat_v2_origin,
+      S.fanout_copy,
+      S.fanout_primary_id,
+      S.reply_to_message_id,
+      S.source_conversation_id,
+      S.source_message_id,
+      S.sender_project_id,
+      S.recipient_project_id,
+      S.is_scheduled,
+      S.is_triggered,
+      S.is_delegated,
+      S.msg_bytes
+    );
+  END IF;
+
+  -- 6g. Upsert deduplicated valid delivery_events into curated_delivery_events.
+  -- Skipped when no valid events were staged; partition-pruned via
+  -- T.event_ts >= min_de_event_ts.
+  IF min_de_event_ts IS NOT NULL THEN
+    MERGE `${project_id}.${dataset_id}.curated_delivery_events` AS T
+    USING (
+      SELECT
+        schema_version,
+        producer_build,
+        hub_id,
+        event_id,
+        delivery_id,
+        event_ts,
+        source,
+        project_id,
+        agent_id,
+        run_id,
+        broker_id,
+        harness_config,
+        harness_config_hash,
+        op,
+        http_status,
+        stage,
+        outcome,
+        bind_verified,
+        reason,
+        ready_reason,
+        replayed,
+        held,
+        latency_ms,
+        message_count,
+        text_bytes,
+        verified,
+        verify,
+        attempts,
+        message_links
+      FROM staged_delivery_events
+      WHERE NOT ts_invalid
+    ) AS S
+    ON T.hub_id = S.hub_id
+      AND T.event_id = S.event_id
+      AND T.event_ts >= min_de_event_ts
+    WHEN NOT MATCHED BY TARGET THEN INSERT (
+      schema_version,
+      producer_build,
+      hub_id,
+      event_id,
+      delivery_id,
+      event_ts,
+      source,
+      project_id,
+      agent_id,
+      run_id,
+      broker_id,
+      harness_config,
+      harness_config_hash,
+      op,
+      http_status,
+      stage,
+      outcome,
+      bind_verified,
+      reason,
+      ready_reason,
+      replayed,
+      held,
+      latency_ms,
+      message_count,
+      text_bytes,
+      verified,
+      verify,
+      attempts,
+      message_links
+    ) VALUES (
+      S.schema_version,
+      S.producer_build,
+      S.hub_id,
+      S.event_id,
+      S.delivery_id,
+      S.event_ts,
+      S.source,
+      S.project_id,
+      S.agent_id,
+      S.run_id,
+      S.broker_id,
+      S.harness_config,
+      S.harness_config_hash,
+      S.op,
+      S.http_status,
+      S.stage,
+      S.outcome,
+      S.bind_verified,
+      S.reason,
+      S.ready_reason,
+      S.replayed,
+      S.held,
+      S.latency_ms,
+      S.message_count,
+      S.text_bytes,
+      S.verified,
+      S.verify,
+      S.attempts,
+      S.message_links
+    );
+  END IF;
+
+  -- 6h. Upsert exploded message-to-delivery links into curated_delivery_messages.
+  -- Skipped when no links were staged; partition-pruned via
+  -- T.event_ts >= min_dm_event_ts.
+  IF min_dm_event_ts IS NOT NULL THEN
+    MERGE `${project_id}.${dataset_id}.curated_delivery_messages` AS T
+    USING staged_delivery_messages AS S
+    ON T.hub_id = S.hub_id
+      AND T.event_id = S.event_id
+      AND T.message_id = S.message_id
+      AND T.event_ts >= min_dm_event_ts
+    WHEN NOT MATCHED BY TARGET THEN INSERT (
+      hub_id,
+      event_id,
+      delivery_id,
+      message_id,
+      message_created_at,
+      event_ts,
+      project_id,
+      agent_id,
+      run_id,
+      source,
+      stage,
+      outcome,
+      replayed,
+      verified,
+      verify,
+      attempts,
+      latency_ms,
+      batch_message_count
+    ) VALUES (
+      S.hub_id,
+      S.event_id,
+      S.delivery_id,
+      S.message_id,
+      S.message_created_at,
+      S.event_ts,
+      S.project_id,
+      S.agent_id,
+      S.run_id,
+      S.source,
+      S.stage,
+      S.outcome,
+      S.replayed,
+      S.verified,
+      S.verify,
+      S.attempts,
+      S.latency_ms,
+      S.batch_message_count
+    );
+  END IF;
+
+  -- 6i. Advance incremental watermarks monotonically (never move backwards).
   -- Uses FROM UNNEST([...]) so the WHERE clause has an explicit FROM (required
   -- by GoogleSQL/ZetaSQL analysis).
   MERGE `${project_id}.${dataset_id}.curation_watermarks` AS T
@@ -1349,7 +1809,9 @@ BEGIN
       STRUCT('raw_run_inventories' AS stream_name, max_inv_pt AS watermark_partition_time),
       STRUCT('raw_usage_records' AS stream_name, max_rec_pt AS watermark_partition_time),
       STRUCT('raw_usage_events' AS stream_name, max_ue_pt AS watermark_partition_time),
-      STRUCT('raw_lifecycle_events' AS stream_name, max_le_pt AS watermark_partition_time)
+      STRUCT('raw_lifecycle_events' AS stream_name, max_le_pt AS watermark_partition_time),
+      STRUCT('raw_message_events' AS stream_name, max_me_pt AS watermark_partition_time),
+      STRUCT('raw_delivery_events' AS stream_name, max_de_pt AS watermark_partition_time)
     ]) AS entry
     WHERE entry.watermark_partition_time IS NOT NULL
   ) AS S
