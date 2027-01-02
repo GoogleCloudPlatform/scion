@@ -203,8 +203,15 @@ func TestServer_UserTokenSurvivesRestart(t *testing.T) {
 
 	key1 := srv1.userTokenService.config.SigningKey
 
-	// Close the store and reopen from the same file (simulates process restart)
-	_ = s.Close()
+	// Shut down srv1 and wait for its startup sweep before closing and
+	// reopening the SQLite file (simulates a clean process restart).
+	waitUserScopedDataSweep(t, srv1)
+	if err := srv1.Shutdown(context.Background()); err != nil {
+		t.Fatalf("srv1.Shutdown() failed: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("failed to close test store: %v", err)
+	}
 	s2, err := newTestStore(t, dbPath)
 	if err != nil {
 		t.Fatalf("failed to reopen test store: %v", err)
@@ -215,6 +222,7 @@ func TestServer_UserTokenSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() failed: %v", err)
 	}
+	waitUserScopedDataSweep(t, srv2)
 	if srv2.userTokenService == nil {
 		t.Fatal("userTokenService not initialized on srv2")
 	}
