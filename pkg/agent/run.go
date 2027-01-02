@@ -1684,6 +1684,15 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 	egressPlaceholders := runtime.RuntimeEgressPlaceholderEnv(m.Runtime)
 	sanitizeEgressPlaceholderSecrets(&opts, authEnvOverlay, authMeta, egressPlaceholders)
 
+	// Snapshot the caller's explicit HarnessAuth before auto-detection
+	// updates opts.HarnessAuth for reporting. Only an explicit selection is
+	// persisted to scion-agent.json so auto-detected auth re-resolves live
+	// on later starts/resumes (ptone/scion#12337).
+	explicitHarnessAuth := opts.HarnessAuth
+	if harness.IsHarnessImplementationName(explicitHarnessAuth) {
+		explicitHarnessAuth = ""
+	}
+
 	// Agents created in no-auth mode persist auth_selectedType "none". The
 	// start, restart, resume and wake paths may reach here without NoAuth
 	// set, so treat "none" as a request for no-auth mode instead of an auth
@@ -1718,7 +1727,16 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			auth.SelectedType = opts.HarnessAuth
 		}
 		// Auto-detect an auth type when nothing explicit selected one yet.
-		autoDetectAuthSelectedType(&auth, authMeta, &opts)
+		// Outside broker mode (local restarts without Hub live env/secret
+		// re-resolution), include restored recorded secrets so auto-detect
+		// agrees with the credentials restaged for the container provisioner.
+		// In broker mode the Hub delivers the current live credentials on
+		// every start/resume, so removed credentials must not linger.
+		var autoDetectRestored []string
+		if !opts.BrokerMode {
+			autoDetectRestored = restoredSecrets
+		}
+		autoDetectAuthSelectedTypeWithRestored(&auth, authMeta, &opts, autoDetectRestored)
 		// Supply runtime-configured egress credential placeholders for the
 		// selected auth method (or zero-secret api-key auto-detect) without
 		// overriding real non-API-key credentials such as vertex-ai or oauth.
@@ -2163,17 +2181,19 @@ authDone:
 		opts.Env["SCION_NETWORK_MODE"] = networkMode
 	}
 
-	// Persist harness auth override to scion-agent.json so sciontool inside the container sees it.
-	// The actual auth resolution override is applied earlier in the auth gathering block.
+	// Persist an explicit harness auth override to scion-agent.json.
+	// Auto-detected auth (which populates opts.HarnessAuth for reporting only)
+	// is deliberately NOT written here so later starts/resumes re-resolve auth
+	// live when credentials change (ptone/scion#12337).
 	//
-	// When opts.HarnessAuth is empty but finalScionCfg carries a corrupted
+	// When explicitHarnessAuth is empty but finalScionCfg carries a corrupted
 	// auth_selectedType (harness implementation name from a prior bug), clear
 	// it and rewrite the file to break the self-perpetuating corruption cycle.
-	if opts.HarnessAuth != "" {
+	if explicitHarnessAuth != "" {
 		if finalScionCfg == nil {
 			finalScionCfg = &api.ScionConfig{}
 		}
-		finalScionCfg.AuthSelectedType = opts.HarnessAuth
+		finalScionCfg.AuthSelectedType = explicitHarnessAuth
 		cfgData, marshalErr := json.MarshalIndent(withOwnEnv(withLimits(withEnvironment(persistableAgentConfig(finalScionCfg, agentOwnTelemetry), ownEnv), ownLimits), ownEnvVars), "", "  ")
 		if marshalErr != nil {
 			return nil, fmt.Errorf("failed to marshal agent config: %w", marshalErr)
@@ -5614,6 +5634,10 @@ func isNoAuthSelection(harnessAuth string, cfg *api.ScionConfig) bool {
 // runtimebroker -> agent package boundary (pkg/runtimebroker/start_context.go
 // sets it for assign, block, and passthrough alike).
 func autoDetectAuthSelectedType(auth *api.AuthConfig, authMeta *config.HarnessAuthMetadata, opts *api.StartOptions) {
+	autoDetectAuthSelectedTypeWithRestored(auth, authMeta, opts, nil)
+}
+
+func autoDetectAuthSelectedTypeWithRestored(auth *api.AuthConfig, authMeta *config.HarnessAuthMetadata, opts *api.StartOptions, restoredSecrets []string) {
 	if auth.SelectedType != "" || authMeta == nil {
 		return
 	}
@@ -5640,6 +5664,11 @@ func autoDetectAuthSelectedType(auth *api.AuthConfig, authMeta *config.HarnessAu
 			if target != "" {
 				envKeys[target] = struct{}{}
 			}
+		}
+	}
+	for _, name := range restoredSecrets {
+		if name != "" {
+			envKeys[name] = struct{}{}
 		}
 	}
 

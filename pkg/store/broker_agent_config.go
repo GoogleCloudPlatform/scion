@@ -63,6 +63,12 @@ func ApplyBrokerAgentConfig(a *Agent, c BrokerAgentConfig) {
 				a.AppliedConfig.HarnessConfig = c.HarnessConfig
 			}
 		}
+		// AppliedConfig.HarnessAuth records what the broker actually resolved,
+		// for display. It never feeds a later dispatch's top-tier HarnessAuth
+		// (the hub's explicitDispatchHarnessAuth reads the explicit inputs and
+		// configured defaults instead), so recording it does not pin
+		// auto-detected auth across later starts or reprovisions
+		// (ptone/scion#12337).
 		if c.HarnessAuth != "" {
 			a.AppliedConfig.HarnessAuth = c.HarnessAuth
 		}

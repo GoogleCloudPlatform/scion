@@ -628,3 +628,187 @@ profiles:
 		})
 	}
 }
+
+// TestStartBrokerMode_AutoDetectedAuthReResolvesOnResume proves that when an
+// agent is created with no explicit HarnessAuth, the broker-auto-detected auth
+// type is reported on AgentInfo for display but NOT written into
+// scion-agent.json's auth_selectedType. Removing the original API key and
+// assigning a GCP service account before resuming therefore re-resolves auth
+// live to vertex-ai instead of staying pinned to api-key (ptone/scion#12337).
+func TestStartBrokerMode_AutoDetectedAuthReResolvesOnResume(t *testing.T) {
+	const harnessYAML = `harness: autodetect-resume-test
+user: scion
+image: test-image:latest
+provisioner:
+  type: container-script
+  command: ["python3", "provision.py"]
+auth:
+  default_type: api-key
+  autodetect:
+    env:
+      TEST_API_KEY: api-key
+    files:
+      gcloud-adc: vertex-ai
+  types:
+    api-key:
+      required_env:
+        - any_of: ["TEST_API_KEY"]
+    vertex-ai:
+      required_env:
+        - any_of: ["GOOGLE_CLOUD_PROJECT"]
+      required_files:
+        - name: gcloud-adc
+          target_suffix: "/.config/gcloud/application_default_credentials.json"
+          skipped_when_gcp_service_account_assigned: true
+`
+	setup := func(t *testing.T) (string, Manager, *runtime.RunConfig) {
+		t.Helper()
+		tmpDir := t.TempDir()
+		t.Chdir(tmpDir)
+		t.Setenv("HOME", tmpDir)
+
+		globalScionDir := filepath.Join(tmpDir, ".scion")
+		hcDir := filepath.Join(globalScionDir, "harness-configs", "autodetect-resume-test")
+		if err := os.MkdirAll(hcDir, 0755); err != nil {
+			t.Fatalf("mkdir harness-config dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(hcDir, "config.yaml"), []byte(harnessYAML), 0644); err != nil {
+			t.Fatalf("write harness-config config.yaml: %v", err)
+		}
+		tplDir := filepath.Join(globalScionDir, "templates", "default")
+		if err := os.MkdirAll(tplDir, 0755); err != nil {
+			t.Fatalf("mkdir template dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(tplDir, "scion-agent.json"), []byte(`{"default_harness_config": "autodetect-resume-test"}`), 0644); err != nil {
+			t.Fatalf("write template scion-agent.json: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(globalScionDir, "settings.yaml"), []byte("schema_version: \"1\"\nactive_profile: local\nprofiles:\n  local:\n    runtime: docker\n"), 0644); err != nil {
+			t.Fatalf("write global settings.yaml: %v", err)
+		}
+		projectScionDir := filepath.Join(tmpDir, "project", ".scion")
+		if err := os.MkdirAll(projectScionDir, 0755); err != nil {
+			t.Fatalf("mkdir project .scion dir: %v", err)
+		}
+
+		var captured runtime.RunConfig
+		mockRT := &runtime.MockRuntime{
+			ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
+				return []api.AgentInfo{}, nil
+			},
+			RunFunc: func(ctx context.Context, cfg runtime.RunConfig) (string, error) {
+				captured = cfg
+				return "mock-id", nil
+			},
+		}
+		return projectScionDir, NewManager(mockRT), &captured
+	}
+
+	t.Run("auto-detected api-key re-resolves to vertex-ai on resume", func(t *testing.T) {
+		projectScionDir, mgr, captured := setup(t)
+
+		// 1. Create with no explicit HarnessAuth while a user-scope API key is present.
+		info, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:        "resume-agent",
+			ProjectPath: projectScionDir,
+			BrokerMode:  true,
+			Env:         map[string]string{"TEST_API_KEY": "sk-user-key"},
+		})
+		if err != nil {
+			t.Fatalf("create Start failed: %v", err)
+		}
+		if info.HarnessAuth != "api-key" {
+			t.Fatalf("create AgentInfo.HarnessAuth = %q, want %q", info.HarnessAuth, "api-key")
+		}
+		if got := captured.ResolvedAuth.EnvVars["SCION_HARNESS_SELECTED_AUTH"]; got != "api-key" {
+			t.Fatalf("create SCION_HARNESS_SELECTED_AUTH = %q, want %q", got, "api-key")
+		}
+
+		// scion-agent.json must NOT pin the auto-detected auth type.
+		raw, err := os.ReadFile(filepath.Join(projectScionDir, "agents", "resume-agent", "scion-agent.json"))
+		if err != nil {
+			t.Fatalf("read scion-agent.json: %v", err)
+		}
+		var persisted api.ScionConfig
+		if err := json.Unmarshal(raw, &persisted); err != nil {
+			t.Fatalf("unmarshal scion-agent.json: %v", err)
+		}
+		if persisted.AuthSelectedType != "" {
+			t.Errorf("scion-agent.json auth_selectedType = %q after auto-detect, want empty (must not pin)", persisted.AuthSelectedType)
+		}
+
+		// 2. Remove the API key and assign a GCP service account, then resume.
+		info, err = mgr.Start(context.Background(), api.StartOptions{
+			Name:        "resume-agent",
+			ProjectPath: projectScionDir,
+			BrokerMode:  true,
+			Resume:      true,
+			Env: map[string]string{
+				"SCION_METADATA_MODE":   "assign",
+				"GOOGLE_CLOUD_PROJECT":  "my-gcp-project",
+				"GOOGLE_CLOUD_LOCATION": "global",
+			},
+		})
+		if err != nil {
+			t.Fatalf("resume Start failed: %v", err)
+		}
+		if info.HarnessAuth != "vertex-ai" {
+			t.Errorf("resume AgentInfo.HarnessAuth = %q, want %q", info.HarnessAuth, "vertex-ai")
+		}
+		if got := captured.ResolvedAuth.EnvVars["SCION_HARNESS_SELECTED_AUTH"]; got != "vertex-ai" {
+			t.Errorf("resume SCION_HARNESS_SELECTED_AUTH = %q, want %q", got, "vertex-ai")
+		}
+	})
+
+	t.Run("explicit HarnessAuth still pins in scion-agent.json across resume", func(t *testing.T) {
+		projectScionDir, mgr, captured := setup(t)
+
+		info, err := mgr.Start(context.Background(), api.StartOptions{
+			Name:        "pinned-agent",
+			ProjectPath: projectScionDir,
+			BrokerMode:  true,
+			HarnessAuth: "api-key",
+			Env:         map[string]string{"TEST_API_KEY": "sk-user-key"},
+		})
+		if err != nil {
+			t.Fatalf("create Start failed: %v", err)
+		}
+		if info.HarnessAuth != "api-key" {
+			t.Fatalf("create AgentInfo.HarnessAuth = %q, want %q", info.HarnessAuth, "api-key")
+		}
+
+		raw, err := os.ReadFile(filepath.Join(projectScionDir, "agents", "pinned-agent", "scion-agent.json"))
+		if err != nil {
+			t.Fatalf("read scion-agent.json: %v", err)
+		}
+		var persisted api.ScionConfig
+		if err := json.Unmarshal(raw, &persisted); err != nil {
+			t.Fatalf("unmarshal scion-agent.json: %v", err)
+		}
+		if persisted.AuthSelectedType != "api-key" {
+			t.Errorf("scion-agent.json auth_selectedType = %q after explicit HarnessAuth, want %q", persisted.AuthSelectedType, "api-key")
+		}
+
+		// Resume with both API key and GCP SA: explicit pin stays api-key.
+		info, err = mgr.Start(context.Background(), api.StartOptions{
+			Name:        "pinned-agent",
+			ProjectPath: projectScionDir,
+			BrokerMode:  true,
+			Resume:      true,
+			Env: map[string]string{
+				"TEST_API_KEY":          "sk-user-key",
+				"SCION_METADATA_MODE":   "assign",
+				"GOOGLE_CLOUD_PROJECT":  "my-gcp-project",
+				"GOOGLE_CLOUD_LOCATION": "global",
+			},
+		})
+		if err != nil {
+			t.Fatalf("resume Start failed: %v", err)
+		}
+		if info.HarnessAuth != "api-key" {
+			t.Errorf("resume AgentInfo.HarnessAuth = %q, want %q", info.HarnessAuth, "api-key")
+		}
+		if got := captured.ResolvedAuth.EnvVars["SCION_HARNESS_SELECTED_AUTH"]; got != "api-key" {
+			t.Errorf("resume SCION_HARNESS_SELECTED_AUTH = %q, want %q", got, "api-key")
+		}
+	})
+}

@@ -1378,11 +1378,16 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		// broker's top tier); a template-derived AppliedConfig.Image does
 		// not — see explicitDispatchImage (ptone/scion#1799).
 		image := d.dispatchImageForBrokerWithDigests(agent, imageTag, imageDigests)
+		// Only an explicit or configured-default auth method travels as
+		// Config.HarnessAuth (the broker's top tier); a broker-auto-detected
+		// AppliedConfig.HarnessAuth is display-only — see
+		// explicitDispatchHarnessAuth (ptone/scion#12337).
+		harnessAuth := explicitDispatchHarnessAuth(agent.AppliedConfig, projectInfo.defaultHarnessAuth, d.hubAgentDefaults().DefaultHarnessAuth)
 		req.Config = &RemoteAgentConfig{
 			Template:                  agent.Template,
 			Image:                     image,
 			HarnessConfig:             agent.AppliedConfig.HarnessConfig,
-			HarnessAuth:               agent.AppliedConfig.HarnessAuth,
+			HarnessAuth:               harnessAuth,
 			Task:                      agent.AppliedConfig.Task,
 			Workspace:                 workspace,
 			Profile:                   agent.AppliedConfig.Profile,
@@ -1921,6 +1926,9 @@ type projectDispatchInfo struct {
 	// gitIdentity is the project's structured git commit attribution config
 	// (ptone/scion#8832); nil when unset.
 	gitIdentity *store.GitIdentityConfig
+	// defaultHarnessAuth is the project's projectSettingDefaultHarnessAuth
+	// annotation, if configured.
+	defaultHarnessAuth string
 }
 
 // resolveDispatchProjectInfo resolves the project facts a dispatch carries.
@@ -1958,6 +1966,7 @@ func (d *HTTPAgentDispatcher) resolveDispatchProjectInfo(ctx context.Context, ag
 	info.projectID = project.ID
 	info.gitRemote = project.GitRemote
 	info.gitIdentity = project.GitIdentity
+	info.defaultHarnessAuth = project.Annotations[projectSettingDefaultHarnessAuth]
 
 	// First check if the broker has a registered local path for this project.
 	localPath := ""
