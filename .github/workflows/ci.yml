@@ -403,6 +403,11 @@ jobs:
       - name: Test the pkg/hub shard skip summary
         run: make hubshard-skip-summary-selftest
 
+      # End-to-end selftest of hack/hubshard/shard.sh (-run, --keep-binary,
+      # postgres shard filtering, hubshard.sh -locate) on a tiny temp module.
+      - name: Test the pkg/hub shard runner
+        run: make hubshard-shard-run-selftest
+
       # Fast-test shard manifest parity and self-tests (ptone/scion#10301).
       - name: Check fast-test shard parity
         run: |
