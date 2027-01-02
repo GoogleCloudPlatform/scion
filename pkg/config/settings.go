@@ -313,6 +313,7 @@ func UpdateSetting(projectPath string, key string, value string, global bool) er
 	if err := ValidateSettingValue(key, value); err != nil {
 		return err
 	}
+	value = canonicalSettingValue(key, value)
 	var dir string
 	if global {
 		globalDir, err := GetGlobalDir()
@@ -393,6 +394,7 @@ func UpdateSettingInDir(dir string, key string, value string) error {
 	if err := ValidateSettingValue(key, value); err != nil {
 		return err
 	}
+	value = canonicalSettingValue(key, value)
 	lock, err := LockSettingsDir(dir)
 	if err != nil {
 		return err

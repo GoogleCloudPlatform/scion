@@ -1549,7 +1549,9 @@ at the project layer, any key under a top-level key that is not read from projec
 A key that `config set` can write to the global settings gets a hint to use `--global`; any
 other key under those top-level keys is refused as an unknown key at both layers. The error names the key
 and does not include the value. After a successful write, the value of a
-credential-like key (for example `hub.brokerToken`) is shown masked. `cli.mode`
+credential-like key (for example `hub.brokerToken`) is shown masked. A boolean
+setting accepts `true`/`false`, `t`/`f`, `1`/`0`, `yes`/`no`, `y`/`n` and `on`/`off` in any
+case, the file gets `true` or `false`, and other text is refused. `cli.mode`
 accepts `human` or `agent`. Agent mode removes the `config` commands, so after
 `scion config set cli.mode agent` the way back is
 `SCION_CLI_MODE=human scion config unset [--global] cli.mode` (or removing `mode` from

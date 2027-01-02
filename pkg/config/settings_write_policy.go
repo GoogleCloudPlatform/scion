@@ -17,9 +17,11 @@ package config
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
+	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
 
 // ErrSettingNotWritable is matched (errors.Is) by every error that
@@ -132,8 +134,14 @@ func IsSecretSettingKey(key string) bool {
 
 // ValidateSettingValue rejects a value a setting does not accept, before any
 // settings file is read or written. An empty value (which clears the key) is
-// always accepted.
+// always accepted, except for a boolean key, which takes the spellings of
+// util.ParseBool only.
 func ValidateSettingValue(key, value string) error {
+	if versionedSettingKeys[key].isBool {
+		if _, ok := util.ParseBool(value); !ok {
+			return fmt.Errorf("%s %q: must be true or false", key, value)
+		}
+	}
 	if value == "" {
 		return nil
 	}
@@ -169,4 +177,16 @@ func ValidateSettingValue(key, value string) error {
 		return ValidateCLIUpdatePin(value)
 	}
 	return nil
+}
+
+// canonicalSettingValue returns a value ValidateSettingValue accepted in the
+// form the settings writers read: "true" or "false" for a boolean key, and the
+// value itself for any other key.
+func canonicalSettingValue(key, value string) string {
+	if versionedSettingKeys[key].isBool {
+		if b, ok := util.ParseBool(value); ok {
+			return strconv.FormatBool(b)
+		}
+	}
+	return value
 }
