@@ -125,6 +125,11 @@ the bundle's own files. Remote images are not loaded, so include them in
 the bundle; publishing warns when an HTML entry references them. See "HTML
 artifacts" in the artifacts reference.
 
+For inline element reviews on HTML artifacts, bundle scion-review-helper.js
+(with optional scion-review.json) from the html-review/ starter kit in the
+scion-artifacts skill, or discover starter packs with
+"scion artifact build-pack list".
+
 With --key, publishing again under the same key adds a new version to the
 same artifact instead of creating another one. Files unchanged since the
 current version are not uploaded again. --note describes the version.
@@ -432,6 +437,8 @@ func publishArtifactWith(ctx context.Context, svc hubclient.ArtifactService, out
 	for _, w := range resp.Warnings {
 		_, _ = fmt.Fprintf(warn, "warning: %s\n", w)
 	}
+	baseName := filepath.Base(filePath)
+	maybeWriteHTMLReviewHint(warn, baseName, []string{baseName}, false)
 	return nil
 }
 

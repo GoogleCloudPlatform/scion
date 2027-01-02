@@ -150,6 +150,13 @@ func publishToArtifact(ctx context.Context, svc hubclient.ArtifactService, out, 
 	for _, w := range resp.Warnings {
 		_, _ = fmt.Fprintf(errOut, "warning: %s\n", w)
 	}
+	if kind == artifacts.VersionKindPublish {
+		manifestPaths := make([]string, len(req.Files))
+		for i, f := range req.Files {
+			manifestPaths[i] = f.Path
+		}
+		maybeWriteHTMLReviewHint(errOut, req.Entry, manifestPaths, opts.App)
+	}
 	if kind == artifacts.VersionKindReview {
 		_, _ = fmt.Fprintf(out, "%s  (v%d, review)\n", artifacts.FormatRef(id, 0), pend.Version.Seq)
 	} else {
