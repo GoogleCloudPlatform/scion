@@ -45,6 +45,10 @@ import (
 
 const envCaptureChild = "GUESTWATCH_CAPTURE_CHILD"
 
+// envReadyStub switches the capture child into a readiness-only stub used to
+// exercise startCaptureCmd's failure paths.
+const envReadyStub = "GUESTWATCH_CAPTURE_READY_STUB"
+
 func TestMain(m *testing.M) {
 	if os.Getenv(envCaptureChild) == "1" {
 		runCaptureChild()
@@ -56,6 +60,10 @@ func TestMain(m *testing.M) {
 // runCaptureChild is the self-exec Linux child process that owns a real Unix
 // stream capture listener and speaks minimal RFB 3.8.
 func runCaptureChild() {
+	if mode := os.Getenv(envReadyStub); mode != "" {
+		runReadyStubChild(mode)
+		return
+	}
 	sockPath := os.Getenv("GUESTWATCH_CAPTURE_SOCK")
 	modeVal, err := strconv.ParseUint(os.Getenv("GUESTWATCH_CAPTURE_MODE"), 8, 32)
 	if err != nil {
@@ -204,6 +212,110 @@ func makeGenDir(t *testing.T, root, name string, perm os.FileMode) string {
 	return dir
 }
 
+// Fixed readiness failure categories reported by startCaptureCmd.
+var (
+	errReadyEOF       = errors.New("capture child: early EOF before READY")
+	errReadyMalformed = errors.New("capture child: malformed readiness line")
+	errReadyTimeout   = errors.New("capture child: READY timeout")
+)
+
+const (
+	readyBound     = 5 * time.Second
+	maxStderrBytes = 4 << 10
+)
+
+// headBuffer keeps the first maxStderrBytes written to it and discards the
+// rest. It is unlocked: read it only after cmd.Wait has returned.
+type headBuffer struct{ b []byte }
+
+func (h *headBuffer) Write(p []byte) (int, error) {
+	h.b = append(h.b, p[:min(len(p), maxStderrBytes-len(h.b))]...)
+	return len(p), nil
+}
+
+type startedCmd struct {
+	stdin   io.WriteCloser
+	pid     int           // reported by the READY line
+	scanned chan struct{} // closed when the readiness scanner has returned
+	exitCh  chan struct{} // closed when cmd.Wait, the sole waiter, has returned
+}
+
+// startCaptureCmd starts cmd and waits for its "READY <pid>" line on stdout
+// until deadline fires. A non-nil tap also receives the child's stderr.
+//
+// cmd.Wait starts only after the scanner is joined, because Wait closes the
+// stdout pipe. On a readiness failure the child is killed and reaped before
+// returning, and only then is its stderr read into the error.
+func startCaptureCmd(cmd *exec.Cmd, deadline <-chan time.Time, tap io.Writer) (*startedCmd, error) {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("stdout pipe: %w", err)
+	}
+	stderr := &headBuffer{}
+	cmd.Stderr = stderr
+	if tap != nil {
+		cmd.Stderr = io.MultiWriter(stderr, tap)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start capture child: %w", err)
+	}
+	sc := &startedCmd{stdin: stdin, scanned: make(chan struct{}), exitCh: make(chan struct{})}
+
+	// pid and scanErr are owned by the scanner until scanned is closed.
+	var pid int
+	var scanErr error
+	go func() {
+		defer close(sc.scanned)
+		pid, scanErr = scanReady(stdout)
+	}()
+
+	select {
+	case <-sc.scanned:
+	case <-deadline:
+		_ = cmd.Process.Kill()
+		_ = stdout.Close() // unblocks the scanner even if the pipe stays open
+		<-sc.scanned
+		scanErr = errReadyTimeout
+	}
+	if scanErr != nil {
+		_ = cmd.Process.Kill()
+	}
+	go func() {
+		_ = cmd.Wait()
+		close(sc.exitCh)
+	}()
+	if scanErr != nil {
+		<-sc.exitCh
+		return sc, fmt.Errorf("%w (stderr=%q)", scanErr, stderr.b)
+	}
+	sc.pid = pid
+	return sc, nil
+}
+
+// scanReady parses the readiness line. Its errors are fixed categories.
+func scanReady(r io.Reader) (int, error) {
+	s := bufio.NewScanner(r)
+	if !s.Scan() {
+		if errors.Is(s.Err(), bufio.ErrTooLong) {
+			return 0, errReadyMalformed
+		}
+		return 0, errReadyEOF
+	}
+	pidStr, ok := strings.CutPrefix(s.Text(), "READY ")
+	if !ok {
+		return 0, errReadyMalformed
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(pidStr))
+	if err != nil {
+		return 0, errReadyMalformed
+	}
+	return pid, nil
+}
+
 func spawnCaptureChild(t *testing.T, sockPath string, sockPerm os.FileMode, marker byte) *captureChild {
 	t.Helper()
 	exe, err := os.Executable()
@@ -217,77 +329,165 @@ func spawnCaptureChild(t *testing.T, sockPath string, sockPerm os.FileMode, mark
 		fmt.Sprintf("GUESTWATCH_CAPTURE_MODE=%o", sockPerm),
 		fmt.Sprintf("GUESTWATCH_CAPTURE_MARKER=%02x", marker),
 	)
-	stdin, err := cmd.StdinPipe()
+	sc, err := startCaptureCmd(cmd, time.After(readyBound), nil)
 	if err != nil {
-		t.Fatalf("stdin pipe: %v", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("stdout pipe: %v", err)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start capture child: %v", err)
-	}
-	exitCh := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(exitCh)
-	}()
-
-	readyCh := make(chan int, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		sc := bufio.NewScanner(stdout)
-		if !sc.Scan() {
-			errCh <- fmt.Errorf("child exited before READY (stderr=%q)", stderr.String())
-			return
-		}
-		line := sc.Text()
-		pidStr, ok := strings.CutPrefix(line, "READY ")
-		if !ok {
-			errCh <- fmt.Errorf("unexpected child line %q (stderr=%q)", line, stderr.String())
-			return
-		}
-		pid, perr := strconv.Atoi(strings.TrimSpace(pidStr))
-		if perr != nil {
-			errCh <- perr
-			return
-		}
-		readyCh <- pid
-	}()
-
-	var pid int
-	select {
-	case pid = <-readyCh:
-	case rerr := <-errCh:
-		_ = cmd.Process.Kill()
-		<-exitCh
-		t.Fatalf("capture child startup: %v", rerr)
-	case <-time.After(5 * time.Second):
-		_ = cmd.Process.Kill()
-		<-exitCh
-		t.Fatalf("capture child READY timeout (stderr=%q)", stderr.String())
-	}
-
-	if pid == os.Getpid() {
-		t.Fatalf("capture child pid %d equals test pid", pid)
+		t.Fatalf("capture child startup: %v", err)
 	}
 
 	ch := &captureChild{
 		cmd:    cmd,
-		stdin:  stdin,
-		pid:    pid,
+		stdin:  sc.stdin,
+		pid:    sc.pid,
 		uid:    uint32(os.Geteuid()),
 		sock:   sockPath,
-		exitCh: exitCh,
+		exitCh: sc.exitCh,
 	}
 	t.Cleanup(func() {
 		ch.kill()
 	})
+	if ch.pid == os.Getpid() {
+		t.Fatalf("capture child pid %d equals test pid", ch.pid)
+	}
 	return ch
+}
+
+// runReadyStubChild drives one readiness ordering. Modes that stay alive block
+// on stdin, or write stderr, until the parent kills them.
+func runReadyStubChild(mode string) {
+	// More than maxStderrBytes, to exercise truncation.
+	diag := "stub-diag\n" + strings.Repeat("x", 2*maxStderrBytes)
+	switch mode {
+	case "eof":
+		// Close stdout while staying alive, so stderr is still being copied.
+		fmt.Fprint(os.Stderr, diag)
+		_ = os.Stdout.Close()
+	case "malformed":
+		fmt.Fprint(os.Stderr, diag)
+		fmt.Println("NOT-READY")
+	case "timeout":
+		for {
+			if _, err := fmt.Fprint(os.Stderr, diag); err != nil {
+				return
+			}
+		}
+	case "ready":
+		fmt.Printf("READY %d\n", os.Getpid())
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func readyStubCmd(t *testing.T, mode string) *exec.Cmd {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.Command(exe)
+	cmd.Env = append(os.Environ(), envCaptureChild+"=1", envReadyStub+"="+mode)
+	return cmd
+}
+
+// assertReadyFailure checks the category, the bounded stderr diagnostics, and
+// that the scanner was joined and the child reaped before the helper returned.
+func assertReadyFailure(t *testing.T, cmd *exec.Cmd, sc *startedCmd, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("startCaptureCmd error = %v, want %v", err, want)
+	}
+	for _, other := range []error{errReadyEOF, errReadyMalformed, errReadyTimeout} {
+		if other != want && errors.Is(err, other) {
+			t.Fatalf("error %v also matches category %v", err, other)
+		}
+	}
+	if msg := err.Error(); !strings.Contains(msg, "stub-diag") || len(msg) > 2*maxStderrBytes {
+		t.Fatalf("stderr diagnostics missing or unbounded (len %d): %.200s", len(msg), msg)
+	}
+	select {
+	case <-sc.scanned:
+	default:
+		t.Fatal("scanner not joined")
+	}
+	select {
+	case <-sc.exitCh:
+	default:
+		t.Fatal("child not waited on")
+	}
+	if cmd.ProcessState == nil {
+		t.Fatal("child not reaped")
+	}
+}
+
+// stubHangGuard only stops a hung stub test. It is generous because a -race
+// child can take several seconds to start on a contended host.
+const stubHangGuard = 30 * time.Second
+
+func TestStartCaptureCmdEarlyEOF(t *testing.T) {
+	t.Parallel()
+	cmd := readyStubCmd(t, "eof")
+	sc, err := startCaptureCmd(cmd, time.After(stubHangGuard), nil)
+	assertReadyFailure(t, cmd, sc, err, errReadyEOF)
+}
+
+func TestStartCaptureCmdMalformedReadiness(t *testing.T) {
+	t.Parallel()
+	cmd := readyStubCmd(t, "malformed")
+	sc, err := startCaptureCmd(cmd, time.After(stubHangGuard), nil)
+	assertReadyFailure(t, cmd, sc, err, errReadyMalformed)
+}
+
+// signalWriter closes wrote on its first write.
+type signalWriter struct {
+	once  sync.Once
+	wrote chan struct{}
+}
+
+func (w *signalWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.wrote) })
+	return len(p), nil
+}
+
+func TestStartCaptureCmdTimeoutWithConcurrentStderr(t *testing.T) {
+	t.Parallel()
+	cmd := readyStubCmd(t, "timeout")
+	tap := &signalWriter{wrote: make(chan struct{})}
+	// Fire the deadline only once the child's stderr is being copied.
+	deadline := make(chan time.Time, 1)
+	go func() {
+		select {
+		case <-tap.wrote:
+		case <-time.After(stubHangGuard):
+		}
+		deadline <- time.Now()
+	}()
+	sc, err := startCaptureCmd(cmd, deadline, tap)
+	assertReadyFailure(t, cmd, sc, err, errReadyTimeout)
+}
+
+func TestStartCaptureCmdReady(t *testing.T) {
+	t.Parallel()
+	cmd := readyStubCmd(t, "ready")
+	sc, err := startCaptureCmd(cmd, time.After(stubHangGuard), nil)
+	if err != nil {
+		t.Fatalf("startCaptureCmd: %v", err)
+	}
+	defer func() {
+		_ = sc.stdin.Close()
+		_ = cmd.Process.Kill()
+		<-sc.exitCh
+	}()
+	if sc.pid != cmd.Process.Pid {
+		t.Fatalf("ready pid = %d, want %d", sc.pid, cmd.Process.Pid)
+	}
+	select {
+	case <-sc.scanned:
+	default:
+		t.Fatal("scanner not joined")
+	}
+	select {
+	case <-sc.exitCh:
+		t.Fatal("child exited after READY")
+	default:
+	}
 }
 
 func (c *captureChild) endpoint() CaptureEndpoint {
