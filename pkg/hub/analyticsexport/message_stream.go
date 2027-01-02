@@ -344,7 +344,7 @@ func (s *MessageEventsStream) NextBatch(ctx context.Context, now time.Time, cfg 
 		}
 		s.logger.Info("analytics export: initialized message_events forward-only cursor",
 			"stream", StreamMessageEvents,
-			"cursor_ts", initNow.Format(time.RFC3339Nano),
+			"cursor_ts", initNow.UTC().Format(time.RFC3339Nano),
 		)
 		return Batch{}, nil
 	}
@@ -625,8 +625,8 @@ func (s *MessageEventsStream) reconcileAgedBuckets(ctx context.Context, refTS ti
 			s.mu.Unlock()
 			s.logger.Warn("analytics export: detected late-committed messages older than lookback window",
 				"stream", StreamMessageEvents,
-				"bucket_start", bc.start.Format(time.RFC3339),
-				"bucket_end", bc.end.Format(time.RFC3339),
+				"bucket_start", bc.start.UTC().Format(time.RFC3339),
+				"bucket_end", bc.end.UTC().Format(time.RFC3339),
 				"late_commits", delta,
 				"late_commits_total", total,
 			)

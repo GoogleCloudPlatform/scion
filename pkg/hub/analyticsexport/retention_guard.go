@@ -132,7 +132,7 @@ func ResolveMessageRetentionCutoff(
 
 	cursorTSAttr := ""
 	if cursorTSPtr != nil {
-		cursorTSAttr = cursorTSPtr.Format(time.RFC3339Nano)
+		cursorTSAttr = cursorTSPtr.UTC().Format(time.RFC3339Nano)
 	}
 
 	if holdAge > maxHold {
@@ -212,7 +212,7 @@ func LogForcedMessageRetentionPurge(logger *slog.Logger, sweeperName string, pur
 	}
 	cursorTSAttr := ""
 	if dec.CursorTS != nil {
-		cursorTSAttr = dec.CursorTS.Format(time.RFC3339Nano)
+		cursorTSAttr = dec.CursorTS.UTC().Format(time.RFC3339Nano)
 	}
 	logger.Warn("analytics export: completed forced message retention purge past max-hold cap",
 		"stream", StreamMessageEvents,
