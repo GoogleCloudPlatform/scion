@@ -21,6 +21,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/livediag"
 )
 
 // ProactiveGateReason is a closed, content-free code naming the first
@@ -135,6 +136,7 @@ type gateCounters [gateReasonCount]atomic.Int64
 func (s *ProactiveScheduler) recordGate(r ProactiveGateReason) {
 	if r < gateReasonCount {
 		s.gateCounts[r].Add(1)
+		livediag.Record(livediag.SignalGate, r.String())
 	}
 }
 

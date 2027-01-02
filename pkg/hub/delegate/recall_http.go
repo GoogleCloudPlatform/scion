@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/sourceref"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/livediag"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
@@ -81,6 +82,12 @@ func (h *Handlers) RecallFallbackCounters() map[recall.FallbackReason]int64 {
 	return h.fallbackCounters.Snapshot()
 }
 
+// countRecallFallback updates the in-memory counter and live diagnostics.
+func (h *Handlers) countRecallFallback(reason recall.FallbackReason) {
+	h.fallbackCounters.Inc(reason)
+	livediag.Record(livediag.SignalRecallSourceView, string(reason))
+}
+
 func (h *Handlers) now() time.Time {
 	if h.nowFn != nil {
 		return h.nowFn()
@@ -89,12 +96,12 @@ func (h *Handlers) now() time.Time {
 }
 
 func (h *Handlers) writeSourceUnavailable(w http.ResponseWriter, reason recall.FallbackReason) {
-	h.fallbackCounters.Inc(reason)
+	h.countRecallFallback(reason)
 	apierr.WriteError(w, http.StatusNotFound, ErrCodeSourceUnavailable, "Source is not available", nil)
 }
 
 func (h *Handlers) writeLookupFailed(w http.ResponseWriter) {
-	h.fallbackCounters.Inc(recall.FallbackLookupFailed)
+	h.countRecallFallback(recall.FallbackLookupFailed)
 	apierr.WriteError(w, http.StatusServiceUnavailable, ErrCodeLookupFailed, "Failed to look up source", nil)
 }
 
@@ -234,7 +241,7 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 		recordedAt = msg.DispatchedAt.UTC()
 	}
 	if recordedAt.Before(cutoff) || msg.CreatedAt.UTC().Before(cutoff) {
-		h.fallbackCounters.Inc(recall.FallbackSourceExpired)
+		h.countRecallFallback(recall.FallbackSourceExpired)
 		apierr.WriteError(w, http.StatusGone, ErrCodeSourceExpired,
 			"The original source is older than the 7-day retention window and is no longer available", nil)
 		return
@@ -317,7 +324,7 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 		resp.Heard = string(heardState(matchedRep, now))
 		if matchedRep.State == store.DelegateReplyStateRevoked {
 			resp.Revoked = true
-			h.fallbackCounters.Inc(recall.FallbackRevoked)
+			h.countRecallFallback(recall.FallbackRevoked)
 		}
 	} else {
 		// No matching reply-state row (e.g. pruned or absent): omit heard,
@@ -343,7 +350,7 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 	} else if msg.ReplyToMessageID != "" {
 		resp.VerifiedLink = false
 		resp.ParentStatus = SourceParentMissing
-		h.fallbackCounters.Inc(recall.FallbackMissingParent)
+		h.countRecallFallback(recall.FallbackMissingParent)
 	} else {
 		resp.VerifiedLink = false
 		resp.ParentStatus = SourceParentUnlinked

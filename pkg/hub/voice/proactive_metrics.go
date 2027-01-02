@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/livediag"
 )
 
 // ProactiveInterruptReason is a closed-set, content-free reason category for
@@ -134,6 +136,15 @@ func sanitizeProactiveRefusalReason(r ProactiveRefusalReason) ProactiveRefusalRe
 	default:
 		return ProactiveRefusalClaimError
 	}
+}
+
+// refusalDiagnosticReason keeps a claim-time "rate_limited" refusal distinct
+// from the gate reason of the same name in live diagnostics.
+func refusalDiagnosticReason(r ProactiveRefusalReason) string {
+	if r == ProactiveRefusalRateLimited {
+		return "claim_rate_limited"
+	}
+	return string(r)
 }
 
 // ProactiveSpeechOutcomeReason is a closed-set, content-free reason category
@@ -284,6 +295,7 @@ func (m *ProactiveMetrics) RecordHoldTime(d time.Duration) {
 	}
 	ms := d.Milliseconds()
 	bucket := classifyProactiveHoldBucket(d)
+	livediag.Record(livediag.SignalDownstream, string(bucket))
 	m.mu.Lock()
 	m.holdTimeCount++
 	m.holdTimeTotalMs += ms
@@ -303,6 +315,7 @@ func (m *ProactiveMetrics) RecordInterruption(reason ProactiveInterruptReason) {
 		return
 	}
 	clean := sanitizeProactiveInterruptReason(reason)
+	livediag.Record(livediag.SignalDownstream, string(clean))
 	m.mu.Lock()
 	if m.interruptions == nil {
 		m.interruptions = make(map[ProactiveInterruptReason]int64)
@@ -322,6 +335,7 @@ func (m *ProactiveMetrics) RecordManualPlay() {
 	if m == nil {
 		return
 	}
+	livediag.Record(livediag.SignalDownstream, "manual_play")
 	m.mu.Lock()
 	m.manualPlays++
 	m.mu.Unlock()
@@ -333,6 +347,7 @@ func (m *ProactiveMetrics) RecordRefusal(reason ProactiveRefusalReason) {
 		return
 	}
 	clean := sanitizeProactiveRefusalReason(reason)
+	livediag.Record(livediag.SignalDownstream, refusalDiagnosticReason(clean))
 	m.mu.Lock()
 	if m.claimRefusals == nil {
 		m.claimRefusals = make(map[ProactiveRefusalReason]int64)
@@ -348,6 +363,7 @@ func (m *ProactiveMetrics) RecordSpeechOutcome(reason ProactiveSpeechOutcomeReas
 	if m == nil || !isValidProactiveSpeechOutcome(reason) {
 		return
 	}
+	livediag.Record(livediag.SignalDownstream, string(reason))
 	m.mu.Lock()
 	if m.speechOutcomes == nil {
 		m.speechOutcomes = make(map[ProactiveSpeechOutcomeReason]int64)
@@ -363,6 +379,7 @@ func (m *ProactiveMetrics) RecordAckOutcome(outcome ProactiveAckOutcome) {
 	if m == nil || !isValidProactiveAckOutcome(outcome) {
 		return
 	}
+	livediag.Record(livediag.SignalDownstream, string(outcome))
 	m.mu.Lock()
 	if m.ackOutcomes == nil {
 		m.ackOutcomes = make(map[ProactiveAckOutcome]int64)
@@ -376,6 +393,7 @@ func (m *ProactiveMetrics) RecordDigestOffer() {
 	if m == nil {
 		return
 	}
+	livediag.Record(livediag.SignalDownstream, "digest_offered")
 	m.mu.Lock()
 	m.digestOffers++
 	m.mu.Unlock()
@@ -387,6 +405,7 @@ func (m *ProactiveMetrics) RecordDigestHighlightsRead() {
 	if m == nil {
 		return
 	}
+	livediag.Record(livediag.SignalDownstream, "digest_highlights_read")
 	m.mu.Lock()
 	m.digestHighlightsRead++
 	m.mu.Unlock()
@@ -397,6 +416,7 @@ func (m *ProactiveMetrics) RecordDigestDefer() {
 	if m == nil {
 		return
 	}
+	livediag.Record(livediag.SignalDownstream, "digest_deferred")
 	m.mu.Lock()
 	m.digestDefers++
 	m.mu.Unlock()

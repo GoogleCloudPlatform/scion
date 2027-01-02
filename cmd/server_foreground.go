@@ -1541,6 +1541,13 @@ func initServerLogging(cmd *cobra.Command) (cleanups []func(), requestLogger, me
 		}
 	}
 
+	// Default-off Voice diagnostics on their own logName.
+	if enableHub {
+		if cleanup := startLiveDiagnostics(ctx, newLiveDiagnosticsCloudSink); cleanup != nil {
+			cleanups = append(cleanups, cleanup)
+		}
+	}
+
 	return cleanups, requestLogger, messageLogger, artifactLogger, nil
 }
 

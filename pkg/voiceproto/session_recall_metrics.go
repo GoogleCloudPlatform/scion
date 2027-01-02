@@ -17,6 +17,7 @@ package voiceproto
 import (
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/livediag"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
@@ -26,13 +27,19 @@ func (s *Session) RecallFallbackCounters() map[recall.FallbackReason]int64 {
 	return s.recall.fallbacks.Snapshot()
 }
 
+// countRecallFallback updates the session counter and live diagnostics.
+func (s *Session) countRecallFallback(reason recall.FallbackReason) {
+	s.recall.fallbacks.Inc(reason)
+	livediag.Record(livediag.SignalRecallSession, string(reason))
+}
+
 // emitRecallFallback records a single content-free fallback category in the
 // session's FallbackCounters and notifies the optional fallbackObserver seam.
 func (s *Session) emitRecallFallback(observer func(recall.FallbackReason), reason recall.FallbackReason) {
 	if !reason.Valid() {
 		return
 	}
-	s.recall.fallbacks.Inc(reason)
+	s.countRecallFallback(reason)
 	if observer != nil {
 		observer(reason)
 	}
@@ -53,7 +60,7 @@ func (s *Session) recordAndObserveRecallFallback(
 	}
 	switch {
 	case rateLimited:
-		s.recall.fallbacks.Inc(recall.FallbackRateLimited)
+		s.countRecallFallback(recall.FallbackRateLimited)
 	case out.fallbackReason.Valid():
 		reason := out.fallbackReason
 		switch {
@@ -62,14 +69,14 @@ func (s *Session) recordAndObserveRecallFallback(
 		case reason == recall.FallbackAmbiguous && facts.Status == recall.StatusNeedsTarget:
 			reason = recall.FallbackNeedsTarget
 		}
-		s.recall.fallbacks.Inc(reason)
+		s.countRecallFallback(reason)
 	case facts.Status == recall.StatusEmpty && hasWindowLimitedNote(facts.Notes):
-		s.recall.fallbacks.Inc(recall.FallbackWindowLimited)
+		s.countRecallFallback(recall.FallbackWindowLimited)
 	}
 	if out.fallbackReason != recall.FallbackMissingParent {
 		for _, f := range out.cites {
 			if f.Kind == recall.FactReply && !f.Verified {
-				s.recall.fallbacks.Inc(recall.FallbackMissingParent)
+				s.countRecallFallback(recall.FallbackMissingParent)
 			}
 		}
 	}
