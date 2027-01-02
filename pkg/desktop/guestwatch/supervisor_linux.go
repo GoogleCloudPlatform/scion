@@ -642,6 +642,10 @@ func (s *Supervisor) StartGeneration(ctx context.Context) (uint64, error) {
 //  2. Confirmed child exit and OS Wait() reap by the single reap owner,
 //  3. Positive disappearance of both recorded kernel listener inodes from
 //     same-namespace /proc/net/unix and removal of the old attempt directory.
+//
+// Part of the deadline is reserved for child kill and reap, so a stalled drain
+// still terminates the child. Barriers 2 and 3 are then not complete: the
+// generation stays Blocked or Unknown until explicit recovery.
 func (s *Supervisor) RetireActive(ctx context.Context) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -660,12 +664,12 @@ func (s *Supervisor) RetireActive(ctx context.Context) error {
 	if !owned.handle.exited() {
 		if replaced, invErr := s.detectUnaccountedReplacement(owned.record); invErr != nil {
 			s.detachActiveToUnknown(owned, false)
-			_ = s.registry.Retire(shutdownCtx, owned.record.PublishedID)
+			_ = s.retireReservingReap(shutdownCtx, owned.record.PublishedID)
 			_ = s.terminateAndReap(shutdownCtx, owned.handle)
 			return ErrSupervisorContainmentUnknown
 		} else if replaced {
 			s.detachActiveToUnknown(owned, true)
-			_ = s.registry.Retire(shutdownCtx, owned.record.PublishedID)
+			_ = s.retireReservingReap(shutdownCtx, owned.record.PublishedID)
 			_ = s.terminateAndReap(shutdownCtx, owned.handle)
 			return ErrSupervisorContainmentUnknown
 		}
@@ -673,8 +677,9 @@ func (s *Supervisor) RetireActive(ctx context.Context) error {
 
 	// Barrier 1: explicitly call and observe Retire(shutdownCtx, publishedID),
 	// joining any concurrent drain initiated by watchChildExit.
-	if err := s.registry.Retire(shutdownCtx, owned.record.PublishedID); err != nil {
+	if err := s.retireReservingReap(shutdownCtx, owned.record.PublishedID); err != nil {
 		s.detachActiveToBlocked(owned)
+		_ = s.terminateAndReap(shutdownCtx, owned.handle)
 		if errors.Is(err, ErrCaptureDrainTimeout) {
 			return ErrSupervisorShutdownTimeout
 		}
@@ -710,6 +715,17 @@ func (s *Supervisor) RetireActive(ctx context.Context) error {
 	s.stateMu.Unlock()
 
 	return nil
+}
+
+// retireReservingReap retires genID using at most half of the time left on ctx,
+// leaving the rest of the shutdown deadline for terminateAndReap.
+func (s *Supervisor) retireReservingReap(ctx context.Context, genID uint64) error {
+	if dl, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(dl)/2)
+		defer cancel()
+	}
+	return s.registry.Retire(ctx, genID)
 }
 
 // Recover attempts explicit recovery from a Blocked or inventory-Unknown state
