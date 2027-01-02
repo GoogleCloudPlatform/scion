@@ -327,6 +327,20 @@ describe('framed (mux-shaped) delivery: one RFB message per WebSocket message', 
     expect(paired[1].frame).toBe(frames[1]);
   });
 
+  it('lets one marker consume one frame, so a later marker cannot pair it again', () => {
+    const { ws, frames, paired } = connected(16, 12);
+    ws.emitBinary(fullFrame(16, 12, 10));
+    ws.emitText(marker(1, 16, 12));
+    ws.emitText(marker(2, 16, 12));
+    // A partial next update (raw framing) does not make A available again.
+    ws.emitBinary(fullFrame(16, 12, 90).subarray(0, 100));
+    ws.emitText(marker(3, 16, 12));
+
+    expect(frames).toHaveLength(1);
+    expect(paired.map((p) => p.seq)).toEqual([1]);
+    expect(paired[0].frame).toBe(frames[0]);
+  });
+
   it('applies DesktopSize shrink and grow with exact pixels, geometry first', () => {
     const { ws, events, frames } = connected(8, 6);
     ws.emitBinary(fullFrame(8, 6, 1));
@@ -354,6 +368,9 @@ describe('framed (mux-shaped) delivery: one RFB message per WebSocket message', 
 });
 
 describe('byte stream restored to messages by FIXTURE-ONLY framing', () => {
+  // The chunk sizes exercise only the fixture's accumulator. In every case
+  // `rfb-client.ts` receives the same framed messages, so these are one piece
+  // of evidence about the reader, not five.
   // 128x96 RGBX is 49 152 pixel bytes, so one update spans two 32 KiB reads.
   const messages = [
     ...handshake(128, 96),
@@ -369,31 +386,34 @@ describe('byte stream restored to messages by FIXTURE-ONLY framing', () => {
     ['mid-rect chunks', 13],
     ['32 KiB Conduit-sized chunks', 32 * 1024],
     ['everything coalesced', stream.length],
-  ])('decodes the same frames and pairing from %s', (_name, size) => {
-    const { ws, events, frames, paired } = open();
-    let seq = 0;
-    fixtureReframe(
-      chunk(stream, size),
-      messages.map((m) => m.length),
-      (message, index) => {
-        ws.emitBinary(message);
-        // FIXTURE-ONLY: a raw guest stream carries no observation markers.
-        // The fixture adds one after each update, as the mux would.
-        if (index >= 4) {
-          const last = frames[frames.length - 1];
-          ws.emitText(marker(++seq, last.width, last.height));
+  ])(
+    'feeds the reader identical framed messages after the fixture accumulates %s',
+    (_name, size) => {
+      const { ws, events, frames, paired } = open();
+      let seq = 0;
+      fixtureReframe(
+        chunk(stream, size),
+        messages.map((m) => m.length),
+        (message, index) => {
+          ws.emitBinary(message);
+          // FIXTURE-ONLY: a raw guest stream carries no observation markers.
+          // The fixture adds one after each update, as the mux would.
+          if (index >= 4) {
+            const last = frames[frames.length - 1];
+            ws.emitText(marker(++seq, last.width, last.height));
+          }
         }
-      }
-    );
+      );
 
-    expect(events).toEqual(['frame 128x96', 'geometry 16x12', 'frame 16x12', 'frame 16x12']);
-    expectRect(frames[0], 0, [0, 0, 128, 96], pixels(128, 96, 5));
-    expectRect(frames[1], 0, [0, 0, 16, 12], pixels(16, 12, 33));
-    expectRect(frames[2], 0, [0, 0, 16, 12], pixels(16, 12, 77));
-    expect(paired.map((p) => p.seq)).toEqual([1, 2, 3]);
-    paired.forEach((p, i) => expect(p.frame).toBe(frames[i]));
-    expect(sentBytes(ws)).toEqual(HANDSHAKE_SENDS);
-  });
+      expect(events).toEqual(['frame 128x96', 'geometry 16x12', 'frame 16x12', 'frame 16x12']);
+      expectRect(frames[0], 0, [0, 0, 128, 96], pixels(128, 96, 5));
+      expectRect(frames[1], 0, [0, 0, 16, 12], pixels(16, 12, 33));
+      expectRect(frames[2], 0, [0, 0, 16, 12], pixels(16, 12, 77));
+      expect(paired.map((p) => p.seq)).toEqual([1, 2, 3]);
+      paired.forEach((p, i) => expect(p.frame).toBe(frames[i]));
+      expect(sentBytes(ws)).toEqual(HANDSHAKE_SENDS);
+    }
+  );
 });
 
 describe('raw chunks straight to the reader: concatenated handshake messages', () => {
@@ -488,6 +508,8 @@ describe('raw chunks straight to the reader: fragmented updates', () => {
   const single = fullFrame(16, 12, 10);
   const large = fullFrame(128, 96, 5);
 
+  // Silence here depends on the bytes: `pixels()` never yields zero, so no
+  // continuation chunk looks like an update header. It is not a guarantee.
   it.each([
     ['1-byte chunks', single, 1],
     ['a split update header', single, 3],
@@ -571,8 +593,8 @@ describe('zero input transmission', () => {
   });
 
   it('has no read-only mode of its own: an explicit input call does send', () => {
-    // Watch-only therefore rests on the viewer never calling these and on the
-    // guest filter dropping them, not on this reader.
+    // Watch-only therefore rests on the viewer gating these calls while
+    // watching, and on server-side input denial (guest filter, Hub input gate).
     const { ws, client } = connected(4, 2);
     expect(client.sendKeyEvent(true, 0x61)).toBe(true);
     expect(client.sendPointerEvent(1, 1, 1)).toBe(true);
