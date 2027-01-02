@@ -267,6 +267,12 @@ func (Message) Indexes() []ent.Index {
 		index.Fields("project_id"),
 		index.Fields("recipient", "recipient_id"),
 		index.Fields("created"),
+		// Keyset tail index for MessageEventsStream analytics export
+		// (WHERE (created > ? OR (created = ? AND id > ?)) AND created <= ?
+		// ORDER BY created ASC, id ASC). Additive non-unique index; no
+		// DowngradeFloor bump required.
+		index.Fields("created", "id").
+			StorageKey("message_export_created_id"),
 		index.Fields("conversation_id"),
 		// Per-conversation commit-ordered sequence for conversation watch
 		// feeds (ptone/scion#8136). Non-unique so older binaries re-stamping

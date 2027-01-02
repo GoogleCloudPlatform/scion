@@ -111,8 +111,27 @@ func (s *Server) AnalyticsExporter() *analyticsexport.Exporter {
 	if stream := s.lifecycleAnalyticsStreamLocked(); stream != nil {
 		exp.RegisterStream(stream)
 	}
+	if stream := messageAnalyticsStreamLocked(s); stream != nil {
+		exp.RegisterStream(stream)
+	}
 	s.analyticsExporter = exp
 	return s.analyticsExporter
+}
+
+// messageAnalyticsStreamLocked returns (lazily constructing on first call) the
+// message_events export stream when the store implements
+// store.MessageAnalyticsExportStore. Caller must hold s.mu.
+func messageAnalyticsStreamLocked(s *Server) *analyticsexport.MessageEventsStream {
+	if s.analyticsMessageStream == nil && s.store != nil {
+		if ms, ok := s.store.(store.MessageAnalyticsExportStore); ok {
+			s.analyticsMessageStream = analyticsexport.NewMessageEventsStream(
+				ms,
+				s.hubID,
+				analyticsexport.WithMessageClock(s.store.DBNow),
+			)
+		}
+	}
+	return s.analyticsMessageStream
 }
 
 // analyticsExportHandler returns the 1-minute recurring singleton handler
@@ -183,6 +202,7 @@ func (s *Server) recordAnalyticsExportUnavailable(ctx context.Context, stage str
 	m := s.analyticsExportMetricsLocked()
 	usageStream := s.usageAnalyticsStreamLocked()
 	lifecycleStream := s.lifecycleAnalyticsStreamLocked()
+	messageStream := messageAnalyticsStreamLocked(s)
 	st := s.store
 	s.mu.Unlock()
 
@@ -203,6 +223,12 @@ func (s *Server) recordAnalyticsExportUnavailable(ctx context.Context, stage str
 			m.RecordFailure(ctx, analyticsexport.StreamLifecycleEvents, stage)
 			if lag, err := lifecycleStream.UnexportedLag(ctx, now); err == nil {
 				m.RecordLag(ctx, analyticsexport.StreamLifecycleEvents, lag)
+			}
+		}
+		if messageStream != nil {
+			m.RecordFailure(ctx, analyticsexport.StreamMessageEvents, stage)
+			if lag, err := messageStream.UnexportedLag(ctx, now); err == nil {
+				m.RecordLag(ctx, analyticsexport.StreamMessageEvents, lag)
 			}
 		}
 	}

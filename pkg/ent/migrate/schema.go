@@ -3556,6 +3556,11 @@ var (
 				Columns: []*schema.Column{MessagesColumns[42]},
 			},
 			{
+				Name:    "message_export_created_id",
+				Unique:  false,
+				Columns: []*schema.Column{MessagesColumns[42], MessagesColumns[0]},
+			},
+			{
 				Name:    "message_conversation_id",
 				Unique:  false,
 				Columns: []*schema.Column{MessagesColumns[29]},

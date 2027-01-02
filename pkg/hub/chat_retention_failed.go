@@ -16,9 +16,11 @@ package hub
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -107,6 +109,20 @@ func samePosition(a, b store.ChatRetentionPosition) bool {
 func (sw *chatRetentionSweeper) PurgeFailed(ctx context.Context, cutoff time.Time, cfg opsettings.ChatRetentionConfig) (failedPurgeResult, error) {
 	res := failedPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}
 	start := sw.now()
+	effCutoff, _, skip := analyticsexport.ResolveMessageRetentionCutoff(
+		ctx,
+		sw.messageExportCursor,
+		sw.messageExportEnabled,
+		cutoff,
+		start,
+		sw.messageExportMaxHold,
+		"failed-message-retention",
+		slog.Default(),
+	)
+	if skip {
+		return res, nil
+	}
+	cutoff = effCutoff
 	remaining, hasDeadline := chatRetentionTimeLeft(ctx)
 	budgetEnd := chatRetentionBudgetEnd(start, remaining, hasDeadline, cfg)
 

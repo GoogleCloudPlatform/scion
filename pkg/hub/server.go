@@ -4068,6 +4068,7 @@ type Server struct {
 	analyticsExporter        *analyticsexport.Exporter
 	analyticsUsageStream     *analyticsexport.UsageEventsStream
 	analyticsLifecycleStream *analyticsexport.LifecycleEventsStream
+	analyticsMessageStream   *analyticsexport.MessageEventsStream
 	analyticsExportMetrics   *analyticsexport.Metrics
 	lifecycleExportDepWarned bool
 

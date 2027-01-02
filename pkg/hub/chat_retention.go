@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -254,11 +255,15 @@ func (s *Server) chatRetentionHandler() func(ctx context.Context) {
 		defer s.chatRetention.running.Store(false)
 
 		sw := newChatRetentionSweeper(st)
-		s.mu.RLock()
+		s.mu.Lock()
 		if as := s.attachmentStore; as != nil {
 			sw.attachments = as
 		}
-		s.mu.RUnlock()
+		sw.messageExportCursor = messageAnalyticsStreamLocked(s)
+		s.mu.Unlock()
+		sw.messageExportEnabled = func() bool {
+			return s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
+		}
 		res, err := sw.RunTick(ctx, p)
 		if res.LastAppliedCutoff != nil {
 			s.noteChatRetentionCutoff(*res.LastAppliedCutoff, time.Now())
@@ -302,10 +307,13 @@ type chatRetentionBlobStore interface {
 // deletes the bytes of attachments a purge unlinked; when it is nil their
 // metadata rows are left for the attachment GC.
 type chatRetentionSweeper struct {
-	store       store.ChatRetentionStore
-	attachments chatRetentionBlobStore
-	now         func() time.Time
-	sleep       func(ctx context.Context, d time.Duration) error
+	store                store.ChatRetentionStore
+	attachments          chatRetentionBlobStore
+	now                  func() time.Time
+	sleep                func(ctx context.Context, d time.Duration) error
+	messageExportCursor  analyticsexport.MessageExportCursorProvider
+	messageExportEnabled func() bool
+	messageExportMaxHold time.Duration
 	// scanCap overrides chatRetentionFailedScanCap when positive (tests).
 	scanCap int
 }
@@ -414,6 +422,23 @@ func (sw *chatRetentionSweeper) RunTick(ctx context.Context, p chatRetentionPoli
 			Trigger:   store.ChatRetentionTriggerSweep,
 			StartedAt: start.UTC(),
 			Status:    store.ChatRetentionStatusRunning,
+		}
+	}
+	if !p.MainCutoff.IsZero() {
+		eff, _, skip := analyticsexport.ResolveMessageRetentionCutoff(
+			ctx,
+			sw.messageExportCursor,
+			sw.messageExportEnabled,
+			p.MainCutoff,
+			start,
+			sw.messageExportMaxHold,
+			"chat-retention",
+			slog.Default(),
+		)
+		if skip {
+			p.MainCutoff = time.Time{}
+		} else {
+			p.MainCutoff = eff
 		}
 	}
 	budgetEnd := chatRetentionBudgetEnd(start, remaining, hasDeadline, cfg)

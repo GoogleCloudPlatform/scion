@@ -506,11 +506,40 @@ func (s *Server) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 	// depend on who asks. Identity is removed afterwards for callers
 	// without hub.integrations.read.
 	resp.Status, resp.Attention = deriveHealthSummaryStatus(&resp)
+	appendMessageExportHoldAttention(ctx, s, now, &resp)
 	if !s.healthSummaryCanReadIntegrations(r) {
 		omitHealthSummaryIntegrationDetail(&resp)
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// appendMessageExportHoldAttention surfaces a doctor attention item when
+// tokenomics.analytics_export is enabled and unexported messages have lagged
+// behind the message_events export cursor for more than 1 hour.
+func appendMessageExportHoldAttention(ctx context.Context, s *Server, now time.Time, resp *HealthSummaryResponse) {
+	if !s.experimentEnabled(experiments.TokenomicsAnalyticsExport) || s.store == nil {
+		return
+	}
+	s.mu.Lock()
+	stream := messageAnalyticsStreamLocked(s)
+	s.mu.Unlock()
+	if stream == nil {
+		return
+	}
+	lag, err := stream.UnexportedLag(ctx, now)
+	if err != nil || lag <= time.Hour {
+		return
+	}
+	resp.Attention = append(resp.Attention, HealthAttentionItem{
+		Severity: "warning",
+		Kind:     "hub_check",
+		Subject: HealthAttentionSubject{
+			Type: "hub",
+			Name: "analytics_export:message_events",
+		},
+		Message: fmt.Sprintf("message_events analytics export lag is %s (retention hold active up to 7d cap)", lag.Truncate(time.Minute)),
+	})
 }
 
 // healthSummaryDispatch builds the dispatch section from the store, reusing
