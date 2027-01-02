@@ -1006,5 +1006,108 @@ class VertexLocationPrecedenceTest(unittest.TestCase):
         self.assertEqual(warnings, [])
 
 
+class OpenCodeRemoteMcpHeaderTest(unittest.TestCase):
+    """ptone/scion#12923: remote MCP static bearer uses oauth:false and {env:VAR}."""
+
+    def test_static_bearer_env_var_emits_oauth_false_and_env_interpolation(self) -> None:
+        secret_token = "sct_super_secret_bearer_token_value"
+        for transport in ("streamable-http", "sse"):
+            with self.subTest(transport=transport):
+                with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(
+                    os.environ, {"SCION_MCP_TOKEN": secret_token}
+                ):
+                    _invoke(
+                        tmp,
+                        env_vars=["ANTHROPIC_API_KEY"],
+                        mcp_servers={
+                            "scion": {
+                                "transport": transport,
+                                "url": "https://hub.example.com/mcp",
+                                "headers": {
+                                    "Authorization": "Bearer ${SCION_MCP_TOKEN}",
+                                    "X-Client": "scion",
+                                },
+                            },
+                        },
+                    )
+                    config_path = os.path.join(tmp, CONFIG_REL)
+                    with open(config_path, "r", encoding="utf-8") as f:
+                        raw = f.read()
+                    config = json.loads(raw)
+
+                self.assertNotIn(secret_token, raw)
+                self.assertNotIn("${SCION_MCP_TOKEN}", raw)
+                entry = config["mcp"]["servers"]["scion"]
+                self.assertEqual(
+                    entry,
+                    {
+                        "type": "remote",
+                        "url": "https://hub.example.com/mcp",
+                        "oauth": False,
+                        "headers": {
+                            "Authorization": "Bearer {env:SCION_MCP_TOKEN}",
+                            "X-Client": "scion",
+                        },
+                    },
+                )
+
+    def test_static_bearer_case_insensitive_and_native_env_syntax(self) -> None:
+        for header_name, header_val, want_val in (
+            ("authorization", "bearer ${MY_TOKEN}", "bearer {env:MY_TOKEN}"),
+            ("AUTHORIZATION", "BEARER  ${UPPER_TOKEN}", "BEARER  {env:UPPER_TOKEN}"),
+            ("Authorization", "Bearer {env:ALREADY_NATIVE}", "Bearer {env:ALREADY_NATIVE}"),
+            ("Authorization", "Bearer static-literal-token", "Bearer static-literal-token"),
+        ):
+            with self.subTest(header=header_name, val=header_val):
+                entry = provision._translate_mcp_server(
+                    "scion",
+                    {
+                        "transport": "streamable-http",
+                        "url": "https://hub.example.com/mcp",
+                        "headers": {header_name: header_val},
+                    },
+                )
+                self.assertIsNotNone(entry)
+                assert entry is not None
+                self.assertIs(entry["oauth"], False)
+                self.assertEqual(entry["headers"][header_name], want_val)
+
+    def test_non_bearer_headers_translate_env_vars_without_forcing_oauth_false(self) -> None:
+        secret_fed = "fed_jwt_secret_value"
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(
+            os.environ, {"MCP_FEDERATION_TOKEN": secret_fed}
+        ):
+            _invoke(
+                tmp,
+                env_vars=["ANTHROPIC_API_KEY"],
+                mcp_servers={
+                    "federated": {
+                        "transport": "streamable-http",
+                        "url": "https://hub.example.com/mcp",
+                        "headers": {
+                            "X-Scion-Federation-Token": "${MCP_FEDERATION_TOKEN}",
+                            "X-Client": "scion",
+                        },
+                    },
+                },
+            )
+            config_path = os.path.join(tmp, CONFIG_REL)
+            with open(config_path, "r", encoding="utf-8") as f:
+                raw = f.read()
+            config = json.loads(raw)
+
+        self.assertNotIn(secret_fed, raw)
+        self.assertNotIn("${MCP_FEDERATION_TOKEN}", raw)
+        entry = config["mcp"]["servers"]["federated"]
+        self.assertNotIn("oauth", entry)
+        self.assertEqual(
+            entry["headers"],
+            {
+                "X-Scion-Federation-Token": "{env:MCP_FEDERATION_TOKEN}",
+                "X-Client": "scion",
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

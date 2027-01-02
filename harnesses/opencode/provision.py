@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -191,6 +192,31 @@ def _vertex_env_overlay(ctx: sh.ProvisionContext) -> dict[str, str]:
 # MCP translation (native — OpenCode uses local/remote, not stdio/sse)
 # ---------------------------------------------------------------------------
 
+_MCP_ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_MCP_BEARER_VALUE_RE = re.compile(r"^Bearer\s+\S+", re.IGNORECASE)
+
+
+def _translate_mcp_headers(headers: dict[Any, Any]) -> tuple[dict[str, str], bool]:
+    """Translate universal MCP HTTP headers into OpenCode's native format.
+
+    OpenCode interpolates environment variables using `{env:VAR}` syntax rather
+    than `${VAR}`. Any `${VAR}` placeholders are rewritten to `{env:VAR}` so
+    token values are never resolved and written into `opencode.json`.
+
+    Returns (translated_headers, has_static_bearer) where has_static_bearer is
+    True when an Authorization Bearer header is present (requiring
+    `"oauth": false` so OpenCode does not initiate OAuth discovery).
+    """
+    translated: dict[str, str] = {}
+    has_static_bearer = False
+    for raw_key, raw_val in headers.items():
+        key = str(raw_key)
+        val = _MCP_ENV_VAR_RE.sub(r"{env:\1}", str(raw_val))
+        translated[key] = val
+        if key.strip().lower() == "authorization" and _MCP_BEARER_VALUE_RE.match(val.strip()):
+            has_static_bearer = True
+    return translated, has_static_bearer
+
 
 def _translate_mcp_server(name: str, spec: dict[str, Any]) -> dict[str, Any] | None:
     """Translate a universal MCPServerConfig into OpenCode 2.x's native shape.
@@ -200,7 +226,8 @@ def _translate_mcp_server(name: str, spec: dict[str, Any]) -> dict[str, Any] | N
       - "type": "local" | "remote" instead of stdio/sse/streamable-http
       - local entries take a single "command" array (no separate args)
       - local env var key is "environment" (not "env")
-      - remote entries take url/headers/oauth
+      - remote entries take url/headers/oauth (with "oauth": false and {env:VAR}
+        header interpolation for static bearer tokens)
 
     Returns None if the entry is unusable (warns to stderr).
     """
@@ -231,7 +258,10 @@ def _translate_mcp_server(name: str, spec: dict[str, Any]) -> dict[str, Any] | N
         out = {"type": "remote", "url": url}
         headers = spec.get("headers")
         if isinstance(headers, dict) and headers:
-            out["headers"] = {str(k): str(v) for k, v in headers.items()}
+            translated_headers, has_static_bearer = _translate_mcp_headers(headers)
+            if has_static_bearer:
+                out["oauth"] = False
+            out["headers"] = translated_headers
         return out
 
     print(f"opencode provision: mcp server {name!r}: unsupported transport {transport!r}", file=sys.stderr)

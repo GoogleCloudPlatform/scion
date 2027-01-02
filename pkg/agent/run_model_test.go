@@ -669,3 +669,105 @@ func TestResolveEffectiveModelWithLevel_AutoNativeAndFallback(t *testing.T) {
 		}
 	})
 }
+
+// TestStart_OpenCodeSkipsModelFlag verifies that starting the bundled OpenCode
+// harness never appends a top-level "--model" flag to the generated command
+// (which OpenCode 2.6.x rejects), while still forwarding SCION_MODEL in the
+// container environment so provision.py writes it into opencode.json.
+func TestStart_OpenCodeSkipsModelFlag(t *testing.T) {
+	cases := []struct {
+		name         string
+		env          map[string]string
+		inlineModel  string
+		task         string
+		wantEnvModel string
+		wantCmd      []string
+	}{
+		{
+			name:         "explicit model via SCION_MODEL",
+			env:          map[string]string{"SCION_MODEL": "anthropic/claude-sonnet-5-5"},
+			task:         "say hello",
+			wantEnvModel: "anthropic/claude-sonnet-5-5",
+			wantCmd:      []string{"sh", "/home/scion/.local/bin/opencode-launch.sh", "--prompt", "say hello"},
+		},
+		{
+			name:         "explicit model alias via InlineConfig",
+			inlineModel:  "medium",
+			task:         "say hello",
+			wantEnvModel: "anthropic/claude-sonnet-5-5",
+			wantCmd:      []string{"sh", "/home/scion/.local/bin/opencode-launch.sh", "--prompt", "say hello"},
+		},
+		{
+			name:    "without explicit model",
+			task:    "",
+			wantCmd: []string{"sh", "/home/scion/.local/bin/opencode-launch.sh"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPolicyTestEnv(t)
+			hcDir := filepath.Join(e.scion, "harness-configs", "opencode")
+			if err := config.SeedHarnessConfigFromDir(hcDir, harnessesEmbed.FS, "opencode", false); err != nil {
+				t.Fatalf("SeedHarnessConfigFromDir(opencode): %v", err)
+			}
+
+			var runCfg runtime.RunConfig
+			var gotCmd []string
+			runs := 0
+			mgr := NewManager(&runtime.MockRuntime{
+				ListFunc: func(ctx context.Context, labelFilter map[string]string) ([]api.AgentInfo, error) {
+					return []api.AgentInfo{}, nil
+				},
+				RunFunc: func(ctx context.Context, cfg runtime.RunConfig) (string, error) {
+					runs++
+					runCfg = cfg
+					gotCmd = cfg.Harness.GetCommand(cfg.Task, cfg.Resume, cfg.CommandArgs)
+					return "mock-id", nil
+				},
+			})
+
+			opts := api.StartOptions{
+				Name:          "opencode-agent",
+				ProjectPath:   e.scion,
+				HarnessConfig: "opencode",
+				NoAuth:        true,
+				Task:          tc.task,
+				Env:           tc.env,
+			}
+			if tc.inlineModel != "" {
+				opts.InlineConfig = &api.ScionConfig{Model: tc.inlineModel}
+			}
+			if _, err := mgr.Start(context.Background(), opts); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if runs != 1 {
+				t.Fatalf("runtime Run called %d times, want 1", runs)
+			}
+			for _, arg := range gotCmd {
+				if arg == "--model" || strings.HasPrefix(arg, "--model=") {
+					t.Fatalf("generated command must not include --model flag: %v", gotCmd)
+				}
+			}
+			if len(gotCmd) != len(tc.wantCmd) {
+				t.Fatalf("GetCommand() = %v, want %v", gotCmd, tc.wantCmd)
+			}
+			for i := range tc.wantCmd {
+				if gotCmd[i] != tc.wantCmd[i] {
+					t.Errorf("GetCommand()[%d] = %q, want %q (full=%v)", i, gotCmd[i], tc.wantCmd[i], gotCmd)
+				}
+			}
+			if tc.wantEnvModel != "" {
+				found := ""
+				for _, kv := range runCfg.Env {
+					if v, ok := strings.CutPrefix(kv, "SCION_MODEL="); ok {
+						found = v
+					}
+				}
+				if found != tc.wantEnvModel {
+					t.Errorf("SCION_MODEL in run env = %q, want %q", found, tc.wantEnvModel)
+				}
+			}
+		})
+	}
+}

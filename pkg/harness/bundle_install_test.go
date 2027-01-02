@@ -103,6 +103,9 @@ func TestBundleInstall_OpenCode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewContainerScriptHarness: %v", err)
 	}
+	if SupportsModelFlag(scripted) {
+		t.Errorf("SupportsModelFlag(opencode) = true, want false (OpenCode 2.6.x reads model from opencode.json and rejects top-level --model)")
+	}
 
 	agentHome := t.TempDir()
 	if err := scripted.Provision(context.Background(), "test-agent", agentHome, agentHome, "/workspace"); err != nil {
