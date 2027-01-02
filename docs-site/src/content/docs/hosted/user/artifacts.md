@@ -325,6 +325,18 @@ When the [`hub.artifacts_apps`](/scion/reference/experiments/#server-experiments
 - **Upfront viewer eligibility:** Viewer eligibility is checked up front when loading an interactive app (as well as on action admission): an ineligible viewer is refused immediately with `403 viewer_ineligible` rather than being accepted and rejected later.
 - **MCP Apps clients (OAuth 2.1):** When `hub.mcp_server` and `hub.mcp_oauth` are also enabled, OAuth MCP Apps clients can request `mcp:artifact:read` to open artifact previews, and `mcp:artifact:read` paired with `mcp:artifact:invoke` to interact with apps (`mcp:artifact:invoke` can be granted through dynamic consent on an `insufficient_scope` challenge). Viewers can discover readable apps with `find_app` (which returns only apps they can see along with `preferredPlacement`). The MCP app shell mounts unchanged `scion.app.v1` HTML bundles inlined into an isolated sandboxed `srcdoc` frame with a strict CSP (no network, frames, objects, or form actions; local scripts/styles inlined and assets data-URI encoded within a 2 MiB raw bundle, 50-file, and 4 MiB inlined `srcdoc` budget), falling back to generic typed controls (or switching on demand via **Generic controls**) when a bundle cannot be inlined or fails to initialize. Interactive app invocation grants no general messaging rights (`agent:message` or `inbox:write`). See [MCP server — Scopes, consent, and token lifecycle](/scion/hosted/user/mcp-server/#scopes-consent-and-token-lifecycle).
 
+## Artifact Kits (experimental)
+
+When [`hub.artifact_build_packs`](/scion/reference/experiments/#server-experiments-with-notes) is enabled, Hub admins and project managers can manage reusable HTML and interactive starter build packs in the Web UI under **Hub Resources → Artifact Kits** (Hub-wide shared catalog) and **Project Resources → Artifact Kits** (project-private catalog), alongside **Templates**. Five maintained starter build packs are available:
+
+- **Review report (`review-report`, kind `review`):** Structured HTML review report with the official review helper.
+- **Editorial brief (`editorial-brief`, kind `html`):** Read-only HTML editorial page with no scripts.
+- **Operations dashboard (`operations-dashboard`, kind `review`):** Reusable dashboard layout with a swappable data file and the official review helper.
+- **Task list (`task-list`, kind `app`):** Interactive task list app starter.
+- **Interactive board (`interactive-board`, kind `app`):** Interactive board app starter.
+
+Agents and users discover active packs with `scion artifact build-pack list` and unpack a pack's `source/` tree into a new directory with `scion artifact build-pack get <id>@<version> --scope hub|project --dest <new-dir>` (see [`scion artifact build-pack`](/scion/reference/artifacts/#scion-artifact-build-pack)).
+
 ## Attach artifacts in chat
 
 ### Web

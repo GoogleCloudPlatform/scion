@@ -257,6 +257,21 @@ scion hub secret update MY_SECRET --type file --target ~/.my-secret
 
 This metadata-only update (PATCH) guarantees that path traversal protections and scope validations are applied correctly without re-writing the encrypted payload.
 
+### Preserving Refreshed OAuth Credentials (Experimental)
+
+Harnesses that authenticate with short-lived OAuth tokens refresh their credential files in place inside the container. Two server-layer [experiments](/scion/reference/experiments/#server-experiments-with-notes) (both off by default) prevent agent resumes from clobbering those refreshed tokens:
+
+- **Keep newer in-container credentials on resume (`hub.preserve_refreshed_auth_on_resume`):** When enabled, resuming a non-shell agent preserves an existing, valid in-container credential file under `$HOME` if it is newer than the Hub secret's `UpdatedAt` timestamp, rather than overwriting it with the Hub's stored copy. This applies only to file secrets whose harness `required_files` entry is marked `refreshable` — by default, the seven bundled JSON OAuth credentials (`codex` / `CODEX_AUTH`, `claude` / `CLAUDE_AUTH`, `gemini-cli` / `GEMINI_OAUTH_CREDS`, `antigravity` / `AGY_TOKEN`, `copilot` / `COPILOT_CONFIG`, `pi` / `PI_AUTH`, and `grok-build` / `GROK_AUTH`; static credentials such as `gcloud-adc` and SQLite-backed stores such as `OPENCODE_AUTH` are excluded). If a human rotates the secret on the Hub (giving it a newer `UpdatedAt`), the rotated Hub secret takes precedence and overwrites the stale in-container file on resume.
+- **Version-checked write-back to the Hub (`hub.auth_secret_refresh_writeback`):** When enabled, `sciontool` watches eligible refreshable credential files and writes refreshed tokens back to the Hub (`POST /api/v1/agents/{id}/auth-refresh/{key}`) using version compare-and-swap (`base_version`) so concurrent human rotations are never overwritten (conflicts return `409`). Write-back is strictly opt-in per secret and is allowed only on `project`- or `user`-scoped `file` secrets:
+
+```bash
+# Opt a user-scoped or project-scoped file secret into CAS auth-refresh write-back
+scion hub secret update CLAUDE_AUTH --allow-auth-refresh
+scion hub secret update --project CODEX_AUTH --allow-auth-refresh
+```
+
+`scion hub secret update` is a host-side (human-mode) command and is not available inside agent containers.
+
 ### Mounting Files as Secrets
 You can use the `@` prefix to read a secret's value from a local file. This is particularly useful for SSH keys or service account JSONs.
 

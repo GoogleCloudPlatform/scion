@@ -458,6 +458,11 @@ hook-capable harness starts its container and tmux session but never confirms
 - **Fast-fail message refusal:** Messages and scheduled fires targeting an agent
   in a session-start stall fail immediately instead of being pasted blindly into
   an unready terminal.
+- **Owner/creator stall alerts:** When a session-start stall occurs, the Hub
+  notifies the agent's owner or creator (even without a matching explicit
+  subscription) with a sanitized snippet of the harness tmux pane tail and
+  `scion look <agent>` inspection guidance, rate-limited to at most once per
+  hour per agent and stall reason.
 
 ## Auto-Suspend of Stalled Agents
 

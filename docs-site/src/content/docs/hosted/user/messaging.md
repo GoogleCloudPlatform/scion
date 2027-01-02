@@ -694,6 +694,8 @@ Scion maintains different limits depending on the recipient type:
 
 Scion does not forward an agent's end-of-turn text to anyone. A user, an agent or an [A2A](/scion/hosted/user/a2a-bridge/) caller sees only what the agent sends on purpose with `scion message`. Instruct agents that answer people or other agents to reply with `scion message`.
 
+Pass `--reply-to <message-id>` (using the incoming envelope's `message_id` or the `id` from `scion conversation messages --json`) to link a reply to a specific earlier message in direct conversations, group conversations, agent-to-agent DMs, or Live targets (personal-delegate DMs and `voice-delegate:<user-id>` proactive updates; not valid with `group[...]` fan-out). The Hub verifies the sender's read authorization before storing or delivering and stores a reference to the cited message rather than copying its text (refusing invalid or unauthorized IDs with `400` or `403` without storing a row). On Live targets, `--reply-to` can also cite an authorized message from another native chat conversation (project thread or DM) that both sender and recipient can read; Live displays it as **In reply to** and drops its short excerpt if access to the cited message is later revoked.
+
 ### 3. Inbound Message Type Discrimination
 
 When an agent receives an inbound message in Hub mode, it arrives as a JSON object wrapped in standard delimiters:
