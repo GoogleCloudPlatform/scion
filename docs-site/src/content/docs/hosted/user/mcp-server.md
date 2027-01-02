@@ -114,12 +114,15 @@ In deployments where the Hub Web UI sits behind Google IAP or Cloud Run invoker 
 
 See [Standalone MCP Server](/scion/hosted/ha/mcp-standalone/) for Cloud Run and GKE deployment recipes.
 
-#### Managing connected MCP apps (Web UI & CLI)
+#### Connect an MCP client & manage connected apps (Web UI & CLI)
 
-Users can inspect and immediately revoke their active OAuth grants (invalidating all associated access and refresh tokens and terminating open SSE streams within 15 seconds) from:
+When `hub.mcp_server` is enabled, **Profile → Connected MCP Apps** (`/profile/connected-apps`) provides a self-service **Connect an MCP client** card alongside your OAuth grants:
 
-- **Web UI:** **Profile → Connected MCP Apps** (backed by `GET /api/v1/users/me/oauth-grants` and `DELETE /api/v1/users/me/oauth-grants/{id}`, interactive human session only).
-- **CLI:**
+- **Endpoint & authentication status:** Displays the Hub's Streamable HTTP MCP endpoint URL with a copy button (or an admin guidance banner if `server.mcp.public_url` is not yet configured) and shows whether **OAuth 2.1** (`hub.mcp_oauth`) or **Personal Access Token** authentication is active.
+- **Copyable client setup:** Provides ready-to-copy setup snippets for **Claude Code**, **OpenCode**, and **Generic MCP Client**. When Personal Access Token auth is used, snippets reference an environment variable placeholder (`SCION_MCP_TOKEN`) rather than embedding secrets.
+- **Authorized OAuth apps:** When `hub.mcp_oauth` is enabled, lists your active OAuth 2.1 grants (backed by `GET /api/v1/users/me/oauth-grants` and `DELETE /api/v1/users/me/oauth-grants/{id}`, interactive human session only) so you can inspect and immediately revoke them (invalidating all associated access and refresh tokens and terminating open SSE streams within 15 seconds).
+
+You can also inspect and revoke OAuth grants from the CLI:
 
 ```bash
 scion hub mcp-grants list

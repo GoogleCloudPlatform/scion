@@ -56,7 +56,15 @@ If the entry file is Markdown, the hub fetches the remote images it references w
 
 ### `scion artifact build-pack`
 
-When the [`hub.artifact_build_packs`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled, Hub-wide and project-private catalogs store reusable, versioned HTML artifact build packs (`html`, `review`, or `app`). Catalog administration (validate, install, retire, and export) is performed in the Web UI; authors and agents discover and unpack packs with the read-only CLI:
+When the [`hub.artifact_build_packs`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled, Hub-wide and project-private catalogs store reusable, versioned HTML artifact build packs (`html`, `review`, or `app`). Catalog administration (validate, install, retire, and export) lives in the Web UI under **Hub Resources → Artifact Kits** and **Project Resources → Artifact Kits** (next to **Templates**). Five maintained starter build packs are provided:
+
+- `review-report` (`review`) — HTML report starter with the official review helper.
+- `editorial-brief` (`html`) — read-only editorial page starter (no scripts).
+- `operations-dashboard` (`review`) — dashboard starter with a reusable controller and swappable dataset plus the official review helper.
+- `task-list` (`app`) — interactive task list app starter.
+- `interactive-board` (`app`) — interactive board app starter.
+
+Authors and agents discover and unpack packs with the read-only CLI:
 
 - `scion artifact build-pack list [--scope hub|project] [--kind html|review|app] [--limit <n>] [--cursor <c>]` lists active packs visible to the current project.
 - `scion artifact build-pack get <id>@<version> --scope hub|project --dest <new-dir>` verifies the downloaded archive and SHA-256 digest in memory and materializes only its `source/` tree into a brand-new directory (`--scope` is always required so a project pack cannot silently shadow a Hub pack).
