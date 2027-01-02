@@ -129,6 +129,56 @@ func sortedEnvVarKeys(envVars map[string]string) []string {
 	return keys
 }
 
+// sortedAuthFilePaths returns the sorted container target paths of projected
+// auth files, for diagnostic logging that must never log host paths or file
+// contents.
+func sortedAuthFilePaths(files []api.FileMapping) []string {
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		if f.ContainerPath != "" {
+			paths = append(paths, f.ContainerPath)
+		}
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+// resolvedAuthMethodName returns the auth method name for a ResolvedAuth
+// outcome. For container-script harnesses, resolved.Method is the
+// implementation name ("container-script") while SCION_HARNESS_SELECTED_AUTH
+// carries the selected auth type (e.g. "vertex-ai", "oauth-token").
+func resolvedAuthMethodName(resolved *api.ResolvedAuth) string {
+	if resolved == nil {
+		return "none"
+	}
+	if authType := resolved.EnvVars["SCION_HARNESS_SELECTED_AUTH"]; authType != "" && !harness.IsHarnessImplementationName(authType) {
+		return authType
+	}
+	if resolved.Method != "" {
+		return resolved.Method
+	}
+	return "none"
+}
+
+// logResolvedAuth emits a single INFO log line summarizing the resolved
+// harness auth outcome for an agent start. It logs only names and flags —
+// never env values, host paths, file contents, or secret material.
+func logResolvedAuth(agentName string, resolved *api.ResolvedAuth, noAuthFallback bool) {
+	envKeys := []string{}
+	files := []string{}
+	if resolved != nil {
+		envKeys = sortedEnvVarKeys(resolved.EnvVars)
+		files = sortedAuthFilePaths(resolved.Files)
+	}
+	slog.Info("agent start: auth resolved",
+		"agent", agentName,
+		"method", resolvedAuthMethodName(resolved),
+		"env_keys", envKeys,
+		"files", files,
+		"no_auth_fallback", noAuthFallback,
+	)
+}
+
 // ErrOCIImageVolumesDisabled is safe to return without exposing a registry or host path.
 var ErrOCIImageVolumesDisabled = errors.New("image volumes require the " + experiments.K8sOCIImageVolumes + " experiment on the Hub")
 
@@ -1645,6 +1695,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 
 	var auth api.AuthConfig
 	var resolvedAuth *api.ResolvedAuth
+	var noAuthFallback bool
 	if !opts.NoAuth {
 		auth = harness.GatherAuthWithEnv(authEnvOverlay, false, authMeta)
 		home, _ := os.UserHomeDir()
@@ -1678,6 +1729,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			if canFallbackToNoAuth(opts.HarnessAuth, noAuthConfig) {
 				util.Debugf("auth: resolution failed, falling back to no-auth mode: %v", err)
 				opts.NoAuth = true
+				noAuthFallback = true
 				warnings = append(warnings, "Auth: no credentials found, starting in no-auth mode")
 				goto authDone
 			}
@@ -1688,6 +1740,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			if canFallbackToNoAuth(opts.HarnessAuth, noAuthConfig) {
 				util.Debugf("auth: resolution returned nil, falling back to no-auth mode")
 				opts.NoAuth = true
+				noAuthFallback = true
 				warnings = append(warnings, "Auth: no credentials found, starting in no-auth mode")
 				goto authDone
 			}
@@ -1712,6 +1765,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 			if canFallbackToNoAuth(opts.HarnessAuth, noAuthConfig) {
 				util.Debugf("auth: validation failed, falling back to no-auth mode: %v", err)
 				opts.NoAuth = true
+				noAuthFallback = true
 				warnings = append(warnings, "Auth: credential validation failed, starting in no-auth mode")
 				goto authDone
 			}
@@ -1811,6 +1865,7 @@ func (m *AgentManager) Start(ctx context.Context, opts api.StartOptions) (*api.A
 		warnings = append(warnings, fmt.Sprintf("Auth: resolved as %s", authDetail))
 	}
 authDone:
+	logResolvedAuth(opts.Name, resolvedAuth, noAuthFallback)
 	if opts.NoAuth {
 		// Clean up stale auth-candidates from a prior run so the
 		// provisioner sees no candidates and runs in no-auth mode.
