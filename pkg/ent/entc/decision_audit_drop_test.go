@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/migrate"
 	"github.com/stretchr/testify/require"
@@ -85,11 +86,34 @@ func (d *decisionDropDriver) Tx(context.Context) (dialect.Tx, error) {
 
 type decisionDropTx struct {
 	dialect.Tx
-	execErr, commitErr error
-	statements         []string
-	commits, rollbacks int
+	tablePresent                 bool
+	queryErr, execErr, commitErr error
+	queries, statements          []string
+	commits, rollbacks           int
 }
 
+func (tx *decisionDropTx) Query(_ context.Context, query string, _, v any) error {
+	tx.queries = append(tx.queries, query)
+	if tx.queryErr != nil {
+		return tx.queryErr
+	}
+	rows := v.(*entsql.Rows)
+	switch query {
+	case "SELECT to_regclass($1)::oid::text":
+		oid := ""
+		if tx.tablePresent {
+			oid = "16384"
+		}
+		rows.ColumnScanner = &nullableStringScanner{val: oid}
+	default:
+		var names []string
+		if tx.tablePresent {
+			names = []string{"1"}
+		}
+		rows.ColumnScanner = &columnNameScanner{names: names, i: -1}
+	}
+	return nil
+}
 func (tx *decisionDropTx) Exec(_ context.Context, query string, args, result any) error {
 	tx.statements = append(tx.statements, query)
 	return tx.execErr
@@ -99,13 +123,15 @@ func (tx *decisionDropTx) Rollback() error { tx.rollbacks++; return nil }
 
 func TestDecisionAuditDrop_AtomicFailure(t *testing.T) {
 	fault := errors.New("fixture fault")
-	for _, stage := range []string{"begin", "exec", "commit"} {
+	for _, stage := range []string{"begin", "query", "exec", "commit"} {
 		t.Run(stage, func(t *testing.T) {
-			tx := &decisionDropTx{}
+			tx := &decisionDropTx{tablePresent: true}
 			driver := &decisionDropDriver{name: dialect.SQLite, tx: tx}
 			switch stage {
 			case "begin":
 				driver.beginErr = fault
+			case "query":
+				tx.queryErr = fault
 			case "exec":
 				tx.execErr = fault
 			case "commit":
@@ -120,26 +146,39 @@ func TestDecisionAuditDrop_AtomicFailure(t *testing.T) {
 			} else {
 				require.Equal(t, 1, tx.rollbacks)
 			}
-			if stage == "exec" {
+			if stage == "query" || stage == "exec" {
 				require.Zero(t, tx.commits)
+			}
+			if stage == "query" {
+				require.Empty(t, tx.statements)
 			}
 		})
 	}
 }
 
 func TestDecisionAuditDrop_PostgresDialect(t *testing.T) {
-	tx := &decisionDropTx{}
-	driver := &decisionDropDriver{name: dialect.Postgres, tx: tx}
-	client := ent.NewClient(ent.Driver(driver))
-	for range 2 {
+	t.Run("table present drops once", func(t *testing.T) {
+		tx := &decisionDropTx{tablePresent: true}
+		driver := &decisionDropDriver{name: dialect.Postgres, tx: tx}
+		client := ent.NewClient(ent.Driver(driver))
 		require.NoError(t, dropDecisionAuditTable(context.Background(), client))
-	}
-	require.Equal(t, []string{"DROP TABLE IF EXISTS decision_audits", "DROP TABLE IF EXISTS decision_audits"}, tx.statements)
-	require.Equal(t, 2, tx.commits)
-	require.Zero(t, tx.rollbacks)
-	driver.name = "unsupported"
+		require.Equal(t, []string{"DROP TABLE IF EXISTS decision_audits"}, tx.statements)
+		require.Equal(t, 1, tx.commits)
+		require.Zero(t, tx.rollbacks)
+	})
+	t.Run("table already absent runs zero DDL", func(t *testing.T) {
+		tx := &decisionDropTx{tablePresent: false}
+		driver := &decisionDropDriver{name: dialect.Postgres, tx: tx}
+		client := ent.NewClient(ent.Driver(driver))
+		require.NoError(t, dropDecisionAuditTable(context.Background(), client))
+		require.Empty(t, tx.statements)
+		require.Zero(t, tx.commits)
+		require.Equal(t, 1, tx.rollbacks)
+	})
+	driver := &decisionDropDriver{name: "unsupported", tx: &decisionDropTx{}}
+	client := ent.NewClient(ent.Driver(driver))
 	require.ErrorContains(t, dropDecisionAuditTable(context.Background(), client), "unsupported dialect")
-	require.Equal(t, 2, driver.begins)
+	require.Zero(t, driver.begins)
 }
 
 // This disposable fixture follows all 25 columns and eight secondary indexes

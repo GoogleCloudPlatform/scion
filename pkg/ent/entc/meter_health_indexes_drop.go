@@ -27,10 +27,11 @@ var legacyMeterHealthTimestampIndexes = []string{
 // heap pages reserve headroom for HOT updates on per-heartbeat liveness writes.
 func dropLegacyMeterHealthTimestampIndexes(ctx context.Context, client *ent.Client) error {
 	driver := client.Driver()
-	switch driver.Dialect() {
+	dial := driver.Dialect()
+	switch dial {
 	case dialect.SQLite, dialect.Postgres:
 	default:
-		return fmt.Errorf("drop legacy meter_health timestamp indexes: unsupported dialect %q", driver.Dialect())
+		return fmt.Errorf("drop legacy meter_health timestamp indexes: unsupported dialect %q", dial)
 	}
 	tx, err := driver.Tx(ctx)
 	if err != nil {
@@ -42,19 +43,37 @@ func dropLegacyMeterHealthTimestampIndexes(ctx context.Context, client *ent.Clie
 			_ = tx.Rollback()
 		}
 	}()
+	var toDrop []string
 	for _, idx := range legacyMeterHealthTimestampIndexes {
+		exists, err := indexExistsInTx(ctx, tx, dial, idx)
+		if err != nil {
+			return fmt.Errorf("probe legacy meter_health index %s: %w", idx, err)
+		}
+		if exists {
+			toDrop = append(toDrop, idx)
+		}
+	}
+	for _, idx := range toDrop {
 		if err := tx.Exec(ctx, "DROP INDEX IF EXISTS "+idx, []any{}, nil); err != nil {
 			return fmt.Errorf("drop legacy meter_health index %s: %w", idx, err)
 		}
 	}
-	if driver.Dialect() == dialect.Postgres {
+	if dial == dialect.Postgres {
 		if err := tx.Exec(ctx, "ALTER TABLE meter_health SET (fillfactor = 80)", []any{}, nil); err != nil {
 			return fmt.Errorf("set meter_health fillfactor: %w", err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit legacy meter_health index removal: %w", err)
+	if len(toDrop) > 0 || dial == dialect.Postgres {
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit legacy meter_health index removal: %w", err)
+		}
+		committed = true
 	}
-	committed = true
+	logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+		name:       "drop_legacy_meter_health_timestamp_indexes",
+		dialect:    dial,
+		objectKind: "index",
+		dropped:    toDrop,
+	})
 	return nil
 }

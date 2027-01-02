@@ -12,6 +12,11 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 )
 
+// templateLegacyColumnDropFloor is the minimum pkg/version.DowngradeFloor tag
+// for dropping the retired templates.config and templates.image columns
+// (ptone/scion#4224, v0.3.0).
+const templateLegacyColumnDropFloor = "nightly-20261009"
+
 // templateLegacyColumns are the retired templates columns, in drop order.
 // Both were write-refused by the hub (400 template_config_in_file /
 // template_image_not_supported) and ignored for agents before they were
@@ -59,6 +64,7 @@ func dropTemplateLegacyColumns(ctx context.Context, client *ent.Client) error {
 	if err != nil {
 		return err
 	}
+	var dropped []string
 	for _, col := range templateLegacyColumns {
 		if !present[col] {
 			continue
@@ -70,11 +76,19 @@ func dropTemplateLegacyColumns(ctx context.Context, client *ent.Client) error {
 		if err := tx.Exec(ctx, stmt, []any{}, nil); err != nil {
 			return fmt.Errorf("drop retired template column %s: %w", col, err)
 		}
+		dropped = append(dropped, col)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit retired template column removal: %w", err)
 	}
 	committed = true
+	logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+		name:           "drop_template_legacy_columns",
+		downgradeFloor: templateLegacyColumnDropFloor,
+		dialect:        name,
+		objectKind:     "column",
+		dropped:        dropped,
+	})
 	return nil
 }
 

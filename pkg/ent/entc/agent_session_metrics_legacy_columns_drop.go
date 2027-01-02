@@ -80,11 +80,23 @@ func dropAgentSessionMetricsLegacyColumns(ctx context.Context, client *ent.Clien
 		return fmt.Errorf("probe agent_session_metrics schema for drop: %w", err)
 	}
 	if !exists {
+		logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+			name:           "drop_agent_session_metrics_legacy_columns",
+			downgradeFloor: agentSessionMetricsLegacyColumnDropFloor,
+			dialect:        dial,
+			objectKind:     "column",
+		})
 		return nil
 	}
 
 	colsToDrop := presentAgentSessionMetricsLegacyColumns(presentCols)
 	if len(colsToDrop) == 0 {
+		logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+			name:           "drop_agent_session_metrics_legacy_columns",
+			downgradeFloor: agentSessionMetricsLegacyColumnDropFloor,
+			dialect:        dial,
+			objectKind:     "column",
+		})
 		return nil
 	}
 
@@ -102,10 +114,22 @@ func dropAgentSessionMetricsLegacyColumns(ctx context.Context, client *ent.Clien
 			return fmt.Errorf("re-probe agent_session_metrics schema under advisory lock: %w", err)
 		}
 		if !exists {
+			logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+				name:           "drop_agent_session_metrics_legacy_columns",
+				downgradeFloor: agentSessionMetricsLegacyColumnDropFloor,
+				dialect:        dial,
+				objectKind:     "column",
+			})
 			return nil
 		}
 		colsToDrop = presentAgentSessionMetricsLegacyColumns(presentCols)
 		if len(colsToDrop) == 0 {
+			logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+				name:           "drop_agent_session_metrics_legacy_columns",
+				downgradeFloor: agentSessionMetricsLegacyColumnDropFloor,
+				dialect:        dial,
+				objectKind:     "column",
+			})
 			return nil
 		}
 	}
@@ -124,6 +148,13 @@ func dropAgentSessionMetricsLegacyColumns(ctx context.Context, client *ent.Clien
 		return fmt.Errorf("commit retired agent_session_metrics column removal: %w", err)
 	}
 	committed = true
+	logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+		name:           "drop_agent_session_metrics_legacy_columns",
+		downgradeFloor: agentSessionMetricsLegacyColumnDropFloor,
+		dialect:        dial,
+		objectKind:     "column",
+		dropped:        colsToDrop,
+	})
 	return nil
 }
 

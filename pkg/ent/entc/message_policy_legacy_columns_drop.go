@@ -13,6 +13,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 )
 
+// messagePolicyLegacyColumnDropFloor is the minimum pkg/version.DowngradeFloor
+// tag for dropping the retired message_policies columns (R-D).
+const messagePolicyLegacyColumnDropFloor = "nightly-20261204"
+
 // messagePolicyLegacyColumns are the retired message_policies columns, in drop
 // order. None participate in any index, constraint, or foreign key.
 //
@@ -89,6 +93,12 @@ func dropMessagePolicyLegacyColumns(ctx context.Context, client *ent.Client) err
 		return fmt.Errorf("probe message_policies columns for drop: %w", err)
 	}
 	if !exists {
+		logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+			name:           "drop_message_policy_legacy_columns",
+			downgradeFloor: messagePolicyLegacyColumnDropFloor,
+			dialect:        dial,
+			objectKind:     "column",
+		})
 		return nil
 	}
 
@@ -99,6 +109,12 @@ func dropMessagePolicyLegacyColumns(ctx context.Context, client *ent.Client) err
 		}
 	}
 	if len(toDrop) == 0 {
+		logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+			name:           "drop_message_policy_legacy_columns",
+			downgradeFloor: messagePolicyLegacyColumnDropFloor,
+			dialect:        dial,
+			objectKind:     "column",
+		})
 		return nil
 	}
 
@@ -125,6 +141,13 @@ func dropMessagePolicyLegacyColumns(ctx context.Context, client *ent.Client) err
 		return fmt.Errorf("commit retired message_policies column removal: %w", err)
 	}
 	committed = true
+	logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+		name:           "drop_message_policy_legacy_columns",
+		downgradeFloor: messagePolicyLegacyColumnDropFloor,
+		dialect:        dial,
+		objectKind:     "column",
+		dropped:        toDrop,
+	})
 	return nil
 }
 
