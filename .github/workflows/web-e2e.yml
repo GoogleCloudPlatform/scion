@@ -203,9 +203,10 @@ jobs:
     name: e2e (${{ matrix.suite }})
     if: ${{ ((github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion') && (github.event_name != 'pull_request' || vars.SCION_HEAVY_CI_GATE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     runs-on: ubuntu-latest
-    # port-proxy runs two suites on two hubs; artifacts-review runs across
-    # Chromium, Firefox and WebKit.
-    timeout-minutes: ${{ (matrix.suite == 'port-proxy' || matrix.suite == 'artifacts-review') && 35 || 20 }}
+    # port-proxy runs two suites on two hubs (+5m for 15m install-deps budget);
+    # artifacts-review runs across Chromium, Firefox and WebKit (already 15m);
+    # standard suites include 15m worst-case install-deps plus build/test headroom.
+    timeout-minutes: ${{ matrix.suite == 'port-proxy' && 40 || (matrix.suite == 'artifacts-review' && 35 || 25) }}
     strategy:
       fail-fast: false
       matrix:
@@ -331,10 +332,13 @@ jobs:
 
       - name: Install Chromium system dependencies
         if: matrix.suite != 'artifacts-review'
-        timeout-minutes: 10
+        timeout-minutes: 15
         working-directory: ./web
-        # Worst-case: 3*(140+15) + 30 backoff + 2*35 apt cleanup = 565s (< 10m).
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
+        # Worst-case: 3*(240+15) + 30 backoff + 2*35 apt cleanup = 865s (< 15m).
+        # Matches the artifacts-review install-deps budget below so slow Ubuntu
+        # apt mirror episodes finish downloading the ~22 MB of font packages
+        # instead of timing out at 140s.
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 240 --backoff 10 -- install-deps chromium
 
       # artifacts-review runs across Chromium, Firefox and WebKit (ptone/scion#6142),
       # so it uses a separate cache key to avoid inflating the Chromium-only cache.
