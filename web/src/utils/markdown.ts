@@ -114,10 +114,12 @@ function allowedUriRegexp(options?: MarkdownRenderOptions): RegExp | undefined {
   return undefined;
 }
 
-// Matches DOMPurify's ATTR_WHITESPACE normalization so beforeSanitizeAttributes
-// catches any whitespace/control-char-padded `scion:` URI before DOMPurify trims it.
+// Strip ASCII controls, JS whitespace (\s includes U+202F, U+FEFF, U+00A0, U+1680,
+// U+2000-U+200A, U+2028/2029, U+205F, U+3000), and Unicode format characters
+// (\p{Cf} includes U+180E, U+200B-U+200F, U+FEFF, etc.) so strict scion: URI
+// checks are independent of DOMPurify's trim()/ATTR_WHITESPACE stripping order.
 // eslint-disable-next-line no-control-regex
-const URI_STRIP_WS = /[\u0000-\u0020\u00A0\u1680\u180E\u2000-\u2029\u205F\u3000]/g;
+const URI_STRIP_WS = /[\u0000-\u0020\u007F-\u009F\s\u180E\p{Cf}]/gu;
 
 /** Result of the lazy-loaded renderer. */
 export interface MarkdownRenderer {
@@ -226,15 +228,15 @@ export async function getMarkdownRenderer(): Promise<MarkdownRenderer> {
 
       let activeStrictArtifactCheck: { allowAttachmentLinks: boolean } | null = null;
 
-      // Enforce strict scion://artifact href validation on raw attribute values
-      // (before DOMPurify trims whitespace or applies /i regex matching) when
-      // allowScionArtifactLinks is active for the current sanitize call.
-      purify.addHook('beforeSanitizeAttributes', (node: Element) => {
+      const enforceStrictScionAttrs = (node: Element): void => {
         if (!activeStrictArtifactCheck || !node.attributes) return;
+        const isHtmlAnchor =
+          node.tagName === 'A' &&
+          (!node.namespaceURI || node.namespaceURI === 'http://www.w3.org/1999/xhtml');
         for (const attr of Array.from(node.attributes)) {
-          const normalized = attr.value.replace(URI_STRIP_WS, '').toLowerCase();
+          const normalized = attr.value.trim().replace(URI_STRIP_WS, '').toLowerCase();
           if (!normalized.startsWith('scion:')) continue;
-          if (node.tagName === 'A' && attr.name.toLowerCase() === 'href') {
+          if (isHtmlAnchor && attr.name.toLowerCase() === 'href') {
             if (parseStrictArtifactHref(attr.value) !== null) continue;
             if (
               activeStrictArtifactCheck.allowAttachmentLinks &&
@@ -247,10 +249,18 @@ export async function getMarkdownRenderer(): Promise<MarkdownRenderer> {
           }
           node.removeAttribute(attr.name);
         }
-      });
+      };
 
-      // Add a hook so all anchors open in a new tab with noopener noreferrer.
+      // Enforce strict scion://artifact href validation on raw attribute values
+      // (before DOMPurify trims whitespace or applies /i regex matching) when
+      // allowScionArtifactLinks is active for the current sanitize call.
+      purify.addHook('beforeSanitizeAttributes', enforceStrictScionAttrs);
+
+      // Re-enforce after DOMPurify's attribute sanitization so no scion:// URI
+      // can survive regardless of DOMPurify's internal stripping order, and add
+      // target/rel on all anchors.
       purify.addHook('afterSanitizeAttributes', (node: Element) => {
+        enforceStrictScionAttrs(node);
         if (node.tagName === 'A') {
           node.setAttribute('target', '_blank');
           node.setAttribute('rel', 'noopener noreferrer');

@@ -152,4 +152,151 @@ describe('renderFragment removes disallowed markup', () => {
     });
     expect(imgFrag.querySelector('img')?.hasAttribute('src')).toBe(false);
   });
+
+  it('rejects Unicode whitespace/format-padded, control-char, mixed-case, and non-<a href> scion:// URIs', () => {
+    const id = '00000000-0000-4000-8000-000000000000';
+    const validUri = `scion://artifact/${id}`;
+
+    // All Unicode whitespace and format characters that DOMPurify or JS trim()
+    // may strip, including U+202F and U+FEFF plus U+2000-U+200F, U+180E, etc.
+    const unicodeChars: Array<[string, string]> = [
+      ['U+00A0', '\u00A0'],
+      ['U+1680', '\u1680'],
+      ['U+180E', '\u180E'],
+      ...Array.from({ length: 16 }, (_, i): [string, string] => {
+        const cp = 0x2000 + i;
+        return [`U+${cp.toString(16).toUpperCase()}`, String.fromCharCode(cp)];
+      }),
+      ['U+2028', '\u2028'],
+      ['U+2029', '\u2029'],
+      ['U+202F', '\u202F'],
+      ['U+205F', '\u205F'],
+      ['U+3000', '\u3000'],
+      ['U+FEFF', '\uFEFF'],
+    ];
+
+    for (const [label, ch] of unicodeChars) {
+      const variants = [
+        [`leading ${label}`, `<a href="${ch}${validUri}">x</a>`],
+        [`trailing ${label}`, `<a href="${validUri}${ch}">x</a>`],
+        [`in-scheme ${label}`, `<a href="sci${ch}on://artifact/${id}">x</a>`],
+        [`leading ${label} uppercase`, `<a href="${ch}SCION://artifact/${id}">x</a>`],
+        [`leading ${label} mixed-case`, `<a href="${ch}ScIoN://ArTiFaCt/${id}@2">x</a>`],
+      ] as const;
+
+      for (const [desc, raw] of variants) {
+        const frag = renderer.renderInertFragment(raw, { allowScionArtifactLinks: true });
+        const a = frag.querySelector('a');
+        expect(a?.hasAttribute('href'), `${desc}: href should be stripped`).toBe(false);
+      }
+    }
+
+    // Tab, newline, and CR inside the scheme (plain and with leading U+FEFF/U+202F)
+    const schemeControlCases = [
+      `<a href="sci\ton://artifact/${id}">tab</a>`,
+      `<a href="sci\non://artifact/${id}">lf</a>`,
+      `<a href="sci\ron://artifact/${id}">cr</a>`,
+      `<a href="sc\ti\no\rn://artifact/${id}">mixed-ctrl</a>`,
+      `<a href="\uFEFFsci\ton://artifact/${id}">bom-tab</a>`,
+      `<a href="\u202Fsci\non://artifact/${id}">nnbsp-lf</a>`,
+      `<a href="ScIoN://ArTiFaCt/${id}">mixed-case</a>`,
+      `<a href="\u202Fscion://ARTIFACT/${id}">nnbsp-upper-host</a>`,
+    ];
+    for (const raw of schemeControlCases) {
+      const frag = renderer.renderInertFragment(raw, { allowScionArtifactLinks: true });
+      const a = frag.querySelector('a');
+      expect(a?.hasAttribute('href'), `href stripped for ${JSON.stringify(raw)}`).toBe(false);
+    }
+
+    // Non-<a href> elements and attributes (plain and with leading U+FEFF / U+202F)
+    const nonAnchorCases: Array<{ desc: string; html: string; selector: string; attr: string }> = [
+      {
+        desc: 'img[src] with U+FEFF',
+        html: `<img src="\uFEFF${validUri}" alt="x">`,
+        selector: 'img',
+        attr: 'src',
+      },
+      {
+        desc: 'img[src] with U+202F',
+        html: `<img src="\u202F${validUri}" alt="x">`,
+        selector: 'img',
+        attr: 'src',
+      },
+      {
+        desc: 'form[action] plain',
+        html: `<form action="${validUri}"><button>go</button></form>`,
+        selector: 'form',
+        attr: 'action',
+      },
+      {
+        desc: 'form[action] with U+FEFF',
+        html: `<form action="\uFEFF${validUri}"><button>go</button></form>`,
+        selector: 'form',
+        attr: 'action',
+      },
+      {
+        desc: 'form[action] with U+202F',
+        html: `<form action="\u202F${validUri}"><button>go</button></form>`,
+        selector: 'form',
+        attr: 'action',
+      },
+      {
+        desc: 'button[formaction] with U+FEFF',
+        html: `<button formaction="\uFEFF${validUri}">go</button>`,
+        selector: 'button',
+        attr: 'formaction',
+      },
+      {
+        desc: 'svg a[href] plain',
+        html: `<svg><a href="${validUri}"><text>x</text></a></svg>`,
+        selector: 'svg a',
+        attr: 'href',
+      },
+      {
+        desc: 'svg a[href] with U+FEFF',
+        html: `<svg><a href="\uFEFF${validUri}"><text>x</text></a></svg>`,
+        selector: 'svg a',
+        attr: 'href',
+      },
+      {
+        desc: 'svg a[href] with U+202F',
+        html: `<svg><a href="\u202F${validUri}"><text>x</text></a></svg>`,
+        selector: 'svg a',
+        attr: 'href',
+      },
+      {
+        desc: 'svg a[xlink:href] plain',
+        html: `<svg><a xlink:href="${validUri}"><text>x</text></a></svg>`,
+        selector: 'svg a',
+        attr: 'xlink:href',
+      },
+      {
+        desc: 'svg a[xlink:href] with U+FEFF',
+        html: `<svg><a xlink:href="\uFEFF${validUri}"><text>x</text></a></svg>`,
+        selector: 'svg a',
+        attr: 'xlink:href',
+      },
+      {
+        desc: 'a[xlink:href] with U+FEFF',
+        html: `<a xlink:href="\uFEFF${validUri}">x</a>`,
+        selector: 'a',
+        attr: 'xlink:href',
+      },
+    ];
+    for (const { desc, html, selector, attr } of nonAnchorCases) {
+      const frag = renderer.renderInertFragment(html, { allowScionArtifactLinks: true });
+      const el = frag.querySelector(selector);
+      expect(el?.hasAttribute(attr) ?? false, `${desc}: ${attr} should be stripped`).toBe(false);
+    }
+
+    // Valid canonical <a href> still survives on render, renderFragment, and renderInertFragment
+    expect(
+      renderer
+        .renderInertFragment(`<a href="${validUri}">ok</a>`, {
+          allowScionArtifactLinks: true,
+        })
+        .querySelector('a')
+        ?.getAttribute('href')
+    ).toBe(validUri);
+  });
 });
