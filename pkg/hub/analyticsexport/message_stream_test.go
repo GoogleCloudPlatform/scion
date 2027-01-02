@@ -401,3 +401,196 @@ func TestMessageEventsStream_SyntheticEdgeCasesAndPrivacyCanary(t *testing.T) {
 	}
 	_ = strPtr
 }
+
+func TestMessageEventsStream_WindowLargerThanBatchSizeAndLateCommitBeyondPage1(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		name := "long_lived_stream"
+		if restart {
+			name = "fresh_stream_per_tick"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			client := enttest.NewClient(t)
+			cs := entadapter.NewCompositeStore(client)
+
+			projID := uuid.New()
+			t0 := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+
+			// Seed a pre-enable message 1 minute before t0 (inside 5m of t0);
+			// strict forward-only first enablement must NEVER export it.
+			preID := uuid.New()
+			if _, err := client.Message.Create().
+				SetID(preID).
+				SetProjectID(projID).
+				SetSender("user:pre@example.com").
+				SetRecipient("agent:a1").
+				SetMsg("pre-enable").
+				SetCreated(t0.Add(-1 * time.Minute)).
+				Save(ctx); err != nil {
+				t.Fatalf("seed pre-enable message: %v", err)
+			}
+
+			clk := WithMessageClock(func(context.Context) (time.Time, error) { return t0, nil })
+			s := NewMessageEventsStream(cs, "f457dad9e8e4", clk)
+			cfg := DefaultConfig()
+			cfg.BatchSize = 3
+			cfg.LagWindow = 2 * time.Minute
+
+			// Initialize cursor at t0.
+			if b, err := s.NextBatch(ctx, t0, cfg); err != nil || len(b.Rows) != 0 {
+				t.Fatalf("initial NextBatch = (%d rows, %v), want (0, nil)", len(b.Rows), err)
+			}
+
+			// Insert 10 messages 1 second apart (all inside one 5m window, > BatchSize=3).
+			wantIDs := make(map[string]bool, 10)
+			for i := 0; i < 10; i++ {
+				id := uuid.New()
+				wantIDs[id.String()] = true
+				if _, err := client.Message.Create().
+					SetID(id).
+					SetProjectID(projID).
+					SetSender("user:a@example.com").
+					SetRecipient("agent:b").
+					SetMsg("burst").
+					SetCreated(t0.Add(time.Duration(i+1) * time.Second)).
+					Save(ctx); err != nil {
+					t.Fatalf("seed burst msg %d: %v", i, err)
+				}
+			}
+
+			exportedIDs := make(map[string]int)
+			for tick := 0; tick < 6; tick++ {
+				if restart {
+					s = NewMessageEventsStream(cs, "f457dad9e8e4", clk)
+				}
+				now := t0.Add(time.Duration(tick+5) * time.Minute)
+				b, err := s.NextBatch(ctx, now, cfg)
+				if err != nil {
+					t.Fatalf("tick %d NextBatch: %v", tick, err)
+				}
+				for _, raw := range b.Rows {
+					var rec telemetrycontract.MessageExportRecordV1
+					if err := json.Unmarshal(raw, &rec); err != nil {
+						t.Fatalf("unmarshal: %v", err)
+					}
+					if rec.MessageID == preID.String() {
+						t.Fatalf("exported pre-enable message %s on tick %d", preID, tick)
+					}
+					exportedIDs[rec.MessageID]++
+				}
+				if b.Ack != nil {
+					if err := b.Ack(ctx, WriteResult{ObjectPath: "obj", WrittenAt: now}); err != nil {
+						t.Fatalf("tick %d Ack: %v", tick, err)
+					}
+				}
+			}
+
+			if len(exportedIDs) != 10 {
+				t.Fatalf("exported %d distinct rows, want 10", len(exportedIDs))
+			}
+			for id := range wantIDs {
+				if exportedIDs[id] == 0 {
+					t.Errorf("missing expected message %s", id)
+				}
+			}
+			cur, err := s.MessageExportCursor(ctx)
+			if err != nil || cur == nil || !cur.CreatedAt.Equal(t0.Add(10*time.Second)) {
+				t.Fatalf("cursor = (%+v, %v), want CreatedAt=%v", cur, err, t0.Add(10*time.Second))
+			}
+
+			// For long-lived stream, insert a late-committed row between row 4 and row 5
+			// (beyond page 1 of BatchSize=3 inside the 5m overlap window) and verify capture.
+			if !restart {
+				lateID := uuid.New()
+				if _, err := client.Message.Create().
+					SetID(lateID).
+					SetProjectID(projID).
+					SetSender("user:late@example.com").
+					SetRecipient("agent:b").
+					SetMsg("late beyond page 1").
+					SetCreated(t0.Add(4500 * time.Millisecond)).
+					Save(ctx); err != nil {
+					t.Fatalf("seed late msg: %v", err)
+				}
+				b, err := s.NextBatch(ctx, t0.Add(12*time.Minute), cfg)
+				if err != nil {
+					t.Fatalf("late NextBatch: %v", err)
+				}
+				if len(b.Rows) != 1 {
+					t.Fatalf("late NextBatch returned %d rows, want 1", len(b.Rows))
+				}
+				var rec telemetrycontract.MessageExportRecordV1
+				if err := json.Unmarshal(b.Rows[0], &rec); err != nil {
+					t.Fatalf("unmarshal late: %v", err)
+				}
+				if rec.MessageID != lateID.String() {
+					t.Fatalf("late rec ID = %s, want %s", rec.MessageID, lateID)
+				}
+			}
+		})
+	}
+}
+
+func TestMessageEventsStream_LateCommitOlderThanLookbackWindowLoggedAndCounted(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	projID := uuid.New()
+	t0 := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+
+	var logBuf syncLogBuf
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	s := NewMessageEventsStream(cs, "f457dad9e8e4",
+		WithMessageClock(func(context.Context) (time.Time, error) { return t0, nil }),
+		WithMessageLogger(logger),
+	)
+	cfg := DefaultConfig()
+	cfg.LagWindow = 2 * time.Minute
+
+	// Initialize at t0.
+	_, _ = s.NextBatch(ctx, t0, cfg)
+
+	// Export one message in bucket [10:00, 10:05).
+	if _, err := client.Message.Create().
+		SetID(uuid.New()).
+		SetProjectID(projID).
+		SetSender("user:a@example.com").
+		SetRecipient("agent:b").
+		SetMsg("in-bucket").
+		SetCreated(t0.Add(1 * time.Minute)).
+		Save(ctx); err != nil {
+		t.Fatalf("seed msg1: %v", err)
+	}
+	b, err := s.NextBatch(ctx, t0.Add(4*time.Minute), cfg)
+	if err != nil || len(b.Rows) != 1 {
+		t.Fatalf("first export = (%d, %v), want (1, nil)", len(b.Rows), err)
+	}
+	if err := b.Ack(ctx, WriteResult{ObjectPath: "obj/1", WrittenAt: t0.Add(4 * time.Minute)}); err != nil {
+		t.Fatalf("ack1: %v", err)
+	}
+
+	// Now inject a late-committed message backdated into [10:00, 10:05) after
+	// time has moved past 10:15 (well older than the 5m overlap lookback).
+	if _, err := client.Message.Create().
+		SetID(uuid.New()).
+		SetProjectID(projID).
+		SetSender("user:late@example.com").
+		SetRecipient("agent:b").
+		SetMsg("late beyond lookback").
+		SetCreated(t0.Add(2 * time.Minute)).
+		Save(ctx); err != nil {
+		t.Fatalf("seed late msg: %v", err)
+	}
+
+	// Run a tick at 10:20; reconciliation must detect, count, and WARN on the late commit.
+	if _, err := s.NextBatch(ctx, t0.Add(20*time.Minute), cfg); err != nil {
+		t.Fatalf("reconcile NextBatch: %v", err)
+	}
+	if got := s.LateCommitsTotal(); got != 1 {
+		t.Fatalf("LateCommitsTotal() = %d, want 1", got)
+	}
+	if !strings.Contains(logBuf.String(), "detected late-committed messages older than lookback window") {
+		t.Errorf("expected structured WARN log for late commit, got: %s", logBuf.String())
+	}
+}

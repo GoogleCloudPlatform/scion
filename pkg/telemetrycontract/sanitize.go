@@ -104,16 +104,28 @@ func SanitizeRunID(s string) (val string, redacted bool) {
 }
 
 // SanitizeDeliveryID validates server-generated delivery_id values, accepting
-// canonical RFC 4122 UUIDs, ULIDs, or Hub-minted rid1_ IDs.
-// Empty input returns ("", false); any other value returns ("", true).
-func SanitizeDeliveryID(s string) (val string, redacted bool) {
-	return SanitizeRunID(s)
+// canonical RFC 4122 UUIDs, ULIDs, or Hub-minted rid1_ hex IDs. Any other
+// non-empty format is pseudonymized via per-hub HMAC-SHA256 ("hmac_<16-hex>")
+// and flagged with redacted=true so unknown formats never collapse onto an
+// empty delivery key. Empty input returns ("", false).
+// If hubSalt is empty for an unrecognized non-empty value, fails closed by
+// returning ("", true).
+func SanitizeDeliveryID(hubSalt, s string) (val string, redacted bool) {
+	if s == "" {
+		return "", false
+	}
+	if v, red := SanitizeRunID(s); !red && v != "" {
+		return v, false
+	}
+	return PseudonymizeOpaqueID(hubSalt, s), true
 }
 
 // SanitizeToolCallID validates native tool_call_id values, accepting canonical
 // RFC 4122 UUIDs, ULIDs, ^call_[0-9A-Za-z]{8,36}$, or ^toolu_[0-9A-Za-z]{8,36}$.
 // Any other non-empty value is pseudonymized via per-hub HMAC-SHA256
 // ("hmac_<16-hex>") and flagged with redacted=true. Empty input returns ("", false).
+// If hubSalt is empty for an unrecognized non-empty value, fails closed by
+// returning ("", true).
 func SanitizeToolCallID(hubSalt, s string) (val string, redacted bool) {
 	if s == "" {
 		return "", false
@@ -127,50 +139,16 @@ func SanitizeToolCallID(hubSalt, s string) (val string, redacted bool) {
 	return PseudonymizeOpaqueID(hubSalt, s), true
 }
 
-// SanitizeTypedID validates that s is one of the strictly typed opaque ID
-// formats allowed in analytics exports (UUID, ULID, rid1_, call_, toolu_).
-// Prefer the field-specific helpers (SanitizeUUID, SanitizePrincipalID,
-// SanitizeRunID, SanitizeDeliveryID, SanitizeToolCallID) whenever the field
-// semantics are known.
-//
-// Empty input returns ("", false) — not redacted.
-// Any other value (including emails, spaces, paths, human names, or arbitrary
-// alphanumeric tokens) is suppressed, returning ("", true).
-func SanitizeTypedID(s string) (val string, redacted bool) {
-	if s == "" {
-		return "", false
-	}
-	if u, red := SanitizeUUID(s); !red && u != "" {
-		return u, false
-	}
-	if ulidPattern.MatchString(s) ||
-		rid1Pattern.MatchString(s) ||
-		callPattern.MatchString(s) ||
-		tooluPattern.MatchString(s) {
-		return s, false
-	}
-	return "", true
-}
-
-// SanitizeOpaqueID is an alias for SanitizeTypedID enforcing strict typed
-// opaque ID validation (UUID, ULID, or strictly typed Hub/tool ID prefix).
-// Empty input returns ("", false); any unrecognized value returns ("", true).
-func SanitizeOpaqueID(s string) (val string, redacted bool) {
-	return SanitizeTypedID(s)
-}
-
 // PseudonymizeOpaqueID returns a deterministic per-hub HMAC-SHA256 pseudonym
 // ("hmac_" + 16 hex chars) for non-empty values such as custom harness_config
-// slugs, session IDs, or non-standard tool call IDs. Empty input returns "".
+// slugs, session IDs, delivery IDs, or non-standard tool call IDs.
+// Fails closed (returns "") if s or hubSalt is empty so values are never hashed
+// with a public constant key.
 func PseudonymizeOpaqueID(hubSalt, s string) string {
-	if s == "" {
+	if s == "" || hubSalt == "" {
 		return ""
 	}
-	key := hubSalt
-	if key == "" {
-		key = "scion-analytics-v1"
-	}
-	mac := hmac.New(sha256.New, []byte(key))
+	mac := hmac.New(sha256.New, []byte(hubSalt))
 	_, _ = mac.Write([]byte("scion-analytics-v1:"))
 	_, _ = mac.Write([]byte(s))
 	sum := mac.Sum(nil)
@@ -252,23 +230,29 @@ func IsBookkeepingMessage(msgType, recipientKind string) bool {
 	return recipientKind == "participant" || msgType == "event"
 }
 
-// validChannels is the closed allowlist of message channels.
+// validChannels is the closed allowlist of message channels produced by the Hub
+// and its integrations.
 var validChannels = map[string]string{
-	"web":      "web",
-	"discord":  "discord",
-	"telegram": "telegram",
-	"slack":    "slack",
-	"email":    "email",
-	"cli":      "cli",
-	"api":      "api",
-	"voice":    "voice",
-	"live":     "live",
-	"github":   "github",
-	"webhook":  "webhook",
-	"schedule": "schedule",
-	"trigger":  "trigger",
-	"internal": "internal",
-	"agent":    "agent",
+	"web":                            "web",
+	"discord":                        "discord",
+	"telegram":                       "telegram",
+	"slack":                          "slack",
+	"teams":                          "teams",
+	"gchat":                          "gchat",
+	"googlechat":                     "googlechat",
+	"email":                          "email",
+	"cli":                            "cli",
+	"api":                            "api",
+	"voice":                          "voice",
+	"live":                           "live",
+	"github":                         "github",
+	"webhook":                        "webhook",
+	"scheduler":                      "scheduler",
+	"trigger":                        "trigger",
+	"artifact-review":                "artifact-review",
+	"artifact-ownership-transferred": "artifact-ownership-transferred",
+	"internal":                       "internal",
+	"agent":                          "agent",
 }
 
 // SanitizeChannel maps raw channel through the closed allowlist.
@@ -484,5 +468,8 @@ func SanitizeHarnessConfig(hubSalt, raw string) (config *string, hash *string) {
 	}
 	custom := "custom"
 	h := PseudonymizeOpaqueID(hubSalt, s)
+	if h == "" {
+		return &custom, nil
+	}
 	return &custom, &h
 }

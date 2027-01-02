@@ -134,6 +134,21 @@ func messageAnalyticsStreamLocked(s *Server) *analyticsexport.MessageEventsStrea
 	return s.analyticsMessageStream
 }
 
+// wireMessageExportGuard attaches the message_events export cursor guard to sw
+// when the server's store supports MessageAnalyticsExportStore, avoiding a
+// typed-nil interface value when the stream is unavailable.
+func wireMessageExportGuard(s *Server, sw *chatRetentionSweeper) {
+	s.mu.Lock()
+	ms := messageAnalyticsStreamLocked(s)
+	s.mu.Unlock()
+	if ms != nil {
+		sw.messageExportCursor = ms
+	}
+	sw.messageExportEnabled = func() bool {
+		return s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
+	}
+}
+
 // analyticsExportHandler returns the 1-minute recurring singleton handler
 // registered with Scheduler under store.LockAnalyticsExport. Gated behind
 // tokenomics.analytics_export (re-checked on every tick).

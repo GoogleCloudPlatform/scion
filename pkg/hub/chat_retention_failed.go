@@ -109,7 +109,7 @@ func samePosition(a, b store.ChatRetentionPosition) bool {
 func (sw *chatRetentionSweeper) PurgeFailed(ctx context.Context, cutoff time.Time, cfg opsettings.ChatRetentionConfig) (failedPurgeResult, error) {
 	res := failedPurgeResult{ByProject: map[string]store.ChatRetentionCounts{}}
 	start := sw.now()
-	effCutoff, _, skip := analyticsexport.ResolveMessageRetentionCutoff(
+	dec := analyticsexport.ResolveMessageRetentionCutoff(
 		ctx,
 		sw.messageExportCursor,
 		sw.messageExportEnabled,
@@ -119,10 +119,10 @@ func (sw *chatRetentionSweeper) PurgeFailed(ctx context.Context, cutoff time.Tim
 		"failed-message-retention",
 		slog.Default(),
 	)
-	if skip {
+	if dec.Skip {
 		return res, nil
 	}
-	cutoff = effCutoff
+	cutoff = dec.EffectiveCutoff
 	remaining, hasDeadline := chatRetentionTimeLeft(ctx)
 	budgetEnd := chatRetentionBudgetEnd(start, remaining, hasDeadline, cfg)
 
@@ -132,6 +132,7 @@ func (sw *chatRetentionSweeper) PurgeFailed(ctx context.Context, cutoff time.Tim
 	}
 	pos := cursor.Position
 	walkErr := sw.walkFailed(ctx, cutoff, cfg, budgetEnd, &pos, &res)
+	analyticsexport.LogForcedMessageRetentionPurge(slog.Default(), "failed-message-retention", res.Total().Failed, dec)
 
 	next := pos
 	if res.Done {

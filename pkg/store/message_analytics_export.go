@@ -36,9 +36,11 @@ type MessageExportCursor struct {
 // exporter's message_events stream (stored in hub_settings under
 // MessageAnalyticsExportStateSection).
 type MessageAnalyticsExportState struct {
-	Cursor        *MessageExportCursor `json:"cursor,omitempty"`
-	LastExportAt  *time.Time           `json:"last_export_at,omitempty"`
-	LastObjectKey string               `json:"last_object_key,omitempty"`
+	Cursor              *MessageExportCursor `json:"cursor,omitempty"`
+	InitialCursorAt     *time.Time           `json:"initial_cursor_at,omitempty"`
+	LastExportAt        *time.Time           `json:"last_export_at,omitempty"`
+	LastObjectKey       string               `json:"last_object_key,omitempty"`
+	LastOverlapCursorID string               `json:"last_overlap_cursor_id,omitempty"`
 }
 
 // MessageExportRow carries the allowlisted metadata projection of one committed
@@ -96,4 +98,14 @@ type MessageAnalyticsExportStore interface {
 	// oldest messages row strictly after `after` (ignoring the lag window), or
 	// (nil, nil) when no unexported rows exist.
 	OldestUnexportedMessageCreatedAt(ctx context.Context, after *MessageExportCursor) (*time.Time, error)
+
+	// CountUnexportedMessagesBefore returns the number of messages strictly
+	// after `after` (or all messages when `after` is nil) whose created
+	// timestamp is strictly before `createdBefore`.
+	CountUnexportedMessagesBefore(ctx context.Context, after *MessageExportCursor, createdBefore time.Time) (int64, error)
+
+	// CountMessagesCreatedInWindow returns the number of messages with
+	// startInclusive <= created < endExclusive. Used for lightweight
+	// reconciliation of late commits older than the overlap lookback window.
+	CountMessagesCreatedInWindow(ctx context.Context, startInclusive, endExclusive time.Time) (int64, error)
 }

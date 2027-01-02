@@ -37,9 +37,11 @@ type DeliveryMessageLinkV1 struct {
 //	{hub_id}/analytics/v1/delivery_events/dt=YYYY-MM-DD/{ulid}.jsonl.gz
 //
 // Privacy invariant: zero free-text fields (req.Text, ReadyDiag.Detail, error
-// strings, emails, names, paths, URLs) exist on this struct. Nullable columns
-// serialize explicitly as JSON null (no omitempty); message_links serializes
-// as a JSON array (empty [], never null); timestamps are RFC3339Nano UTC strings.
+// strings, emails, names, paths, URLs) exist on this struct. Nullable scalar
+// fields serialize as JSON null unless marked omitempty (harness_config_hash,
+// latency_ms, text_bytes); message_links uses omitempty (omitted when empty,
+// which BigQuery loads as an empty REPEATED array); timestamps are RFC3339Nano
+// UTC strings.
 type DeliveryExportRecordV1 struct {
 	SchemaVersion     int                     `json:"schema_version"`
 	ProducerBuild     string                  `json:"producer_build"`
@@ -74,8 +76,8 @@ type DeliveryExportRecordV1 struct {
 
 // Normalize returns a copy of r with SchemaVersion defaulted to
 // DeliveryExportSchemaVersionV1 (when zero), ProducerBuild defaulted to
-// "unknown" (when empty), and nil MessageLinks replaced with an empty slice so
-// JSON encoding always emits [] rather than null.
+// "unknown" (when empty), Source defaulted to "other", and Outcome defaulted
+// to "unknown". Empty or nil MessageLinks are omitted via omitempty.
 func (r DeliveryExportRecordV1) Normalize() DeliveryExportRecordV1 {
 	if r.SchemaVersion == 0 {
 		r.SchemaVersion = DeliveryExportSchemaVersionV1
@@ -88,9 +90,6 @@ func (r DeliveryExportRecordV1) Normalize() DeliveryExportRecordV1 {
 	}
 	if r.Outcome == "" {
 		r.Outcome = "unknown"
-	}
-	if r.MessageLinks == nil {
-		r.MessageLinks = []DeliveryMessageLinkV1{}
 	}
 	return r
 }

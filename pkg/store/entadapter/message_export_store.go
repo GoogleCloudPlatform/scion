@@ -54,6 +54,10 @@ func (s *MessageStore) GetMessageAnalyticsExportState(ctx context.Context) (*sto
 	if st.Cursor != nil {
 		st.Cursor.CreatedAt = st.Cursor.CreatedAt.UTC()
 	}
+	if st.InitialCursorAt != nil {
+		t := st.InitialCursorAt.UTC()
+		st.InitialCursorAt = &t
+	}
 	if st.LastExportAt != nil {
 		t := st.LastExportAt.UTC()
 		st.LastExportAt = &t
@@ -71,6 +75,10 @@ func (s *MessageStore) SaveMessageAnalyticsExportState(ctx context.Context, stat
 		curCopy := *state.Cursor
 		curCopy.CreatedAt = curCopy.CreatedAt.UTC()
 		normalized.Cursor = &curCopy
+	}
+	if state.InitialCursorAt != nil {
+		t := state.InitialCursorAt.UTC()
+		normalized.InitialCursorAt = &t
 	}
 	if state.LastExportAt != nil {
 		t := state.LastExportAt.UTC().Truncate(time.Microsecond)
@@ -317,30 +325,21 @@ WHERE m.created <= ?`,
 }
 
 // OldestUnexportedMessageCreatedAt implements store.MessageAnalyticsExportStore.
+// It projects only the `created` column so message bodies and delegate addresses
+// are never loaded into Go memory.
 func (s *MessageStore) OldestUnexportedMessageCreatedAt(ctx context.Context, after *store.MessageExportCursor) (*time.Time, error) {
-	q := s.client.Message.Query()
-	if after != nil {
-		ts := after.CreatedAt.UTC()
-		if after.ID == "" {
-			q = q.Where(message.CreatedGT(ts))
-		} else if parsedID, err := uuid.Parse(after.ID); err == nil {
-			q = q.Where(
-				message.Or(
-					message.CreatedGT(ts),
-					message.And(message.CreatedEQ(ts), message.IDGT(parsedID)),
-				),
-			)
-		} else {
-			q = q.Where(message.CreatedGT(ts))
-		}
+	q := applyMessageAfterCursor(s.client.Message.Query(), after)
+	var rows []struct {
+		Created time.Time `sql:"created"`
 	}
-	rows, err := q.
+	err := q.
 		Order(
 			message.ByCreated(entsql.OrderAsc()),
 			message.ByID(entsql.OrderAsc()),
 		).
 		Limit(1).
-		All(ctx)
+		Select(message.FieldCreated).
+		Scan(ctx, &rows)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -349,6 +348,52 @@ func (s *MessageStore) OldestUnexportedMessageCreatedAt(ctx context.Context, aft
 	}
 	ts := rows[0].Created.UTC()
 	return &ts, nil
+}
+
+// CountUnexportedMessagesBefore implements store.MessageAnalyticsExportStore.
+func (s *MessageStore) CountUnexportedMessagesBefore(ctx context.Context, after *store.MessageExportCursor, createdBefore time.Time) (int64, error) {
+	q := applyMessageAfterCursor(
+		s.client.Message.Query().Where(message.CreatedLT(createdBefore.UTC())),
+		after,
+	)
+	n, err := q.Count(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return int64(n), nil
+}
+
+// CountMessagesCreatedInWindow implements store.MessageAnalyticsExportStore.
+func (s *MessageStore) CountMessagesCreatedInWindow(ctx context.Context, startInclusive, endExclusive time.Time) (int64, error) {
+	n, err := s.client.Message.Query().
+		Where(
+			message.CreatedGTE(startInclusive.UTC()),
+			message.CreatedLT(endExclusive.UTC()),
+		).
+		Count(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return int64(n), nil
+}
+
+func applyMessageAfterCursor(q *ent.MessageQuery, after *store.MessageExportCursor) *ent.MessageQuery {
+	if after == nil {
+		return q
+	}
+	ts := after.CreatedAt.UTC()
+	if after.ID == "" {
+		return q.Where(message.CreatedGT(ts))
+	}
+	if parsedID, err := uuid.Parse(after.ID); err == nil {
+		return q.Where(
+			message.Or(
+				message.CreatedGT(ts),
+				message.And(message.CreatedEQ(ts), message.IDGT(parsedID)),
+			),
+		)
+	}
+	return q.Where(message.CreatedGT(ts))
 }
 
 func nullStringPtr(ns sql.NullString) *string {

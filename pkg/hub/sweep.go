@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
-	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -224,15 +223,12 @@ func (s *Server) failedMessageRetentionHandler() func(ctx context.Context) {
 		// The attachments a purge unlinks lose their bytes, then their
 		// rows; without an attachment store the rows stay for the
 		// attachment GC.
-		s.mu.Lock()
+		s.mu.RLock()
 		if as := s.attachmentStore; as != nil {
 			sw.attachments = as
 		}
-		sw.messageExportCursor = messageAnalyticsStreamLocked(s)
-		s.mu.Unlock()
-		sw.messageExportEnabled = func() bool {
-			return s.experimentEnabled(experiments.TokenomicsAnalyticsExport)
-		}
+		s.mu.RUnlock()
+		wireMessageExportGuard(s, sw)
 		res, err := sw.PurgeFailed(ctx, cutoff, s.chatRetentionConfig())
 		total := res.Total()
 		var inRun string

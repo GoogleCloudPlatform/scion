@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 )
 
 type syncBuffer struct {
@@ -71,50 +73,6 @@ func TestSanitizeUUID(t *testing.T) {
 	}
 }
 
-func TestSanitizeTypedIDAndOpaqueID(t *testing.T) {
-	validUUID := "550e8400-e29b-41d4-a716-446655440000"
-	validULID := "01ARZ3NDEKTSV4RRFFQ69G5FAV"
-	validRID := "rid1_0123456789abcdef0123456789abcdef"
-	validCall := "call_AbCdEf123456"
-	validToolU := "toolu_01XyZ987654321"
-
-	cases := []struct {
-		name    string
-		in      string
-		wantVal string
-		wantRed bool
-	}{
-		{"empty", "", "", false},
-		{"uuid", validUUID, validUUID, false},
-		{"ulid", validULID, validULID, false},
-		{"rid1", validRID, validRID, false},
-		{"call", validCall, validCall, false},
-		{"toolu", validToolU, validToolU, false},
-		{"email rejected", "alice@example.com", "", true},
-		{"human name rejected", "AliceSmith", "", true},
-		{"alphanumeric secret rejected", "AlphaSecretToken987654321", "", true},
-		{"canary slug rejected", "CanarySecretSlug42", "", true},
-		{"display name rejected", "alice_display_name", "", true},
-		{"spaces rejected", "agent 123", "", true},
-		{"slash rejected", "projects/secret/agents/1", "", true},
-		{"colon rejected", "user:alice", "", true},
-		{"nul rejected", "call_abc\x00def12345", "", true},
-		{"overlong rid1 rejected", "rid1_" + strings.Repeat("a", 65), "", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			gotVal, gotRed := SanitizeTypedID(tc.in)
-			if gotVal != tc.wantVal || gotRed != tc.wantRed {
-				t.Errorf("SanitizeTypedID(%q) = (%q, %v), want (%q, %v)", tc.in, gotVal, gotRed, tc.wantVal, tc.wantRed)
-			}
-			gotVal2, gotRed2 := SanitizeOpaqueID(tc.in)
-			if gotVal2 != tc.wantVal || gotRed2 != tc.wantRed {
-				t.Errorf("SanitizeOpaqueID(%q) = (%q, %v), want (%q, %v)", tc.in, gotVal2, gotRed2, tc.wantVal, tc.wantRed)
-			}
-		})
-	}
-}
-
 func TestFieldSpecificTypedIDs(t *testing.T) {
 	validUUID := "550e8400-e29b-41d4-a716-446655440000"
 	validULID := "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -128,7 +86,7 @@ func TestFieldSpecificTypedIDs(t *testing.T) {
 			t.Errorf("SanitizePrincipalID(%q) = (%q, %v), want (%q, false)", ok, v, red, ok)
 		}
 	}
-	for _, bad := range []string{validRID, validCall, validToolU, "CanarySecretSlug42", "alice_display_name", "AliceSmith", "alice@example.com"} {
+	for _, bad := range []string{validRID, validCall, validToolU, "CanarySecretSlug42", "alice_display_name", "AliceSmith", "alice@example.com", "agent 123", "projects/secret/agents/1", "user:alice", "call_abc\x00def12345"} {
 		if v, red := SanitizePrincipalID(bad); v != "" || !red {
 			t.Errorf("SanitizePrincipalID(%q) = (%q, %v), want ('', true)", bad, v, red)
 		}
@@ -140,10 +98,28 @@ func TestFieldSpecificTypedIDs(t *testing.T) {
 			t.Errorf("SanitizeRunID(%q) = (%q, %v), want (%q, false)", ok, v, red, ok)
 		}
 	}
-	for _, bad := range []string{validCall, validToolU, "CanarySecretSlug42"} {
+	for _, bad := range []string{validCall, validToolU, "CanarySecretSlug42", "rid1_" + strings.Repeat("a", 65)} {
 		if v, red := SanitizeRunID(bad); v != "" || !red {
 			t.Errorf("SanitizeRunID(%q) = (%q, %v), want ('', true)", bad, v, red)
 		}
+	}
+
+	// Delivery IDs accept UUID, ULID, rid1_; unknown non-empty formats are HMAC-pseudonymized.
+	for _, ok := range []string{validUUID, validULID, validRID} {
+		if v, red := SanitizeDeliveryID("hub-salt", ok); v != ok || red {
+			t.Errorf("SanitizeDeliveryID(%q) = (%q, %v), want (%q, false)", ok, v, red, ok)
+		}
+	}
+	delPseudo, delRed := SanitizeDeliveryID("hub-salt", "CanarySecretSlug42")
+	if !delRed || !strings.HasPrefix(delPseudo, "hmac_") || strings.Contains(delPseudo, "Canary") {
+		t.Errorf("SanitizeDeliveryID(unknown) = (%q, %v), want (hmac_..., true)", delPseudo, delRed)
+	}
+	// Empty salt fails closed (no public constant fallback key).
+	if v, red := SanitizeDeliveryID("", "CanarySecretSlug42"); v != "" || !red {
+		t.Errorf("SanitizeDeliveryID(empty salt) = (%q, %v), want ('', true)", v, red)
+	}
+	if v := PseudonymizeOpaqueID("", "secret"); v != "" {
+		t.Errorf("PseudonymizeOpaqueID(empty salt) = %q, want ''", v)
 	}
 
 	// Tool call IDs accept UUID, ULID, call_, toolu_; other non-empty values get per-hub HMAC.
@@ -155,6 +131,28 @@ func TestFieldSpecificTypedIDs(t *testing.T) {
 	pseudo, red := SanitizeToolCallID("hub-salt", "CanarySecretSlug42")
 	if !red || !strings.HasPrefix(pseudo, "hmac_") || strings.Contains(pseudo, "Canary") {
 		t.Errorf("SanitizeToolCallID(non-standard) = (%q, %v), want (hmac_..., true)", pseudo, red)
+	}
+}
+
+func TestSanitizeChannel_ProductionChannels(t *testing.T) {
+	wantKnown := []string{
+		"web", "discord", "telegram", "slack", "teams", "gchat", "googlechat",
+		messages.SystemCategoryScheduler,
+		messages.SystemCategoryArtifactReview,
+		messages.SystemCategoryArtifactOwnershipTransferred,
+		"trigger", "webhook", "github", "voice", "live", "cli", "api", "email", "internal", "agent",
+	}
+	for _, ch := range wantKnown {
+		got := SanitizeChannel(ch)
+		if got == nil || *got != ch {
+			t.Errorf("SanitizeChannel(%q) = %v, want %q", ch, got, ch)
+		}
+	}
+	if got := SanitizeChannel("CanarySecretSlug42"); got == nil || *got != "other" {
+		t.Errorf("SanitizeChannel(unknown) = %v, want other", got)
+	}
+	if got := SanitizeChannel(""); got != nil {
+		t.Errorf("SanitizeChannel('') = %v, want nil", got)
 	}
 }
 
@@ -241,7 +239,7 @@ func TestMessageExportRecordV1_PrivacyCanary(t *testing.T) {
 
 	var redacted bool
 	sanitizeID := func(raw string) *string {
-		v, r := SanitizeTypedID(raw)
+		v, r := SanitizePrincipalID(raw)
 		if r {
 			redacted = true
 			logger.Warn("sanitized non-opaque id", "field_redacted", true)
@@ -350,12 +348,12 @@ func TestDeliveryExportRecordV1_PrivacyCanary(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	hCfg, hHash := SanitizeHarnessConfig("hub-salt-canary", sentinels[2])
-	deliveryID, delRed := SanitizeTypedID(sentinels[1])
+	deliveryID, delRed := SanitizeDeliveryID("hub-salt-canary", sentinels[1])
 	if delRed {
 		logger.Warn("sanitized non-opaque delivery_id", "redacted", true)
 	}
 	var runIDPtr *string
-	if v, r := SanitizeTypedID(sentinels[0]); !r && v != "" {
+	if v, r := SanitizeRunID(sentinels[0]); !r && v != "" {
 		runIDPtr = &v
 	}
 	var brokerIDPtr *string
