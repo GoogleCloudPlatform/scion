@@ -262,13 +262,19 @@ function open(): Harness {
       onStateChange: (_state, detail): void => {
         if (detail) details.push(detail);
       },
-      onServerInit: (init): void => names.push(init.name),
-      onGeometryChange: (w, h): void => events.push(`geometry ${w}x${h}`),
+      onServerInit: (init): void => {
+        names.push(init.name);
+      },
+      onGeometryChange: (w, h): void => {
+        events.push(`geometry ${w}x${h}`);
+      },
       onFrameDecoded: (frame): void => {
         events.push(`frame ${frame.width}x${frame.height}`);
         frames.push(frame);
       },
-      onCorrelatedRefresh: (frame, m): void => paired.push({ seq: m.observation_seq, frame }),
+      onCorrelatedRefresh: (frame, m): void => {
+        paired.push({ seq: m.observation_seq, frame });
+      },
     },
     (): WebSocket => ws as unknown as WebSocket
   );
