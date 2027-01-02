@@ -302,8 +302,13 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 		writeDeliverAnswer(w, http.StatusBadGateway, agentcontrol.DeliverResponse{Outcome: deliverOutcomeUnknown})
 		return
 	}
+	var verified any
+	if resp.Verified != nil {
+		verified = *resp.Verified
+	}
 	log.Info("message delivery over conduit", "status", status, "outcome", resp.Outcome, "stage", resp.Stage,
-		"replayed", resp.Replayed, "latency_ms", latency.Milliseconds())
+		"replayed", resp.Replayed, "verified", verified, "verify", resp.Verify, "attempts", resp.Attempts,
+		"harness", agent.HarnessConfig, "latency_ms", latency.Milliseconds())
 	if derr != nil {
 		// A not-pasted status without a valid body (a session-level 429,
 		// 501 or 503): answer the status with an outcome the broker reads.

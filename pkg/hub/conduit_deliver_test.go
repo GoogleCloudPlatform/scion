@@ -477,6 +477,118 @@ func TestBrokerAgentDeliver_LogsNoText(t *testing.T) {
 	assert.False(t, strings.Contains(buf.String(), `"Enter"`))
 }
 
+// TestBrokerAgentDeliver_LogsObservabilityFields verifies that the hub's
+// "message delivery over conduit" log line includes verified, verify, attempts,
+// and harness for both JSON and text slog handlers (ptone/scion#12552).
+func TestBrokerAgentDeliver_LogsObservabilityFields(t *testing.T) {
+	ctx := context.Background()
+
+	findDeliveryLog := func(t *testing.T, raw string) map[string]any {
+		t.Helper()
+		for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				continue
+			}
+			if entry["msg"] == "message delivery over conduit" {
+				return entry
+			}
+		}
+		t.Fatalf("did not find %q log line in:\n%s", "message delivery over conduit", raw)
+		return nil
+	}
+
+	t.Run("json handler verified true", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		f.launched.AppliedConfig = &store.AgentAppliedConfig{HarnessConfig: "antigravity"}
+		require.NoError(t, f.store.UpdateAgent(ctx, f.launched))
+		var buf bytes.Buffer
+		origLog := f.srv.messageLog
+		f.srv.messageLog = slog.New(slog.NewJSONHandler(&buf, nil))
+		t.Cleanup(func() { f.srv.messageLog = origLog })
+		f.startDeliverAgent(t, http.StatusOK, `{"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:model-start","attempts":2}`)
+		id := f.msg(t, store.MessageDispatchDispatched)
+
+		code, _ := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-log-1", id))
+		require.Equal(t, http.StatusOK, code)
+
+		entry := findDeliveryLog(t, buf.String())
+		assert.Equal(t, true, entry["verified"])
+		assert.Equal(t, "hook:model-start", entry["verify"])
+		assert.Equal(t, float64(2), entry["attempts"])
+		assert.Equal(t, "antigravity", entry["harness"])
+	})
+
+	t.Run("json handler busy verify false", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		f.launched.AppliedConfig = &store.AgentAppliedConfig{HarnessConfig: "claude"}
+		require.NoError(t, f.store.UpdateAgent(ctx, f.launched))
+		var buf bytes.Buffer
+		origLog := f.srv.messageLog
+		f.srv.messageLog = slog.New(slog.NewJSONHandler(&buf, nil))
+		t.Cleanup(func() { f.srv.messageLog = origLog })
+		f.startDeliverAgent(t, http.StatusOK, `{"outcome":"delivered","stage":"confirm","verified":false,"verify":"busy","attempts":1}`)
+		id := f.msg(t, store.MessageDispatchDispatched)
+
+		code, _ := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-log-2", id))
+		require.Equal(t, http.StatusOK, code)
+
+		entry := findDeliveryLog(t, buf.String())
+		assert.Equal(t, false, entry["verified"])
+		assert.Equal(t, "busy", entry["verify"])
+		assert.Equal(t, float64(1), entry["attempts"])
+		assert.Equal(t, "claude", entry["harness"])
+	})
+
+	t.Run("json handler nil verified", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		f.launched.AppliedConfig = &store.AgentAppliedConfig{HarnessConfig: "gemini-cli"}
+		require.NoError(t, f.store.UpdateAgent(ctx, f.launched))
+		var buf bytes.Buffer
+		origLog := f.srv.messageLog
+		f.srv.messageLog = slog.New(slog.NewJSONHandler(&buf, nil))
+		t.Cleanup(func() { f.srv.messageLog = origLog })
+		f.startDeliverAgent(t, http.StatusOK, `{"outcome":"delivered","stage":"submit"}`)
+		id := f.msg(t, store.MessageDispatchDispatched)
+
+		code, _ := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-log-3", id))
+		require.Equal(t, http.StatusOK, code)
+
+		entry := findDeliveryLog(t, buf.String())
+		val, exists := entry["verified"]
+		assert.True(t, exists, "verified key should be present")
+		assert.Nil(t, val)
+		assert.Equal(t, "", entry["verify"])
+		assert.Equal(t, float64(0), entry["attempts"])
+		assert.Equal(t, "gemini-cli", entry["harness"])
+	})
+
+	t.Run("text handler logs boolean not pointer", func(t *testing.T) {
+		f := newDeliverFixture(t)
+		f.launched.AppliedConfig = &store.AgentAppliedConfig{HarnessConfig: "claude"}
+		require.NoError(t, f.store.UpdateAgent(ctx, f.launched))
+		var buf bytes.Buffer
+		origLog := f.srv.messageLog
+		f.srv.messageLog = slog.New(slog.NewTextHandler(&buf, nil))
+		t.Cleanup(func() { f.srv.messageLog = origLog })
+		f.startDeliverAgent(t, http.StatusOK, `{"outcome":"delivered","stage":"confirm","verified":true,"verify":"hook:prompt-submit","attempts":1}`)
+		id := f.msg(t, store.MessageDispatchDispatched)
+
+		code, _ := f.postDeliver(t, f.broker, f.launched.ID, deliverReq("d-log-4", id))
+		require.Equal(t, http.StatusOK, code)
+
+		out := buf.String()
+		assert.Contains(t, out, `msg="message delivery over conduit"`)
+		assert.Contains(t, out, "verified=true")
+		assert.Contains(t, out, "verify=hook:prompt-submit")
+		assert.Contains(t, out, "attempts=1")
+		assert.Contains(t, out, "harness=claude")
+	})
+}
+
 // TestBrokerAgentDeliver_ConcurrentSameIDHasOneOwner (review R1): while one
 // call owns a delivery, a same-id duplicate (a re-send, or a call on
 // another hub replica) gets 409 in_flight without reaching the agent, and
