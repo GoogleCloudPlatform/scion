@@ -2532,18 +2532,41 @@ func TestAntigravitySQLiteTailer_OutboxRetryBackoff(t *testing.T) {
 		hubOutbox.maxPending = 128
 
 		tailer := NewAntigravitySQLiteTailer(AntigravitySQLiteConfig{
-			AgentHome:         home,
-			DisableWakeSocket: true,
-			Analytics:         NewUsageAnalytics(hubOutbox, telemetrycontract.UsageSourceSQLiteNative),
-			Debounce:          10 * time.Millisecond,
-			PollInterval:      25 * time.Millisecond,
-			DetectVersion:     func(context.Context) (string, error) { return "1.5.18", nil },
+			AgentHome:             home,
+			DisableWakeSocket:     true,
+			Analytics:             NewUsageAnalytics(hubOutbox, telemetrycontract.UsageSourceSQLiteNative),
+			Debounce:              10 * time.Millisecond,
+			PollInterval:          25 * time.Millisecond,
+			OutboxRetryMinBackoff: 30 * time.Second,
+			DetectVersion:         func(context.Context) (string, error) { return "1.5.18", nil },
 		})
 		if err := tailer.Start(context.Background()); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 
-		// Trigger repeated wakes and let several periodic ticks fire while overflowed.
+		// Wait with a bounded deadline for the first overflow and backoff
+		// activation so CPU contention cannot fail before the first poll runs.
+		tailer.TriggerWake()
+		var backoffArmed bool
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if hubOutbox.Stats().Overflow > 0 {
+				tailer.mu.Lock()
+				backoffArmed = !tailer.outboxRetryAfter.IsZero()
+				tailer.mu.Unlock()
+				if backoffArmed {
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := hubOutbox.Stats().Overflow; got != 1 || !backoffArmed {
+			_ = tailer.Stop(context.Background())
+			t.Fatalf("initial outbox overflow = %d (backoffArmed=%v), want 1 (backoffArmed=true)", got, backoffArmed)
+		}
+
+		// Trigger repeated wakes and let several periodic ticks fire while overflowed;
+		// backoff must suppress retries so the overflow count stays at 1.
 		for range 4 {
 			tailer.TriggerWake()
 			time.Sleep(35 * time.Millisecond)
