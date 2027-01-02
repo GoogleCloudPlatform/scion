@@ -383,9 +383,12 @@ func TestConduitDesktopSplitRelay_ReplacementCapIsTerminal(t *testing.T) {
 		s, w = x.next(t)
 		// Another relay's refused admission: the counter advances and its
 		// row is gone.
-		row := x.guestRows(t)
-		require.Len(t, row, 1)
-		require.Equal(t, w.GetSessionId(), row[0].Session.SessionID)
+		// The closed session's row is deleted asynchronously.
+		var row []registry.SessionView
+		require.Eventually(t, func() bool {
+			row = x.guestRows(t)
+			return len(row) == 1 && row[0].Session.SessionID == w.GetSessionId()
+		}, 10*time.Second, 10*time.Millisecond, "only the replacement's row remains")
 		other := row[0].Session
 		other.SessionID, other.RelayInstanceID = tid("refused"), "hub-b"
 		other.RelayGeneration = x.srvB.conduit.Load().relay.Generation()

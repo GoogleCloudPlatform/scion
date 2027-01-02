@@ -304,7 +304,9 @@ func dialTrafficGuest(t *testing.T, f *desktopGuestFixture, tok string) *traffic
 	d := &ws.Dialer{URL: f.wsURL("/api/v1/conduit"), Header: func(context.Context) (http.Header, error) {
 		return http.Header{"Authorization": {"Bearer " + tok}}, nil
 	}}
-	s, w, err := conduit.Dial(ctx, d, conduit.Config{Clock: g.clk, Interceptor: func(dir conduit.Direction, fr *conduitv1.Frame) []*conduitv1.Frame {
+	// A Pong can arrive before the writer stops its write timer, which runs
+	// on g.clk; keep that timer out of reach of the test's advances.
+	s, w, err := conduit.Dial(ctx, d, conduit.Config{Clock: g.clk, WriteWait: 24 * time.Hour, Interceptor: func(dir conduit.Direction, fr *conduitv1.Frame) []*conduitv1.Frame {
 		if dir == conduit.Inbound && fr.GetPong() != nil {
 			g.seen.Add(1)
 			g.pongs <- struct{}{}
