@@ -148,21 +148,39 @@ main() {
   fi
   local identifier="${SCOPE_LABEL}/${name}"
 
-  # Check if a pane already exists for this agent (tracked via pane .label).
-  if pane_exists_for_agent "$identifier"; then
-    log "Pane already exists for $identifier — focusing it."
-    local pane_id
-    pane_id="$(pane_id_for_agent "$identifier")"
-    if [[ -n "$pane_id" ]]; then
-      # `agent focus` takes a pane id when an agent is reported in it (the
-      # wrapper reports one); 0.9.1's `pane focus` is directional only.
-      "$HERDR_BIN" agent focus "$pane_id" >/dev/null
-    fi
+  # Check if a provably live pane already exists for this agent. Any matching
+  # pane without a live wrapper (e.g. restored as a plain shell after a herdr
+  # restart) is replaced: open the new pane first, then close the old one.
+  local existing_ids live_id="" p_id
+  local -a stale_ids=()
+  if existing_ids="$(pane_ids_for_agent "$identifier")"; then
+    while IFS= read -r p_id; do
+      [[ -z "$p_id" ]] && continue
+      if [[ -z "$live_id" ]] && pane_wrapper_is_live "$p_id"; then
+        live_id="$p_id"
+      else
+        stale_ids+=("$p_id")
+      fi
+    done <<<"$existing_ids"
+  fi
+
+  if [[ -n "$live_id" ]]; then
+    log "Live pane already exists for $identifier — focusing it."
+    # `agent focus` takes a pane id when an agent is reported in it (the
+    # wrapper reports one); 0.9.1's `pane focus` is directional only.
+    "$HERDR_BIN" agent focus "$live_id" >/dev/null
     exit 0
   fi
 
   log "Creating pane for agent: $identifier"
   open_agent_pane "$name" >/dev/null || fail "Could not open a pane for $identifier."
+
+  local old_id
+  for old_id in ${stale_ids[@]+"${stale_ids[@]}"}; do
+    if ! close_stale_pane "$old_id"; then
+      log "Warning: could not close stale pane ${old_id} for ${identifier}."
+    fi
+  done
 }
 
 main "$@"

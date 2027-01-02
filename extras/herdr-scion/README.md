@@ -175,7 +175,13 @@ Each Scion agent pane is set up in three steps (`open_agent_pane` in
 
 The plugin also records each project's scope in its state directory
 (`$HERDR_PLUGIN_STATE_DIR/scopes/<project-slug>`), so the state bridge can
-poll each project the same way its panes do.
+poll each project the same way its panes do. Each attach wrapper also records
+its own PID and process start time in `$HERDR_PLUGIN_STATE_DIR/panes/<pane-id>.pid`.
+Discovery, refresh, attach, and start treat an existing `scion:` pane as live
+only if that recorded process is still running and is the wrapper; any pane
+that is not provably live (such as a plain shell restored after a herdr
+restart) is replaced by opening a new pane first and then closing the old one,
+never by typing into the existing pane.
 
 ### Pane Labels
 

@@ -224,5 +224,9 @@ reconnect_loop() {
 
 check_deps
 scope_set "$MODE" "$PROJECT" "$HUB" "$LABEL" "$VERIFY" || exit 1
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+pane_wrapper_record_pid || log "Warning: could not record wrapper PID for pane ${HERDR_PANE_ID:-unknown}"
 register_pane
 reconnect_loop
