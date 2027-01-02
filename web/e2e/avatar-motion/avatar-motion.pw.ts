@@ -18,9 +18,14 @@
  * Real-browser Playwright verification for `<scion-agent-avatar>` motion loops
  * and held activity-state transitions (ptone/scion#13514).
  *
- * Exercises computed CSS animation transforms, positive per-agent stagger
- * delays, mid-loop held transitions, latest-state-wins, cancellation on return
- * to the current state, reduced-motion, and offscreen immediate updates.
+ * Exercises:
+ * - Immediate `idle -> active` (thinking) start from center with 0s delay
+ * - Mid-loop held `active -> idle` transition committing at loop boundary at center
+ * - Short `idle -> active -> idle` sequence starting active immediately and
+ *   holding the return to idle until the thinking loop finishes at center
+ * - Latest-state-wins and cancel-on-return during a held loop
+ * - Immediate updates under reduced motion, offscreen, and `-> static`
+ * - Neutral computed start/end transforms across all animated states
  */
 
 import { test, expect, type Page } from '@playwright/test';
@@ -51,62 +56,60 @@ async function openAvatarFixture(page: Page): Promise<void> {
   );
 }
 
-test('first loop starts from center with non-negative staggered delays across siblings', async ({
-  page,
-}) => {
+test('idle -> active applies immediately from center with 0s animation delay', async ({ page }) => {
   await openAvatarFixture(page);
 
   const result = await page.evaluate(async () => {
     const stage = document.getElementById('stage')!;
-    const makeAvatar = (seed: string): HTMLElement & { updateComplete: Promise<boolean> } => {
-      const el = document.createElement('scion-agent-avatar') as HTMLElement & {
-        body: string;
-        state: string;
-        animated: boolean;
-        phaseSeed: string;
-        placement: string;
-        size: number;
-        updateComplete: Promise<boolean>;
-      };
-      el.body = 'pip';
-      el.state = 'active';
-      el.animated = true;
-      el.phaseSeed = seed;
-      el.placement = 'rail';
-      el.size = 36;
-      stage.appendChild(el);
-      return el;
+    const el = document.createElement('scion-agent-avatar') as HTMLElement & {
+      body: string;
+      state: string;
+      animated: boolean;
+      phaseSeed: string;
+      placement: string;
+      size: number;
+      updateComplete: Promise<boolean>;
     };
+    el.body = 'pip';
+    el.state = 'idle';
+    el.animated = true;
+    el.phaseSeed = 'agent-alpha';
+    el.placement = 'rail';
+    el.size = 36;
+    stage.appendChild(el);
+    await el.updateComplete;
 
-    const a = makeAvatar('agent-alpha');
-    const b = makeAvatar('agent-beta');
-    await Promise.all([a.updateComplete, b.updateComplete]);
+    const svg = el.shadowRoot!.querySelector('svg')!;
+    const character = el.shadowRoot!.querySelector('.character')!;
+    const idleDelay = parseFloat(getComputedStyle(character).animationDelay);
 
-    const slideA = a.shadowRoot!.querySelector('.slide')!;
-    const slideB = b.shadowRoot!.querySelector('.slide')!;
-    const styleA = getComputedStyle(slideA);
-    const styleB = getComputedStyle(slideB);
+    // Wait briefly so idle's avatar-breathe loop is actively running mid-cycle.
+    await new Promise((r) => setTimeout(r, 150));
+
+    // Switch idle -> active: must apply immediately without waiting for avatar-breathe.
+    el.state = 'active';
+    await el.updateComplete;
+
+    const slide = el.shadowRoot!.querySelector('.slide')!;
+    const slideStyle = getComputedStyle(slide);
 
     return {
-      delayA: parseFloat(styleA.animationDelay),
-      delayB: parseFloat(styleB.animationDelay),
-      transformA: styleA.transform,
-      transformB: styleB.transform,
+      idleDelay,
+      stateImmediatelyAfterSet: svg.getAttribute('data-state'),
+      hasActiveClass: svg.classList.contains('state-active'),
+      activeDelay: parseFloat(slideStyle.animationDelay),
+      activeStartTransform: slideStyle.transform,
     };
   });
 
-  expect(result.delayA).toBeGreaterThanOrEqual(0);
-  expect(result.delayA).toBeLessThan(2.5);
-  expect(result.delayB).toBeGreaterThanOrEqual(0);
-  expect(result.delayB).toBeLessThan(2.5);
-  expect(result.delayA).not.toBe(result.delayB);
-  expect(['none', 'matrix(1, 0, 0, 1, 0, 0)']).toContain(result.transformA);
-  expect(['none', 'matrix(1, 0, 0, 1, 0, 0)']).toContain(result.transformB);
+  expect(result.idleDelay).toBe(0);
+  expect(result.stateImmediatelyAfterSet).toBe('active');
+  expect(result.hasActiveClass).toBe(true);
+  expect(result.activeDelay).toBe(0);
+  expect(['none', 'matrix(1, 0, 0, 1, 0, 0)']).toContain(result.activeStartTransform);
 });
 
-test('active-to-idle state change is held mid-loop and applies at loop boundary at center', async ({
-  page,
-}) => {
+test('active -> idle is held mid-loop and applies at loop boundary at center', async ({ page }) => {
   await openAvatarFixture(page);
 
   const result = await page.evaluate(async () => {
@@ -132,30 +135,28 @@ test('active-to-idle state change is held mid-loop and applies at loop boundary 
     const svg = el.shadowRoot!.querySelector('svg')!;
     const slide = el.shadowRoot!.querySelector('.slide')!;
 
-    // Speed up the real CSS animation slightly (4x) once started so the test
-    // runs quickly while still using real browser animationiteration events
-    // and real computed styles.
-    await new Promise<void>((resolve) => {
-      svg.addEventListener(
-        'animationstart',
-        (ev) => {
-          if (ev.animationName === 'avatar-shift') {
-            resolve();
-          }
-        },
-        { once: true }
-      );
-      // Fast-forward through any positive start delay so the loop begins immediately.
-      for (const anim of svg.getAnimations({ subtree: true })) {
-        anim.playbackRate = 4;
-      }
+    // Speed up the real CSS animation (4x) once the browser starts it, then
+    // sample until the slide is genuinely off-center mid-loop so the test is
+    // free of fixed-sleep timing variance across Chromium, Firefox, and WebKit.
+    void getComputedStyle(slide).transform;
+    for (const anim of svg.getAnimations({ subtree: true })) {
+      anim.playbackRate = 4;
+    }
+
+    const midTx = await new Promise<number>((resolve) => {
+      const check = (): void => {
+        for (const anim of svg.getAnimations({ subtree: true })) {
+          if (anim.playbackRate !== 4) anim.playbackRate = 4;
+        }
+        const tx = new DOMMatrixReadOnly(getComputedStyle(slide).transform).m41;
+        if (Math.abs(tx) > 1.5) {
+          resolve(tx);
+          return;
+        }
+        requestAnimationFrame(check);
+      };
+      requestAnimationFrame(check);
     });
-
-    // Wait until ~25% through the 2.5s loop (at 4x playbackRate, ~160ms).
-    await new Promise((r) => setTimeout(r, 160));
-
-    const midMatrix = new DOMMatrixReadOnly(getComputedStyle(slide).transform);
-    const midTx = midMatrix.m41;
 
     // Request transition to idle mid-loop.
     const requestedAt = performance.now();
@@ -204,6 +205,83 @@ test('active-to-idle state change is held mid-loop and applies at loop boundary 
   expect(['none', 'matrix(1, 0, 0, 1, 0, 0)']).toContain(result.slideTransformAfter);
 });
 
+test('short idle -> active -> idle starts active immediately and holds return to idle until loop ends', async ({
+  page,
+}) => {
+  await openAvatarFixture(page);
+
+  const result = await page.evaluate(async () => {
+    const stage = document.getElementById('stage')!;
+    const el = document.createElement('scion-agent-avatar') as HTMLElement & {
+      body: string;
+      state: string;
+      animated: boolean;
+      placement: string;
+      size: number;
+      updateComplete: Promise<boolean>;
+    };
+    el.body = 'pip';
+    el.state = 'idle';
+    el.animated = true;
+    el.placement = 'rail';
+    el.size = 36;
+    stage.appendChild(el);
+    await el.updateComplete;
+
+    const svg = el.shadowRoot!.querySelector('svg')!;
+    const slide = el.shadowRoot!.querySelector('.slide')!;
+
+    // 1. idle -> active applies immediately.
+    el.state = 'active';
+    await el.updateComplete;
+    const stateAfterActive = svg.getAttribute('data-state');
+
+    void getComputedStyle(slide).transform;
+    for (const anim of svg.getAnimations({ subtree: true })) {
+      anim.playbackRate = 4;
+    }
+
+    // 2. Immediately request idle (short burst) -> must be held until active loop completes.
+    const requestedAt = performance.now();
+    el.state = 'idle';
+    await el.updateComplete;
+    const stateImmediatelyAfterIdle = svg.getAttribute('data-state');
+
+    // Wait for the active loop to finish and commit idle at center.
+    const committed = await new Promise<{
+      elapsedMs: number;
+      stateAfter: string | null;
+      slideTransformAfter: string;
+    }>((resolve) => {
+      const check = (): void => {
+        if (svg.getAttribute('data-state') === 'idle') {
+          resolve({
+            elapsedMs: performance.now() - requestedAt,
+            stateAfter: svg.getAttribute('data-state'),
+            slideTransformAfter: getComputedStyle(slide).transform,
+          });
+          return;
+        }
+        requestAnimationFrame(check);
+      };
+      requestAnimationFrame(check);
+    });
+
+    return {
+      stateAfterActive,
+      stateImmediatelyAfterIdle,
+      ...committed,
+    };
+  });
+
+  expect(result.stateAfterActive).toBe('active');
+  expect(result.stateImmediatelyAfterIdle).toBe('active');
+  expect(result.stateAfter).toBe('idle');
+  // Full 2.5s loop at 4x playbackRate is ~625ms.
+  expect(result.elapsedMs).toBeGreaterThan(350);
+  expect(['none', 'matrix(1, 0, 0, 1, 0, 0)']).toContain(result.slideTransformAfter);
+});
+
 test('rapid mid-loop changes apply only latest state and returning to current state cancels pending change', async ({
   page,
 }) => {
@@ -237,29 +315,27 @@ test('rapid mid-loop changes apply only latest state and returning to current st
     });
     observer.observe(svg, { attributes: true, attributeFilter: ['data-state'] });
 
-    const waitShiftEvent = (type: 'animationstart' | 'animationiteration'): Promise<void> =>
+    const waitShiftIteration = (): Promise<void> =>
       new Promise<void>((resolve) => {
         const handler = (ev: Event): void => {
           if ((ev as AnimationEvent).animationName === 'avatar-shift') {
-            svg.removeEventListener(type, handler);
+            svg.removeEventListener('animationiteration', handler);
             resolve();
           }
         };
-        svg.addEventListener(type, handler);
+        svg.addEventListener('animationiteration', handler);
       });
 
-    const startPromise = waitShiftEvent('animationstart');
     for (const anim of svg.getAnimations({ subtree: true })) {
       anim.playbackRate = 5;
     }
-    await startPromise;
 
     // 1. Change away and back to 'active' -> cancels pending change.
     el.state = 'idle';
     await el.updateComplete;
     el.state = 'active';
     await el.updateComplete;
-    await waitShiftEvent('animationiteration');
+    await waitShiftIteration();
     await el.updateComplete;
     const stateAfterCancel = svg.getAttribute('data-state');
 
@@ -272,7 +348,7 @@ test('rapid mid-loop changes apply only latest state and returning to current st
     await el.updateComplete;
     const stateMidLoop = svg.getAttribute('data-state');
 
-    await waitShiftEvent('animationiteration');
+    await waitShiftIteration();
     await el.updateComplete;
     const stateAfterBoundary = svg.getAttribute('data-state');
     observer.disconnect();
@@ -286,14 +362,37 @@ test('rapid mid-loop changes apply only latest state and returning to current st
   expect(result.seenStates).toEqual(['error']);
 });
 
-test('reduced motion and offscreen apply state changes immediately without waiting', async ({
+test('reduced motion, offscreen, and static apply state changes immediately without waiting', async ({
   page,
 }) => {
   await openAvatarFixture(page);
 
-  // Offscreen test first (default motion preference).
-  const offscreenResult = await page.evaluate(async () => {
+  // Offscreen + static test first (default motion preference).
+  const offscreenAndStaticResult = await page.evaluate(async () => {
     const stage = document.getElementById('stage')!;
+
+    // Onscreen active -> static applies immediately.
+    const onscreenEl = document.createElement('scion-agent-avatar') as HTMLElement & {
+      body: string;
+      state: string;
+      animated: boolean;
+      placement: string;
+      size: number;
+      updateComplete: Promise<boolean>;
+    };
+    onscreenEl.body = 'pip';
+    onscreenEl.state = 'active';
+    onscreenEl.animated = true;
+    onscreenEl.placement = 'rail';
+    onscreenEl.size = 36;
+    stage.appendChild(onscreenEl);
+    await onscreenEl.updateComplete;
+    onscreenEl.state = 'static';
+    await onscreenEl.updateComplete;
+    const staticStateAfter = onscreenEl
+      .shadowRoot!.querySelector('svg')!
+      .getAttribute('data-state');
+
     const spacer = document.createElement('div');
     spacer.style.height = '3000px';
     stage.appendChild(spacer);
@@ -333,13 +432,15 @@ test('reduced motion and offscreen apply state changes immediately without waiti
     el.state = 'idle';
     await el.updateComplete;
     return {
+      staticStateAfter,
       playState,
       stateAfter: svg.getAttribute('data-state'),
     };
   });
 
-  expect(offscreenResult.playState).toBe('paused');
-  expect(offscreenResult.stateAfter).toBe('idle');
+  expect(offscreenAndStaticResult.staticStateAfter).toBe('static');
+  expect(offscreenAndStaticResult.playState).toBe('paused');
+  expect(offscreenAndStaticResult.stateAfter).toBe('idle');
 
   // Reduced motion test.
   await page.emulateMedia({ reducedMotion: 'reduce' });

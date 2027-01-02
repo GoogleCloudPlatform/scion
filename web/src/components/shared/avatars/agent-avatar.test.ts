@@ -20,9 +20,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import './agent-avatar.js';
 import { ScionAgentAvatar, resolveAvatarVariant } from './agent-avatar.js';
-import { computePhaseOffset } from './phase-offset.js';
 import { POCKET_BOT_BODIES, POCKET_BOT_BODY_IDS } from './pocket-bots.js';
-import { POCKET_BOT_CATALOG, SAMPLE_AGENT_ASSIGNMENTS } from './pocket-bots-fixture.js';
+import { POCKET_BOT_CATALOG } from './pocket-bots-fixture.js';
 import { POCKET_BOT_FINISH_IDS } from './pocket-bots-palettes.js';
 import {
   isHubAvatarMotionEnabled,
@@ -488,16 +487,6 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     applyBranding(null);
   });
 
-  it('computes deterministic non-negative per-agent phase offsets across sample assignments', () => {
-    const offsets = SAMPLE_AGENT_ASSIGNMENTS.map((sample) => computePhaseOffset(sample.agentId));
-    expect(new Set(offsets).size).toBe(SAMPLE_AGENT_ASSIGNMENTS.length);
-    for (const offset of offsets) {
-      expect(offset).toBeGreaterThanOrEqual(0);
-      expect(offset).toBeLessThan(5.2);
-    }
-    expect(computePhaseOffset('agent-coordinator')).toBe(computePhaseOffset('agent-coordinator'));
-  });
-
   it('starts and ends every state and gesture @keyframes loop at the neutral centered pose', () => {
     const styles = ScionAgentAvatar.styles.cssText;
     const neutralTokenRe =
@@ -560,7 +549,34 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     expect(seen.size).toBe(28);
   });
 
-  it('holds mid-loop state changes until the primary loop iteration completes', async () => {
+  it('applies idle -> active (and other transitions out of idle) immediately with no phase delay', async () => {
+    const el = await mountAvatar({
+      body: 'pip',
+      state: 'idle',
+      animated: true,
+      phaseSeed: 'agent-idle-immediate',
+    });
+    const svgEl = el.shadowRoot!.querySelector('svg')!;
+    expect(svgEl.classList.contains('state-idle')).toBe(true);
+    expect(svgEl.getAttribute('data-state')).toBe('idle');
+    expect(svgEl.getAttribute('style')).toBeNull();
+
+    // idle -> active applies immediately without waiting for avatar-breathe
+    el.state = 'active';
+    await el.updateComplete;
+    expect(svgEl.classList.contains('state-active')).toBe(true);
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+    expect(svgEl.getAttribute('style')).toBeNull();
+
+    // Verify other transitions out of idle are also immediate
+    const el2 = await mountAvatar({ body: 'fin', state: 'idle', animated: true });
+    const svgEl2 = el2.shadowRoot!.querySelector('svg')!;
+    el2.state = 'waiting';
+    await el2.updateComplete;
+    expect(svgEl2.getAttribute('data-state')).toBe('waiting');
+  });
+
+  it('holds active -> idle mid-loop until the primary loop iteration completes', async () => {
     const dispatchAnim = (svgEl: SVGSVGElement, type: string, animationName: string): void => {
       const ev = new Event(type, { bubbles: true }) as Event & { animationName: string };
       ev.animationName = animationName;
@@ -576,10 +592,7 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     const svgEl = el.shadowRoot!.querySelector('svg')!;
     expect(svgEl.classList.contains('state-active')).toBe(true);
     expect(svgEl.getAttribute('data-state')).toBe('active');
-    expect(svgEl.getAttribute('style')).toMatch(/--avatar-phase:[0-9]+(?:\.[0-9]+)?s/);
-
-    // Primary active loop starts
-    dispatchAnim(svgEl, 'animationstart', 'avatar-shift');
+    expect(svgEl.getAttribute('style')).toBeNull();
 
     // Change to idle mid-loop: must be held
     el.state = 'idle';
@@ -597,7 +610,40 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     await el.updateComplete;
     expect(svgEl.classList.contains('state-idle')).toBe(true);
     expect(svgEl.getAttribute('data-state')).toBe('idle');
-    expect(svgEl.getAttribute('style')).toContain('--avatar-phase:0s');
+  });
+
+  it('handles short idle -> active -> idle by starting active immediately and holding return to idle', async () => {
+    const dispatchAnim = (svgEl: SVGSVGElement, type: string, animationName: string): void => {
+      const ev = new Event(type, { bubbles: true }) as Event & { animationName: string };
+      ev.animationName = animationName;
+      svgEl.dispatchEvent(ev);
+    };
+
+    const el = await mountAvatar({
+      body: 'pip',
+      state: 'idle',
+      animated: true,
+    });
+    const svgEl = el.shadowRoot!.querySelector('svg')!;
+    expect(svgEl.getAttribute('data-state')).toBe('idle');
+
+    // idle -> active starts immediately
+    el.state = 'active';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+    expect(svgEl.classList.contains('state-active')).toBe(true);
+
+    // Immediate active -> idle goes through the pending transition (held until shift completes)
+    el.state = 'idle';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+    expect(svgEl.classList.contains('state-active')).toBe(true);
+
+    // Completing avatar-shift commits idle
+    dispatchAnim(svgEl, 'animationiteration', 'avatar-shift');
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('idle');
+    expect(svgEl.classList.contains('state-idle')).toBe(true);
   });
 
   it('applies only the latest pending state on rapid mid-loop changes and cancels on return to current state', async () => {
@@ -614,7 +660,6 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
       phaseSeed: 'agent-latest-1',
     });
     const svgEl = el.shadowRoot!.querySelector('svg')!;
-    dispatchAnim(svgEl, 'animationstart', 'avatar-shift');
 
     // Rapid changes within one loop: latest state wins
     el.state = 'idle';
@@ -653,11 +698,6 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
         phaseSeed: 'agent-fallback-1',
       });
       const svgEl = el.shadowRoot!.querySelector('svg')!;
-      const startEv = new Event('animationstart', { bubbles: true }) as Event & {
-        animationName: string;
-      };
-      startEv.animationName = 'avatar-shift';
-      svgEl.dispatchEvent(startEv);
 
       el.state = 'idle';
       await el.updateComplete;
@@ -678,7 +718,7 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     }
   });
 
-  it('applies state changes immediately under reduced motion or offscreen, flushing any pending change', async () => {
+  it('applies state changes immediately under reduced motion, offscreen, or static, flushing any pending change', async () => {
     const listenerHolder: { fn: ((event: MediaQueryListEvent) => void) | null } = { fn: null };
     const mql = {
       matches: false,
@@ -703,11 +743,6 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
 
     const el = await mountAvatar({ body: 'pip', state: 'active', animated: true });
     const svgEl = el.shadowRoot!.querySelector('svg')!;
-    const startEv = new Event('animationstart', { bubbles: true }) as Event & {
-      animationName: string;
-    };
-    startEv.animationName = 'avatar-shift';
-    svgEl.dispatchEvent(startEv);
 
     // Hold a pending change, then go offscreen -> must flush immediately
     el.state = 'idle';
@@ -726,17 +761,12 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     await el.updateComplete;
     expect(svgEl.getAttribute('data-state')).toBe('waiting');
 
-    // Return onscreen, start loop, hold change, then enable reduced motion -> flushes immediately
+    // Return onscreen, hold change, then enable reduced motion -> flushes immediately
     observerHolder.cb?.(
       [{ target: el, isIntersecting: true } as unknown as IntersectionObserverEntry],
       {} as IntersectionObserver
     );
     await el.updateComplete;
-    const waitStart = new Event('animationstart', { bubbles: true }) as Event & {
-      animationName: string;
-    };
-    waitStart.animationName = 'avatar-tilt';
-    svgEl.dispatchEvent(waitStart);
 
     el.state = 'error';
     await el.updateComplete;
@@ -746,8 +776,49 @@ describe('<scion-agent-avatar> motion contract and accessibility', () => {
     await el.updateComplete;
     expect(svgEl.getAttribute('data-state')).toBe('error');
 
+    // Re-enable motion, start active, hold idle, then switch to static -> applies immediately
+    listenerHolder.fn?.({ matches: false } as MediaQueryListEvent);
+    await el.updateComplete;
+    el.state = 'static';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('static');
+    el.state = 'active';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+    el.state = 'idle';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+    el.state = 'static';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('static');
+
     el.remove();
     vi.unstubAllGlobals();
+  });
+
+  it('reconciles renderedState with state when disconnected and reconnected while a transition is pending', async () => {
+    const el = await mountAvatar({ body: 'pip', state: 'active', animated: true });
+    const svgEl = el.shadowRoot!.querySelector('svg')!;
+
+    // Hold a pending active -> idle transition.
+    el.state = 'idle';
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('active');
+
+    // Disconnect and reconnect without changing el.state -> must render 'idle', not stay stuck on 'active'.
+    el.remove();
+    document.body.appendChild(el);
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('idle');
+    expect(svgEl.classList.contains('state-idle')).toBe(true);
+
+    // Also reconcile if state is mutated while disconnected and then reconnected.
+    el.remove();
+    el.state = 'waiting';
+    document.body.appendChild(el);
+    await el.updateComplete;
+    expect(svgEl.getAttribute('data-state')).toBe('waiting');
+    expect(svgEl.classList.contains('state-waiting')).toBe(true);
   });
 
   it('applies decorative aria-hidden by default and role="img" with aria-label when standalone', async () => {

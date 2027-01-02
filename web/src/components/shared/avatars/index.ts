@@ -15,7 +15,6 @@
  */
 
 export { ScionAgentAvatar, resolveAvatarVariant } from './agent-avatar.js';
-export { computePhaseOffset } from './phase-offset.js';
 export {
   resolveRenderableAvatar,
   resolveAgentAvatarState,

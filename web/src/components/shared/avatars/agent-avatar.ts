@@ -36,7 +36,6 @@ import {
 import { customElement, property, state as litState } from 'lit/decorators.js';
 
 import { getPocketBotBody } from './pocket-bots.js';
-import { computePhaseOffset } from './phase-offset.js';
 import {
   getPocketBotFinish,
   POCKET_BOT_FINISHES,
@@ -61,23 +60,24 @@ import type {
 
 let nextAvatarInstanceId = 0;
 
-interface PrimaryLoopSpec {
+interface HeldLoopSpec {
   readonly name: string;
-  readonly periodSeconds: number;
   readonly periodMs: number;
 }
 
 /**
- * Primary (longest-period) CSS animation for each animated rail state.
- * State changes arriving mid-loop are held until this animation completes its
- * current iteration back at the neutral, centered pose.
+ * Primary (longest-period) CSS animation for states that hold mid-loop
+ * transitions until the current loop finishes at the neutral, centered pose.
+ *
+ * `idle` is intentionally omitted: the avatar body is already at center during
+ * idle, so transitions out of `idle` (including `idle -> active`) apply
+ * immediately without a pending state.
  */
-const PRIMARY_LOOP_ANIMATION: Partial<Record<AvatarRailState, PrimaryLoopSpec>> = {
-  idle: { name: 'avatar-breathe', periodSeconds: 5.2, periodMs: 5200 },
-  active: { name: 'avatar-shift', periodSeconds: 2.5, periodMs: 2500 },
-  suspended: { name: 'avatar-rest', periodSeconds: 4, periodMs: 4000 },
-  waiting: { name: 'avatar-tilt', periodSeconds: 3.2, periodMs: 3200 },
-  error: { name: 'avatar-nudge', periodSeconds: 3.6, periodMs: 3600 },
+const HELD_LOOP_ANIMATION: Partial<Record<AvatarRailState, HeldLoopSpec>> = {
+  active: { name: 'avatar-shift', periodMs: 2500 },
+  suspended: { name: 'avatar-rest', periodMs: 4000 },
+  waiting: { name: 'avatar-tilt', periodMs: 3200 },
+  error: { name: 'avatar-nudge', periodMs: 3600 },
 };
 
 /**
@@ -208,8 +208,10 @@ export class ScionAgentAvatar extends LitElement {
   animated = false;
 
   /**
-   * Deterministic seed (typically the immutable agent ID) used to offset idle
-   * blinking and motion phase so sibling avatars move independently.
+   * Optional per-agent seed attribute retained for caller compatibility.
+   * Motion loops start immediately from the neutral centered pose without an
+   * artificial phase delay; sibling avatars stay out of phase naturally as
+   * agents emit state changes independently.
    */
   @property({ type: String, attribute: 'phase-seed' })
   phaseSeed = '';
@@ -243,8 +245,6 @@ export class ScionAgentAvatar extends LitElement {
   private unsubscribeCatalog: (() => void) | null = null;
   private hasInitializedState = false;
   private pendingState: AvatarRailState | null = null;
-  private loopActive = false;
-  private hasTransitionedFromLoop = false;
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly handleReducedMotionChange = (event: MediaQueryListEvent): void => {
@@ -270,20 +270,11 @@ export class ScionAgentAvatar extends LitElement {
     const nextState = this.pendingState;
     this.clearPendingTransition();
     this.renderedState = nextState;
-    this.hasTransitionedFromLoop = nextState !== 'static';
-    this.loopActive = false;
   }
 
-  private readonly handleAnimationStart = (event: AnimationEvent): void => {
-    const primary = PRIMARY_LOOP_ANIMATION[this.renderedState];
-    if (primary && event.animationName === primary.name) {
-      this.loopActive = true;
-    }
-  };
-
   private readonly handleAnimationIteration = (event: AnimationEvent): void => {
-    const primary = PRIMARY_LOOP_ANIMATION[this.renderedState];
-    if (!primary || event.animationName !== primary.name) {
+    const held = HELD_LOOP_ANIMATION[this.renderedState];
+    if (!held || event.animationName !== held.name) {
       return;
     }
     if (this.pendingState !== null) {
@@ -319,6 +310,13 @@ export class ScionAgentAvatar extends LitElement {
     if (this.family !== 'pocket-bots' && !this.manifest) {
       void ensureAvatarCatalogLoaded();
     }
+    if (
+      this.hasInitializedState &&
+      this.pendingState === null &&
+      this.renderedState !== this.state
+    ) {
+      this.renderedState = this.state;
+    }
     this.syncViewportObserver();
   }
 
@@ -329,23 +327,16 @@ export class ScionAgentAvatar extends LitElement {
       return;
     }
 
-    const motionStopped = !this.animated || this.reducedMotion || this.renderedState === 'static';
-    if (motionStopped) {
-      this.clearPendingTransition();
-      this.loopActive = false;
-      this.hasTransitionedFromLoop = false;
-      if (this.renderedState !== this.state) {
-        this.renderedState = this.state;
-      }
-      return;
-    }
-
-    if (!this.inViewport) {
+    const immediate =
+      !this.animated ||
+      this.reducedMotion ||
+      !this.inViewport ||
+      this.renderedState === 'static' ||
+      this.state === 'static';
+    if (immediate) {
       this.clearPendingTransition();
       if (this.renderedState !== this.state) {
         this.renderedState = this.state;
-        this.loopActive = false;
-        this.hasTransitionedFromLoop = false;
       }
       return;
     }
@@ -356,12 +347,10 @@ export class ScionAgentAvatar extends LitElement {
         return;
       }
 
-      const primary = PRIMARY_LOOP_ANIMATION[this.renderedState];
-      if (!primary || !this.loopActive) {
+      const held = HELD_LOOP_ANIMATION[this.renderedState];
+      if (!held) {
         this.clearPendingTransition();
         this.renderedState = this.state;
-        this.loopActive = false;
-        this.hasTransitionedFromLoop = false;
         return;
       }
 
@@ -370,7 +359,7 @@ export class ScionAgentAvatar extends LitElement {
         this.fallbackTimer = setTimeout(() => {
           this.fallbackTimer = null;
           this.commitPendingState();
-        }, primary.periodMs);
+        }, held.periodMs);
       }
     }
   }
@@ -387,7 +376,9 @@ export class ScionAgentAvatar extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.clearPendingTransition();
-    this.loopActive = false;
+    if (this.renderedState !== this.state) {
+      this.renderedState = this.state;
+    }
     if (this.mediaQuery) {
       this.mediaQuery.removeEventListener?.('change', this.handleReducedMotionChange);
       this.mediaQuery = null;
@@ -430,121 +421,121 @@ export class ScionAgentAvatar extends LitElement {
 
     /* Idle: light breathing and brief blink every 5.2s */
     .avatar.motion-enabled.state-idle .character {
-      animation: avatar-breathe 5.2s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-breathe 5.2s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-idle .eye {
-      animation: avatar-blink 5.2s linear var(--avatar-phase, 0s) infinite;
+      animation: avatar-blink 5.2s linear infinite;
     }
 
     /* Active: 2 Hz bounce over 0.4 Hz slide (5 bounces per 2.5s round trip) + glance */
     .avatar.motion-enabled.state-active .slide {
-      animation: avatar-shift 2.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-shift 2.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .character {
-      animation: avatar-bounce 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-bounce 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .eye {
-      animation: avatar-glance 2.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-glance 2.5s ease-in-out infinite;
     }
 
     /* Suspended: closed eyes + slow 4s breath */
     .avatar.motion-enabled.state-suspended .character {
       transform-origin: center bottom;
-      animation: avatar-rest 4s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-rest 4s ease-in-out infinite;
     }
 
     /* Waiting: head tilt 9deg each way over 3.2s */
     .avatar.motion-enabled.state-waiting .character {
-      animation: avatar-tilt 3.2s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-tilt 3.2s ease-in-out infinite;
     }
 
     /* Error: steady exclamation mark + brief double nudge every 3.6s */
     .avatar.motion-enabled.state-error .character {
-      animation: avatar-nudge 3.6s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-nudge 3.6s ease-in-out infinite;
     }
 
     /* Character-specific active gestures (only active while state === 'active' and motion enabled) */
     .avatar.motion-enabled.state-active .gesture-antenna-flex {
-      animation: gesture-antenna-flex 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-antenna-flex 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-cap-bob {
-      animation: gesture-cap-bob 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-cap-bob 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-feeler-wiggle {
-      animation: gesture-feeler-wiggle 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-feeler-wiggle 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-ear-pop {
-      animation: gesture-ear-pop 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-ear-pop 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-antenna-whip {
-      animation: gesture-antenna-whip 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-antenna-whip 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-bell-swing {
-      animation: gesture-bell-swing 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-bell-swing 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-fins-fan {
-      animation: gesture-fins-fan 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-fins-fan 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-dish-ping {
-      animation: gesture-dish-ping 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-dish-ping 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-thruster-flare {
-      animation: gesture-thruster-flare 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-thruster-flare 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-crest-pulse {
-      animation: gesture-crest-pulse 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-crest-pulse 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-ear-tilt {
-      animation: gesture-ear-tilt 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-ear-tilt 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-handle-rock {
-      animation: gesture-handle-rock 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-handle-rock 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-beacon-glow {
-      animation: gesture-beacon-glow 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-beacon-glow 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-ear-perk {
-      animation: gesture-ear-perk 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-ear-perk 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-brim-nod {
-      animation: gesture-brim-nod 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-brim-nod 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-rotor-spin {
-      animation: gesture-rotor-spin 1.25s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-rotor-spin 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-tail-flutter {
-      animation: gesture-tail-flutter 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-tail-flutter 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-boom-bounce {
-      animation: gesture-boom-bounce 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-boom-bounce 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-periscope-bob {
-      animation: gesture-periscope-bob 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-periscope-bob 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-claw-snip {
-      animation: gesture-claw-snip 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-claw-snip 0.5s ease-in-out infinite;
     }
 
     /* Suspend animations when offscreen */
@@ -1428,11 +1419,6 @@ export class ScionAgentAvatar extends LitElement {
     const activeState = this.renderedState;
     const motionEnabled = this.animated && activeState !== 'static' && !this.reducedMotion;
     const staticWaitingTilt = !motionEnabled && activeState === 'waiting';
-    const phaseSeed = this.phaseSeed || `${bodyDef.id}:${palette.id}`;
-    const primaryPeriod = PRIMARY_LOOP_ANIMATION[activeState]?.periodSeconds ?? 5.2;
-    const phaseSeconds = this.hasTransitionedFromLoop
-      ? 0
-      : computePhaseOffset(phaseSeed, primaryPeriod);
 
     const svgClasses = [
       'avatar',
@@ -1458,7 +1444,6 @@ export class ScionAgentAvatar extends LitElement {
     return html`
       <svg
         class=${svgClasses}
-        style="--avatar-phase:${phaseSeconds}s"
         width=${safeSize}
         height=${safeSize}
         viewBox=${viewBox}
@@ -1471,7 +1456,6 @@ export class ScionAgentAvatar extends LitElement {
         role=${this.decorative ? nothing : 'img'}
         aria-label=${this.decorative ? nothing : accessibleLabel}
         aria-hidden=${this.decorative ? 'true' : nothing}
-        @animationstart=${this.handleAnimationStart}
         @animationiteration=${this.handleAnimationIteration}
       >
         ${shaded ? this.renderGradientDefs(palette) : nothing}
