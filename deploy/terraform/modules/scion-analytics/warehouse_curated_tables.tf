@@ -45,9 +45,27 @@ locals {
     }
     curation_event_quarantine = {
       schema_file     = "${path.module}/schemas/curation_event_quarantine.json"
-      description     = "Quarantined usage_events and lifecycle_events rows whose timestamps could not be parsed."
+      description     = "Quarantined usage_events, lifecycle_events, message_events, and delivery_events rows whose timestamps could not be parsed."
       partition_field = "detected_at"
       clustering      = ["hub_id", "stream_name", "reason"]
+    }
+    curated_message_events = {
+      schema_file     = "${path.module}/schemas/curated_message_events.json"
+      description     = "Curated persisted message metadata deduplicated on (hub_id, message_id) with parsed TIMESTAMPs."
+      partition_field = "event_ts"
+      clustering      = ["project_id", "conversation_id", "msg_type", "sender_kind"]
+    }
+    curated_delivery_events = {
+      schema_file     = "${path.module}/schemas/curated_delivery_events.json"
+      description     = "Curated conduit delivery attempt events deduplicated on (hub_id, event_id) with parsed TIMESTAMPs."
+      partition_field = "event_ts"
+      clustering      = ["project_id", "agent_id", "delivery_id", "outcome"]
+    }
+    curated_delivery_messages = {
+      schema_file     = "${path.module}/schemas/curated_delivery_messages.json"
+      description     = "Curated message-to-delivery mapping exploded from message_links, keyed by (hub_id, event_id, message_id)."
+      partition_field = "event_ts"
+      clustering      = ["project_id", "message_id", "delivery_id", "agent_id"]
     }
   }
 }

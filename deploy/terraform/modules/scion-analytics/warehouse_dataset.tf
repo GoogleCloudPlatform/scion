@@ -46,6 +46,20 @@ locals {
       description = "Raw Hub-exported agent.lifecycle events (telemetrycontract.LifecycleEvent)."
       clustering  = tolist([])
     }
+    raw_message_events = {
+      prefix      = "message_events"
+      file_glob   = "dt=*/*.jsonl.gz"
+      schema_file = "${path.module}/schemas/raw_message_events.json"
+      description = "Raw Hub-exported persisted message metadata (telemetrycontract.MessageExportRecordV1)."
+      clustering  = tolist(["project_id", "conversation_id"])
+    }
+    raw_delivery_events = {
+      prefix      = "delivery_events"
+      file_glob   = "dt=*/*.jsonl.gz"
+      schema_file = "${path.module}/schemas/raw_delivery_events.json"
+      description = "Raw Hub-exported conduit delivery attempt events (telemetrycontract.DeliveryExportRecordV1)."
+      clustering  = tolist(["project_id", "agent_id", "delivery_id"])
+    }
   }
 }
 

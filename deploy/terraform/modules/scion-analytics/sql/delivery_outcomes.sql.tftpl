@@ -1,0 +1,178 @@
+-- Canonical conduit delivery outcomes view: strictly 1 row per
+-- (hub_id, delivery_id) selected by deterministic precedence:
+--   1. Non-replayed hub_conduit terminal outcome (delivered, unconfirmed, partial)
+--   2. Replayed response (replayed = TRUE)
+--   3. Stale sweep (source = 'hub_stale_sweep')
+--   4. Transient / non-pasting outcome (not_ready, busy, not_reached, bound,
+--      in_flight, in_progress, invalid, too_large, unknown)
+-- Tie-break: event_ts DESC, event_id DESC.
+--
+-- Exposes event_ts directly unmasked for BigQuery DAY partition pruning,
+-- replay_only, has_outcome_conflict, original_latency_ms (NULL when replayed),
+-- canonical_run_id via run_aliases, and effective_harness_config /
+-- effective_template / effective_broker_id via exact half-open
+-- agent_dim_history interval [valid_from, valid_to).
+
+WITH delivery_summary AS (
+  SELECT
+    schema_version,
+    producer_build,
+    hub_id,
+    event_id,
+    delivery_id,
+    event_ts,
+    source,
+    project_id,
+    agent_id,
+    run_id,
+    broker_id,
+    harness_config,
+    harness_config_hash,
+    op,
+    http_status,
+    stage,
+    outcome,
+    bind_verified,
+    reason,
+    ready_reason,
+    replayed,
+    held,
+    latency_ms,
+    message_count,
+    text_bytes,
+    verified,
+    verify,
+    attempts,
+    (
+      LOGICAL_OR(COALESCE(replayed, FALSE)) OVER (PARTITION BY hub_id, delivery_id)
+      AND NOT LOGICAL_OR(
+        source = 'hub_conduit'
+        AND NOT COALESCE(replayed, FALSE)
+        AND outcome IN ('delivered', 'unconfirmed', 'partial')
+      ) OVER (PARTITION BY hub_id, delivery_id)
+    ) AS replay_only,
+    (
+      COUNT(
+        DISTINCT IF(
+          outcome IN ('delivered', 'unconfirmed', 'partial'),
+          outcome,
+          NULL
+        )
+      ) OVER (PARTITION BY hub_id, delivery_id) > 1
+    ) AS has_outcome_conflict,
+    CASE
+      WHEN source = 'hub_conduit'
+        AND NOT COALESCE(replayed, FALSE)
+        AND outcome IN ('delivered', 'unconfirmed', 'partial') THEN 1
+      WHEN COALESCE(replayed, FALSE) THEN 2
+      WHEN source = 'hub_stale_sweep' THEN 3
+      WHEN outcome IN (
+        'not_ready',
+        'busy',
+        'not_reached',
+        'bound',
+        'in_flight',
+        'in_progress',
+        'invalid',
+        'too_large',
+        'unknown'
+      ) THEN 4
+      ELSE 5
+    END AS precedence_rank
+  FROM `${project_id}.${dataset_id}.curated_delivery_events`
+),
+winning_deliveries AS (
+  SELECT
+    schema_version,
+    producer_build,
+    hub_id,
+    event_id,
+    delivery_id,
+    event_ts,
+    source,
+    project_id,
+    agent_id,
+    run_id,
+    broker_id,
+    harness_config,
+    harness_config_hash,
+    op,
+    http_status,
+    stage,
+    outcome,
+    bind_verified,
+    reason,
+    ready_reason,
+    replayed,
+    held,
+    latency_ms,
+    IF(COALESCE(replayed, FALSE), CAST(NULL AS INT64), latency_ms) AS original_latency_ms,
+    message_count,
+    text_bytes,
+    verified,
+    verify,
+    attempts,
+    replay_only,
+    has_outcome_conflict
+  FROM delivery_summary
+  WHERE TRUE
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY hub_id, delivery_id
+    ORDER BY precedence_rank ASC, event_ts DESC, event_id DESC
+  ) = 1
+)
+SELECT
+  d.schema_version,
+  d.producer_build,
+  d.hub_id,
+  d.event_id,
+  d.delivery_id,
+  d.event_ts,
+  d.source,
+  d.project_id,
+  d.agent_id,
+  d.run_id,
+  COALESCE(ra.canonical_run_id, d.run_id) AS canonical_run_id,
+  d.broker_id,
+  adh.broker_id AS effective_broker_id,
+  d.harness_config,
+  d.harness_config_hash,
+  adh.harness_config AS effective_harness_config,
+  adh.effective_template AS effective_template,
+  d.op,
+  d.http_status,
+  d.stage,
+  d.outcome,
+  d.bind_verified,
+  d.reason,
+  d.ready_reason,
+  d.replayed,
+  d.held,
+  d.latency_ms,
+  d.original_latency_ms,
+  d.message_count,
+  d.text_bytes,
+  d.verified,
+  d.verify,
+  d.attempts,
+  d.replay_only,
+  d.has_outcome_conflict
+FROM winning_deliveries AS d
+LEFT JOIN `${project_id}.${dataset_id}.run_aliases` AS ra
+  ON ra.hub_id = d.hub_id
+  AND ra.agent_id = d.agent_id
+  AND ra.raw_run_id = d.run_id
+LEFT JOIN `${project_id}.${dataset_id}.agent_dim_history` AS adh
+  ON adh.hub_id = d.hub_id
+  AND adh.agent_id = d.agent_id
+  AND d.event_ts >= adh.valid_from
+  AND (adh.valid_to IS NULL OR d.event_ts < adh.valid_to)
+WHERE TRUE
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY d.hub_id, d.delivery_id
+  ORDER BY
+    adh.metadata_revision DESC,
+    adh.transition_revision DESC,
+    adh.valid_from DESC,
+    adh.event_id DESC
+) = 1

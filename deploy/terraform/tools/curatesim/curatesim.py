@@ -385,12 +385,19 @@ class CurateSimulator:
             "rec_watermark": ts,
             "ue_watermark": ts,
             "le_watermark": ts,
+            "me_watermark": ts,
+            "de_watermark": ts,
             "max_inv_pt": ts,
             "max_rec_pt": ts,
             "max_ue_pt": ts,
             "max_le_pt": ts,
+            "max_me_pt": ts,
+            "max_de_pt": ts,
             "min_ue_event_ts": ts,
             "min_le_event_ts": ts,
+            "min_me_event_ts": ts,
+            "min_de_event_ts": ts,
+            "min_dm_event_ts": ts,
             "min_eligible_inv_pt": ts,
         }
 
@@ -449,13 +456,13 @@ class CurateSimulator:
             Analyzer(self.opts, self._build_catalog(table_cols)).analyze_statement(q)
             merge_targets.append(tgt_m.group(1))
 
-        assert temp_count == 16, f"Expected 16 temp tables, analyzed {temp_count}"
-        assert set_count == 11, f"Expected 11 SET statements, analyzed {set_count}"
-        assert if_count >= 5, f"Expected >= 5 IF guards, analyzed {if_count}"
+        assert temp_count == 19, f"Expected 19 temp tables, analyzed {temp_count}"
+        assert set_count == 18, f"Expected 18 SET statements, analyzed {set_count}"
+        assert if_count >= 8, f"Expected >= 8 IF guards, analyzed {if_count}"
         assert delete_targets == ["curated_usage_records"], (
             f"Expected 1 DELETE target (curated_usage_records), analyzed {delete_targets}"
         )
-        assert len(merge_targets) == 7, f"Expected 7 MERGE statements, analyzed {len(merge_targets)}"
+        assert len(merge_targets) == 10, f"Expected 10 MERGE statements, analyzed {len(merge_targets)}"
         print(
             f"[PASS] Full per-statement ZetaSQL analysis: {temp_count} temp tables, "
             f"{set_count} SETs, {if_count} IF guards, {len(delete_targets)} DML DELETE "
@@ -623,6 +630,8 @@ class CurateSimulator:
         max_rec_pt: str | None,
         max_ue_pt: str | None,
         max_le_pt: str | None,
+        max_me_pt: str | None = None,
+        max_de_pt: str | None = None,
     ) -> list[dict[str, Any]]:
         q = self.watermark_using_query
         repls = {
@@ -631,6 +640,8 @@ class CurateSimulator:
             "max_rec_pt": ts_literal(max_rec_pt),
             "max_ue_pt": ts_literal(max_ue_pt),
             "max_le_pt": ts_literal(max_le_pt),
+            "max_me_pt": ts_literal(max_me_pt),
+            "max_de_pt": ts_literal(max_de_pt),
         }
         for k, v in repls.items():
             q = re.sub(rf"\b{k}\b", v, q)
@@ -669,6 +680,41 @@ class CurateSimulator:
         _, _, ue_rows = self._run_select(subst(self.temp_queries["staged_usage_events"]), tables)
         _, _, le_rows = self._run_select(subst(self.temp_queries["staged_lifecycle_events"]), tables)
         return ue_rows, le_rows
+
+    def run_p1_event_staging(
+        self,
+        raw_message_events: list[dict[str, Any]],
+        raw_delivery_events: list[dict[str, Any]],
+        me_watermark: str = "1970-01-01 00:00:00 UTC",
+        de_watermark: str = "1970-01-01 00:00:00 UTC",
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        tables: dict[str, tuple[list[tuple[str, Any]], TableContent]] = {
+            "raw_message_events": (
+                self.schemas["raw_message_events"],
+                self._rows_to_tc(self.schemas["raw_message_events"], raw_message_events),
+            ),
+            "raw_delivery_events": (
+                self.schemas["raw_delivery_events"],
+                self._rows_to_tc(self.schemas["raw_delivery_events"], raw_delivery_events),
+            ),
+        }
+        repls = {
+            "target_hub_id": sql_literal(HUB_ID),
+            "overlap_hours": str(OVERLAP_HOURS),
+            "me_watermark": ts_literal(me_watermark),
+            "de_watermark": ts_literal(de_watermark),
+        }
+
+        def subst(q: str) -> str:
+            for k, v in repls.items():
+                q = re.sub(rf"\b{k}\b", v, q)
+            return q
+
+        _, _, me_rows = self._run_select(subst(self.temp_queries["staged_message_events"]), tables)
+        de_cols, de_tc, de_rows = self._run_select(subst(self.temp_queries["staged_delivery_events"]), tables)
+        tables["staged_delivery_events"] = (de_cols, de_tc)
+        _, _, dm_rows = self._run_select(subst(self.temp_queries["staged_delivery_messages"]), tables)
+        return me_rows, de_rows, dm_rows
 
 
 def make_inv(
@@ -1105,22 +1151,26 @@ def run_scenarios(sim: CurateSimulator) -> None:
     ]
     print("[PASS] Scenario 11 (Nit): NULL/empty dedupe_key quarantined with reason='missing_dedupe_key'")
 
-    # Scenario 12 (C1): Watermark MERGE USING source — all-NULL (0 rows) and all-4 present (4 rows)
-    wm_empty = sim.run_watermark_source(None, None, None, None)
+    # Scenario 12 (C1): Watermark MERGE USING source — all-NULL (0 rows) and all-6 present (6 rows)
+    wm_empty = sim.run_watermark_source(None, None, None, None, None, None)
     assert wm_empty == [], f"Expected 0 watermark rows when all NULL, got {wm_empty}"
     wm_full = sim.run_watermark_source(
         "2026-12-02 00:00:00 UTC",
         "2026-12-02 00:00:00 UTC",
         "2026-12-02 00:00:00 UTC",
         "2026-12-02 00:00:00 UTC",
+        "2026-12-02 00:00:00 UTC",
+        "2026-12-02 00:00:00 UTC",
     )
     assert sorted(r["stream_name"] for r in wm_full) == [
+        "raw_delivery_events",
         "raw_lifecycle_events",
+        "raw_message_events",
         "raw_run_inventories",
         "raw_usage_events",
         "raw_usage_records",
     ]
-    print("[PASS] Scenario 12 (C1): curation_watermarks USING source returns 0 rows (all-NULL) and 4 rows (first run)")
+    print("[PASS] Scenario 12 (C1): curation_watermarks USING source returns 0 rows (all-NULL) and 6 rows (first run)")
 
     # Scenario 13 (O3): Execute staged_usage_events and staged_lifecycle_events verbatim
     ue_rows, le_rows = sim.run_event_staging(
@@ -1246,6 +1296,160 @@ def run_scenarios(sim: CurateSimulator) -> None:
     assert len(s18["run_release_active"]) == n_large
     print(f"[PASS] Scenario 18: large changed_run_ids temp table ({n_large} runs) curated cleanly")
 
+    # Scenario 19 (Phase 1C): message_events & delivery_events staging, quarantine, UNNEST(message_links),
+    # and idempotent partition re-ingestion.
+    def make_msg(message_id: str, event_ts: str = "2026-12-02T09:15:00.123456789Z", is_bookkeeping: bool = False, pt: str = "2026-12-02 00:00:00 UTC") -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "producer_build": "abc1234",
+            "hub_id": HUB_ID,
+            "message_id": message_id,
+            "project_id": "proj-1",
+            "conversation_id": "conv-1",
+            "conversation_seq": 1,
+            "event_ts": event_ts,
+            "sender_kind": "user",
+            "sender_id": "11111111-1111-1111-1111-111111111111",
+            "recipient_kind": "participant" if is_bookkeeping else "agent",
+            "recipient_id": "22222222-2222-2222-2222-222222222222",
+            "agent_id": "agent-1",
+            "id_redacted": False,
+            "msg_type": "event" if is_bookkeeping else "instruction",
+            "channel": "web",
+            "is_bookkeeping": is_bookkeeping,
+            "urgent": False,
+            "broadcasted": False,
+            "chat_v2_origin": True,
+            "fanout_copy": False,
+            "fanout_primary_id": None,
+            "reply_to_message_id": None,
+            "source_conversation_id": None,
+            "source_message_id": None,
+            "sender_project_id": None,
+            "recipient_project_id": None,
+            "is_scheduled": False,
+            "is_triggered": False,
+            "is_delegated": False,
+            "msg_bytes": 42,
+            "_PARTITIONTIME": pt,
+        }
+
+    def make_del(
+        event_id: str,
+        delivery_id: str,
+        event_ts: str = "2026-12-02T09:16:00.123456789Z",
+        source: str = "hub_conduit",
+        op: str | None = "paste",
+        outcome: str = "delivered",
+        bind_verified: bool = True,
+        replayed: bool = False,
+        latency_ms: int | None = 120,
+        text_bytes: int | None = 84,
+        message_links: list[dict[str, Any]] | None = None,
+        pt: str = "2026-12-02 00:00:00 UTC",
+    ) -> dict[str, Any]:
+        links = message_links if message_links is not None else []
+        return {
+            "schema_version": 1,
+            "producer_build": "abc1234",
+            "hub_id": HUB_ID,
+            "event_id": event_id,
+            "delivery_id": delivery_id,
+            "event_ts": event_ts,
+            "source": source,
+            "project_id": "proj-1",
+            "agent_id": "agent-1",
+            "run_id": "run-1",
+            "broker_id": "broker-1",
+            "harness_config": "claude-default",
+            "harness_config_hash": None,
+            "op": op,
+            "http_status": 200,
+            "stage": "confirm",
+            "outcome": outcome,
+            "bind_verified": bind_verified,
+            "reason": None,
+            "ready_reason": None,
+            "replayed": replayed,
+            "held": False,
+            "latency_ms": latency_ms,
+            "message_count": len(links),
+            "text_bytes": text_bytes,
+            "verified": True,
+            "verify": "hook:model-start",
+            "attempts": 1,
+            "message_links": links,
+            "_PARTITIONTIME": pt,
+        }
+
+    raw_msgs = [
+        make_msg("m-1"),
+        make_msg("m-1", pt="2026-12-03 00:00:00 UTC"),  # re-ingested duplicate
+        make_msg("m-bk", is_bookkeeping=True),
+        make_msg("m-bad", event_ts="not-a-ts"),
+    ]
+    raw_dels = [
+        # Multi-message batch with an intentional duplicate message_id in raw message_links
+        make_del(
+            "de-batch",
+            "del-1",
+            message_links=[
+                {"message_id": "m-1", "message_created_at": "2026-12-02T09:15:00.123456789Z"},
+                {"message_id": "m-2", "message_created_at": "2026-12-02T09:15:01.000000000Z"},
+                {"message_id": "m-1", "message_created_at": "2026-12-02T09:15:00.123456789Z"},
+            ],
+        ),
+        # Re-ingested duplicate delivery event
+        make_del(
+            "de-batch",
+            "del-1",
+            pt="2026-12-03 00:00:00 UTC",
+            message_links=[
+                {"message_id": "m-1", "message_created_at": "2026-12-02T09:15:00.123456789Z"},
+                {"message_id": "m-2", "message_created_at": "2026-12-02T09:15:01.000000000Z"},
+            ],
+        ),
+        # interrupt_only (0 links) & pre-bind failure (0 links)
+        make_del("de-int", "del-int", op="interrupt_only", message_links=[]),
+        make_del("de-prebind", "del-prebind", outcome="invalid", bind_verified=False, message_links=[]),
+        # stale sweep (NULL latency_ms & text_bytes)
+        make_del(
+            "de-sweep",
+            "del-sweep",
+            source="hub_stale_sweep",
+            outcome="unknown",
+            latency_ms=None,
+            text_bytes=None,
+            message_links=[{"message_id": "m-3", "message_created_at": "2026-12-02T09:10:00Z"}],
+        ),
+        # Bad event_ts -> quarantined
+        make_del("de-bad-ts", "del-bad1", event_ts="bad-ts", message_links=[{"message_id": "m-9", "message_created_at": "2026-12-02T09:10:00Z"}]),
+        # Bad message_created_at inside message_links -> quarantined
+        make_del("de-bad-link-ts", "del-bad2", message_links=[{"message_id": "m-10", "message_created_at": "bad-link-ts"}]),
+    ]
+    me_rows, de_rows, dm_rows = sim.run_p1_event_staging(raw_msgs, raw_dels)
+    assert len(me_rows) == 3
+    assert {r["message_id"]: r["ts_invalid"] for r in me_rows} == {"m-1": False, "m-bk": False, "m-bad": True}
+    assert len(de_rows) == 6
+    assert {r["event_id"]: r["ts_invalid"] for r in de_rows} == {
+        "de-batch": False,
+        "de-int": False,
+        "de-prebind": False,
+        "de-sweep": False,
+        "de-bad-ts": True,
+        "de-bad-link-ts": True,
+    }
+    # Only valid non-empty links survive, deduplicated on (hub_id, event_id, message_id)
+    assert sorted((r["event_id"], r["message_id"]) for r in dm_rows) == [
+        ("de-batch", "m-1"),
+        ("de-batch", "m-2"),
+        ("de-sweep", "m-3"),
+    ]
+    # Idempotent partition re-ingestion: doubling raw inputs yields identical staged counts
+    me_rows2, de_rows2, dm_rows2 = sim.run_p1_event_staging(raw_msgs + raw_msgs, raw_dels + raw_dels)
+    assert len(me_rows2) == len(me_rows) and len(de_rows2) == len(de_rows) and len(dm_rows2) == len(dm_rows)
+    print("[PASS] Scenario 19 (Phase 1C): message/delivery staging, quarantine (event_ts & link ts), UNNEST dedupe, and idempotent re-ingestion")
+
 
 def main() -> int:
     ver = getattr(zetasql, "__version__", "unknown")
@@ -1259,7 +1463,7 @@ def main() -> int:
     sim = CurateSimulator(rendered)
     sim.verify_all_statements_analyze()
     run_scenarios(sim)
-    print("\nALL PER-STATEMENT ANALYSES AND 18 ZETASQL SCENARIOS PASSED.")
+    print("\nALL PER-STATEMENT ANALYSES AND 19 ZETASQL SCENARIOS PASSED.")
     return 0
 
 

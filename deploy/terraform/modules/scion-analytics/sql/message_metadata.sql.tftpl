@@ -1,0 +1,40 @@
+-- Persisted non-bookkeeping message metadata view over curated_message_events.
+--
+-- Exposes event_ts directly unmasked for BigQuery DAY partition pruning.
+-- Use fanout_copy = FALSE for visible conversation message counts and retain
+-- fanout_copy = TRUE rows for full recipient delivery coverage.
+
+SELECT
+  schema_version,
+  producer_build,
+  hub_id,
+  message_id,
+  project_id,
+  conversation_id,
+  conversation_seq,
+  event_ts,
+  sender_kind,
+  sender_id,
+  recipient_kind,
+  recipient_id,
+  agent_id,
+  id_redacted,
+  msg_type,
+  channel,
+  is_bookkeeping,
+  urgent,
+  broadcasted,
+  chat_v2_origin,
+  fanout_copy,
+  fanout_primary_id,
+  reply_to_message_id,
+  source_conversation_id,
+  source_message_id,
+  sender_project_id,
+  recipient_project_id,
+  is_scheduled,
+  is_triggered,
+  is_delegated,
+  msg_bytes
+FROM `${project_id}.${dataset_id}.curated_message_events`
+WHERE is_bookkeeping = FALSE

@@ -108,10 +108,10 @@ run "warehouse_enabled_provisions_dataset_tables_transfers_and_exact_iam" {
     error_message = "Derived dataset_id '${google_bigquery_dataset.warehouse[0].dataset_id}' must be a valid BigQuery dataset ID."
   }
 
-  # --- 4 raw tables with explicit schemas and ingestion-time DAY partitioning ---
+  # --- 6 raw tables with explicit schemas and ingestion-time DAY partitioning ---
   assert {
-    condition     = length(google_bigquery_table.raw) == 4
-    error_message = "Exactly 4 raw BigQuery tables must be created."
+    condition     = length(google_bigquery_table.raw) == 6
+    error_message = "Exactly 6 raw BigQuery tables must be created."
   }
 
   assert {
@@ -120,8 +120,10 @@ run "warehouse_enabled_provisions_dataset_tables_transfers_and_exact_iam" {
       "raw_run_inventories",
       "raw_usage_events",
       "raw_lifecycle_events",
+      "raw_message_events",
+      "raw_delivery_events",
     ])
-    error_message = "Raw tables must be raw_usage_records, raw_run_inventories, raw_usage_events, and raw_lifecycle_events."
+    error_message = "Raw tables must be raw_usage_records, raw_run_inventories, raw_usage_events, raw_lifecycle_events, raw_message_events, and raw_delivery_events."
   }
 
   assert {
@@ -136,10 +138,10 @@ run "warehouse_enabled_provisions_dataset_tables_transfers_and_exact_iam" {
     error_message = "Every raw table must have deletion_protection = true, ingestion-time DAY partitioning (no field), and an explicit JSON schema."
   }
 
-  # --- 4 hourly per-level wildcard DTS transfers ---
+  # --- 6 hourly per-level wildcard DTS transfers ---
   assert {
-    condition     = length(google_bigquery_data_transfer_config.raw_gcs) == 4
-    error_message = "Exactly 4 BigQuery DTS transfer configs must be created."
+    condition     = length(google_bigquery_data_transfer_config.raw_gcs) == 6
+    error_message = "Exactly 6 BigQuery DTS transfer configs must be created."
   }
 
   assert {
@@ -175,6 +177,16 @@ run "warehouse_enabled_provisions_dataset_tables_transfers_and_exact_iam" {
   assert {
     condition     = google_bigquery_data_transfer_config.raw_gcs["raw_lifecycle_events"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/lifecycle_events/dt=*/*.jsonl.gz"
     error_message = "raw_lifecycle_events DTS data_path_template mismatch."
+  }
+
+  assert {
+    condition     = google_bigquery_data_transfer_config.raw_gcs["raw_message_events"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/message_events/dt=*/*.jsonl.gz"
+    error_message = "raw_message_events DTS data_path_template mismatch."
+  }
+
+  assert {
+    condition     = google_bigquery_data_transfer_config.raw_gcs["raw_delivery_events"].params["data_path_template"] == "gs://${var.bucket_name}/${var.hub_id}/analytics/v1/delivery_events/dt=*/*.jsonl.gz"
+    error_message = "raw_delivery_events DTS data_path_template mismatch."
   }
 
   # --- Dedicated transfer SA and DTS service agent token-creator ---

@@ -1,0 +1,42 @@
+-- Per-attempt conduit delivery view: strictly 1 row per (hub_id, event_id)
+-- over curated_delivery_events, preserving retries, replays, conflicts
+-- (bound/in_flight), pre-bind failures (bind_verified = FALSE), and stale
+-- sweeps.
+--
+-- Exposes event_ts directly unmasked for BigQuery DAY partition pruning.
+
+SELECT
+  d.schema_version,
+  d.producer_build,
+  d.hub_id,
+  d.event_id,
+  d.delivery_id,
+  d.event_ts,
+  d.source,
+  d.project_id,
+  d.agent_id,
+  d.run_id,
+  COALESCE(ra.canonical_run_id, d.run_id) AS canonical_run_id,
+  d.broker_id,
+  d.harness_config,
+  d.harness_config_hash,
+  d.op,
+  d.http_status,
+  d.stage,
+  d.outcome,
+  d.bind_verified,
+  d.reason,
+  d.ready_reason,
+  d.replayed,
+  d.held,
+  d.latency_ms,
+  d.message_count,
+  d.text_bytes,
+  d.verified,
+  d.verify,
+  d.attempts
+FROM `${project_id}.${dataset_id}.curated_delivery_events` AS d
+LEFT JOIN `${project_id}.${dataset_id}.run_aliases` AS ra
+  ON ra.hub_id = d.hub_id
+  AND ra.agent_id = d.agent_id
+  AND ra.raw_run_id = d.run_id

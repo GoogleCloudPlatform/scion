@@ -1,0 +1,110 @@
+[
+  {
+    "name": "hub_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Hub identifier."
+  },
+  {
+    "name": "event_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Delivery attempt event UUID (part of primary key with hub_id and message_id)."
+  },
+  {
+    "name": "delivery_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Sanitized conduit flush delivery identifier."
+  },
+  {
+    "name": "message_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Verified bound message UUID (part of primary key with hub_id and event_id)."
+  },
+  {
+    "name": "message_created_at",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE",
+    "description": "Parsed UTC creation timestamp of the bound message for pre-enable vs post-enable link classification."
+  },
+  {
+    "name": "event_ts",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "Parsed UTC completion timestamp of the delivery attempt (DAY partition key)."
+  },
+  {
+    "name": "project_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion project UUID."
+  },
+  {
+    "name": "agent_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion agent UUID."
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Agent run identifier (canonicalized via run_aliases in views)."
+  },
+  {
+    "name": "source",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Producer discriminator (hub_conduit or hub_stale_sweep)."
+  },
+  {
+    "name": "stage",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Delivery stage reached on this attempt."
+  },
+  {
+    "name": "outcome",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Allowlisted delivery outcome on this attempt."
+  },
+  {
+    "name": "replayed",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "True when this attempt was a cached replay response."
+  },
+  {
+    "name": "verified",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether in-container delivery confirmation succeeded."
+  },
+  {
+    "name": "verify",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Allowlisted verification method/signal."
+  },
+  {
+    "name": "attempts",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Number of in-container verification attempts."
+  },
+  {
+    "name": "latency_ms",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "End-to-end delivery latency in milliseconds."
+  },
+  {
+    "name": "batch_message_count",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Total verified bound message count carried by this delivery attempt."
+  }
+]

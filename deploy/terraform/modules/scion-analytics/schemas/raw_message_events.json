@@ -1,0 +1,188 @@
+[
+  {
+    "name": "schema_version",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "MessageExportRecordV1 schema version."
+  },
+  {
+    "name": "producer_build",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hub build commit SHA that exported this record."
+  },
+  {
+    "name": "hub_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Hub identifier."
+  },
+  {
+    "name": "message_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Persisted message UUID (deduplication key with hub_id)."
+  },
+  {
+    "name": "project_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scion project UUID."
+  },
+  {
+    "name": "conversation_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Conversation UUID when the message belongs to a conversation."
+  },
+  {
+    "name": "conversation_seq",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "Monotonic sequence number within the conversation."
+  },
+  {
+    "name": "event_ts",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "RFC3339Nano UTC timestamp when the message was created (stored as STRING in raw; parsed in curated)."
+  },
+  {
+    "name": "sender_kind",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Allowlisted sender principal kind (user, agent, system, broker, delegate, unknown)."
+  },
+  {
+    "name": "sender_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Sanitized opaque sender identifier (UUID/ULID only)."
+  },
+  {
+    "name": "recipient_kind",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Allowlisted recipient principal kind (user, agent, thread, group, delegate, participant, system, unknown)."
+  },
+  {
+    "name": "recipient_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Sanitized opaque recipient identifier (UUID/ULID only)."
+  },
+  {
+    "name": "agent_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Scoped agent UUID when set on the message row."
+  },
+  {
+    "name": "id_redacted",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "True when any identifier failed opaque-ID validation and was suppressed."
+  },
+  {
+    "name": "msg_type",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Allowlisted message type (instruction, mention, system, decision, event, etc.)."
+  },
+  {
+    "name": "channel",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Allowlisted message channel (web, discord, telegram, etc.)."
+  },
+  {
+    "name": "is_bookkeeping",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "True for bookkeeping rows (recipient_kind = participant or msg_type = event)."
+  },
+  {
+    "name": "urgent",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether the message was marked urgent."
+  },
+  {
+    "name": "broadcasted",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether the message was broadcasted."
+  },
+  {
+    "name": "chat_v2_origin",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether the message originated from Chat v2."
+  },
+  {
+    "name": "fanout_copy",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether this row is a mention fan-out recipient copy."
+  },
+  {
+    "name": "fanout_primary_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Primary message UUID for mention fan-out copies."
+  },
+  {
+    "name": "reply_to_message_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Parent message UUID for explicit replies."
+  },
+  {
+    "name": "source_conversation_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Source conversation UUID for cross-conversation Live replies."
+  },
+  {
+    "name": "source_message_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Source message UUID for cross-conversation Live replies."
+  },
+  {
+    "name": "sender_project_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Sender project UUID for cross-project provenance."
+  },
+  {
+    "name": "recipient_project_id",
+    "type": "STRING",
+    "mode": "NULLABLE",
+    "description": "Recipient project UUID for cross-project provenance."
+  },
+  {
+    "name": "is_scheduled",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether the message originated from a scheduled event."
+  },
+  {
+    "name": "is_triggered",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether the message originated from a trigger fire."
+  },
+  {
+    "name": "is_delegated",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE",
+    "description": "Whether the message was sent via delegation or on_behalf_of."
+  },
+  {
+    "name": "msg_bytes",
+    "type": "INTEGER",
+    "mode": "NULLABLE",
+    "description": "UTF-8 byte length of the persisted message body (never the body itself)."
+  }
+]

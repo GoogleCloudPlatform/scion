@@ -40,7 +40,12 @@ run "views_disabled_by_default_creates_no_view_or_precedence_resources" {
       length(google_bigquery_table.view_usage_best) == 0 &&
       length(google_bigquery_table.view_usage_reconciliation) == 0 &&
       length(google_bigquery_table.view_usage_by_run) == 0 &&
-      length(google_bigquery_table.view_usage_by_task) == 0
+      length(google_bigquery_table.view_usage_by_task) == 0 &&
+      length(google_bigquery_table.view_message_metadata) == 0 &&
+      length(google_bigquery_table.view_message_bookkeeping_events) == 0 &&
+      length(google_bigquery_table.view_delivery_attempts) == 0 &&
+      length(google_bigquery_table.view_delivery_outcomes) == 0 &&
+      length(google_bigquery_table.view_message_delivery_links) == 0
     )
     error_message = "No P8.2c views, precedence table, or seed job may be created when enable_warehouse = false."
   }
@@ -226,8 +231,67 @@ run "views_enabled_provisions_precedence_table_seed_and_all_ten_views" {
 
   assert {
     condition = (
+      google_bigquery_table.view_message_metadata[0].table_id == "message_metadata" &&
+      google_bigquery_table.view_message_metadata[0].view[0].use_legacy_sql == false &&
+      !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_message_metadata[0].view[0].query)) &&
+      strcontains(google_bigquery_table.view_message_metadata[0].view[0].query, "curated_message_events") &&
+      strcontains(google_bigquery_table.view_message_metadata[0].view[0].query, "WHERE is_bookkeeping = FALSE")
+    )
+    error_message = "message_metadata view must filter non-bookkeeping rows from curated_message_events."
+  }
+
+  assert {
+    condition = (
+      google_bigquery_table.view_message_bookkeeping_events[0].table_id == "message_bookkeeping_events" &&
+      google_bigquery_table.view_message_bookkeeping_events[0].view[0].use_legacy_sql == false &&
+      !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_message_bookkeeping_events[0].view[0].query)) &&
+      strcontains(google_bigquery_table.view_message_bookkeeping_events[0].view[0].query, "curated_message_events") &&
+      strcontains(google_bigquery_table.view_message_bookkeeping_events[0].view[0].query, "WHERE is_bookkeeping = TRUE")
+    )
+    error_message = "message_bookkeeping_events view must filter bookkeeping rows from curated_message_events."
+  }
+
+  assert {
+    condition = (
+      google_bigquery_table.view_delivery_attempts[0].table_id == "delivery_attempts" &&
+      google_bigquery_table.view_delivery_attempts[0].view[0].use_legacy_sql == false &&
+      !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_delivery_attempts[0].view[0].query)) &&
+      strcontains(google_bigquery_table.view_delivery_attempts[0].view[0].query, "curated_delivery_events") &&
+      strcontains(google_bigquery_table.view_delivery_attempts[0].view[0].query, "run_aliases")
+    )
+    error_message = "delivery_attempts view must expose per-event delivery attempts with canonical_run_id."
+  }
+
+  assert {
+    condition = (
+      google_bigquery_table.view_delivery_outcomes[0].table_id == "delivery_outcomes" &&
+      google_bigquery_table.view_delivery_outcomes[0].view[0].use_legacy_sql == false &&
+      !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_delivery_outcomes[0].view[0].query)) &&
+      strcontains(google_bigquery_table.view_delivery_outcomes[0].view[0].query, "curated_delivery_events") &&
+      strcontains(google_bigquery_table.view_delivery_outcomes[0].view[0].query, "agent_dim_history") &&
+      strcontains(google_bigquery_table.view_delivery_outcomes[0].view[0].query, "replay_only") &&
+      strcontains(google_bigquery_table.view_delivery_outcomes[0].view[0].query, "has_outcome_conflict") &&
+      strcontains(google_bigquery_table.view_delivery_outcomes[0].view[0].query, "original_latency_ms")
+    )
+    error_message = "delivery_outcomes view must select 1 canonical row per (hub_id, delivery_id) with replay_only, has_outcome_conflict, original_latency_ms, run_aliases, and agent_dim_history."
+  }
+
+  assert {
+    condition = (
+      google_bigquery_table.view_message_delivery_links[0].table_id == "message_delivery_links" &&
+      google_bigquery_table.view_message_delivery_links[0].view[0].use_legacy_sql == false &&
+      !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_message_delivery_links[0].view[0].query)) &&
+      strcontains(google_bigquery_table.view_message_delivery_links[0].view[0].query, "curated_delivery_messages") &&
+      strcontains(google_bigquery_table.view_message_delivery_links[0].view[0].query, "delivery_outcomes") &&
+      strcontains(google_bigquery_table.view_message_delivery_links[0].view[0].query, "curated_message_events")
+    )
+    error_message = "message_delivery_links view must join curated_delivery_messages to the winning delivery_outcomes event and curated_message_events."
+  }
+
+  assert {
+    condition = (
       output.warehouse_precedence_table_id == "usage_source_precedence" &&
-      length(output.warehouse_view_ids) == 10 &&
+      length(output.warehouse_view_ids) == 15 &&
       toset(keys(output.warehouse_view_ids)) == toset([
         "usage_source_precedence_effective",
         "run_aliases",
@@ -239,9 +303,14 @@ run "views_enabled_provisions_precedence_table_seed_and_all_ten_views" {
         "usage_reconciliation",
         "usage_by_run",
         "usage_by_task",
+        "message_metadata",
+        "message_bookkeeping_events",
+        "delivery_attempts",
+        "delivery_outcomes",
+        "message_delivery_links",
       ])
     )
-    error_message = "Outputs must expose usage_source_precedence and all 10 view IDs."
+    error_message = "Outputs must expose usage_source_precedence and all 15 view IDs."
   }
 }
 

@@ -94,6 +94,11 @@ VIEW_DAG = [
     "usage_reconciliation",
     "usage_by_run",
     "usage_by_task",
+    "message_metadata",
+    "message_bookkeeping_events",
+    "delivery_attempts",
+    "delivery_outcomes",
+    "message_delivery_links",
 ]
 
 LIFECYCLE_FIXTURE_PATH = pathlib.Path(__file__).resolve().parent / "testdata/lifecycle_run_scenarios.json"
@@ -256,6 +261,9 @@ class ViewSimulator:
             "curated_usage_records",
             "curated_lifecycle_events",
             "usage_source_precedence",
+            "curated_message_events",
+            "curated_delivery_events",
+            "curated_delivery_messages",
         ):
             fields = json.loads((SCHEMAS_DIR / f"{name}.json").read_text())
             self.base_schemas[name] = [(f["name"], bq_field_to_type(f)) for f in fields]
@@ -385,6 +393,9 @@ class ViewSimulator:
         lifecycle_events: list[dict[str, Any]],
         precedence_rows: list[dict[str, Any]],
         sql_overrides: dict[str, str] | None = None,
+        message_events: list[dict[str, Any]] | None = None,
+        delivery_events: list[dict[str, Any]] | None = None,
+        delivery_messages: list[dict[str, Any]] | None = None,
     ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, tuple[list[tuple[str, Any]], TableContent]]]:
         tables: dict[str, tuple[list[tuple[str, Any]], TableContent]] = {
             "curated_usage_events": (
@@ -402,6 +413,18 @@ class ViewSimulator:
             "usage_source_precedence": (
                 self.base_schemas["usage_source_precedence"],
                 self._rows_to_tc(self.base_schemas["usage_source_precedence"], precedence_rows),
+            ),
+            "curated_message_events": (
+                self.base_schemas["curated_message_events"],
+                self._rows_to_tc(self.base_schemas["curated_message_events"], message_events or []),
+            ),
+            "curated_delivery_events": (
+                self.base_schemas["curated_delivery_events"],
+                self._rows_to_tc(self.base_schemas["curated_delivery_events"], delivery_events or []),
+            ),
+            "curated_delivery_messages": (
+                self.base_schemas["curated_delivery_messages"],
+                self._rows_to_tc(self.base_schemas["curated_delivery_messages"], delivery_messages or []),
             ),
         }
         overrides = sql_overrides or {}
@@ -559,6 +582,8 @@ def make_lifecycle(
     harness_config: str = "claude-default",
     template: str = "developer",
     segment_metadata_revision: int | None = None,
+    broker_id: str = "broker-1",
+    adopted_from_launch_id: str | None = None,
 ) -> dict[str, Any]:
     metadata = None
     if include_metadata:
@@ -598,7 +623,7 @@ def make_lifecycle(
         "agent_id": agent_id,
         "incarnation_id": "1",
         "launch_id": launch_id,
-        "broker_id": "broker-1",
+        "broker_id": broker_id,
         "producer_build": "v0.4.0",
         "harness_version": "1.0",
         "transition": transition,
@@ -614,7 +639,7 @@ def make_lifecycle(
         "delete_mode": "soft" if transition == "deleted" else None,
         "run_changed_at": None,
         "segment_metadata_revision": segment_metadata_revision,
-        "adopted_from_launch_id": None,
+        "adopted_from_launch_id": adopted_from_launch_id,
         "adopted_at": None,
         "adoption_source": None,
         "activity": activity,
@@ -1207,6 +1232,337 @@ def run_all() -> None:
     rec19_tot = {r["run_id"]: (r["t2_rows"], r["t2_total_tokens"]) for r in res19["usage_reconciliation"] if r["row_grain"] == "run_total" and r["agent_id"] == "ag-replay"}
     assert rec19_tot == {"run-r1": (2, 1800), "run-r2": (3, 1600), "run-r4": (1, 500)}, f"Unexpected reconciliation totals: {rec19_tot}"
     print("[PASS] Scenario 19 (cross-run Track 2 dedupe): replay across 3 runs + ±60s skew + crash tail + open run + cross-agent isolation + NULL agent_id fallback verified (3900 tokens)")
+
+    # --- Scenario 20 (Phase 1C): Message & Delivery Views, Edge Cases, and v5 Q3.sql Structural Gate ---
+    def make_msg_cur(
+        message_id: str,
+        event_ts: str,
+        is_bookkeeping: bool = False,
+        fanout_copy: bool = False,
+    ) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "producer_build": "build-1",
+            "hub_id": HUB_ID,
+            "message_id": message_id,
+            "project_id": "proj-1",
+            "conversation_id": "conv-1",
+            "conversation_seq": 1,
+            "event_ts": event_ts,
+            "sender_kind": "user",
+            "sender_id": "11111111-1111-1111-1111-111111111111",
+            "recipient_kind": "participant" if is_bookkeeping else "agent",
+            "recipient_id": "22222222-2222-2222-2222-222222222222",
+            "agent_id": "ag-p1",
+            "id_redacted": False,
+            "msg_type": "event" if is_bookkeeping else "instruction",
+            "channel": "web",
+            "is_bookkeeping": is_bookkeeping,
+            "urgent": False,
+            "broadcasted": False,
+            "chat_v2_origin": True,
+            "fanout_copy": fanout_copy,
+            "fanout_primary_id": None,
+            "reply_to_message_id": None,
+            "source_conversation_id": None,
+            "source_message_id": None,
+            "sender_project_id": None,
+            "recipient_project_id": None,
+            "is_scheduled": False,
+            "is_triggered": False,
+            "is_delegated": False,
+            "msg_bytes": 64,
+        }
+
+    def make_del_cur(
+        event_id: str,
+        delivery_id: str,
+        event_ts: str,
+        source: str = "hub_conduit",
+        op: str | None = "paste",
+        stage: str | None = "confirm",
+        outcome: str = "delivered",
+        bind_verified: bool = True,
+        replayed: bool = False,
+        latency_ms: int | None = 150,
+        message_count: int = 1,
+        text_bytes: int | None = 64,
+        verified: bool | None = True,
+        verify: str | None = "hook:model-start",
+        attempts: int | None = 1,
+        run_id: str | None = "run-p1-old",
+        harness_config: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "producer_build": "build-1",
+            "hub_id": HUB_ID,
+            "event_id": event_id,
+            "delivery_id": delivery_id,
+            "event_ts": event_ts,
+            "source": source,
+            "project_id": "proj-1",
+            "agent_id": "ag-p1",
+            "run_id": run_id,
+            "broker_id": "broker-1",
+            "harness_config": harness_config,
+            "harness_config_hash": None,
+            "op": op,
+            "http_status": 200,
+            "stage": stage,
+            "outcome": outcome,
+            "bind_verified": bind_verified,
+            "reason": None,
+            "ready_reason": None,
+            "replayed": replayed,
+            "held": False,
+            "latency_ms": latency_ms,
+            "message_count": message_count,
+            "text_bytes": text_bytes,
+            "verified": verified,
+            "verify": verify,
+            "attempts": attempts,
+            "message_links": [],
+        }
+
+    def make_dm_cur(
+        event_id: str,
+        delivery_id: str,
+        message_id: str,
+        message_created_at: str | None,
+        event_ts: str,
+        batch_message_count: int,
+        outcome: str = "delivered",
+        replayed: bool = False,
+    ) -> dict[str, Any]:
+        return {
+            "hub_id": HUB_ID,
+            "event_id": event_id,
+            "delivery_id": delivery_id,
+            "message_id": message_id,
+            "message_created_at": message_created_at,
+            "event_ts": event_ts,
+            "project_id": "proj-1",
+            "agent_id": "ag-p1",
+            "run_id": "run-p1-old",
+            "source": "hub_conduit",
+            "stage": "confirm",
+            "outcome": outcome,
+            "replayed": replayed,
+            "verified": True,
+            "verify": "hook:model-start",
+            "attempts": 1,
+            "latency_ms": 150,
+            "batch_message_count": batch_message_count,
+        }
+
+    # Lifecycle events for ag-p1:
+    #   - rev 1 valid [2026-12-02T23:00:00Z, 2026-12-03T00:00:00Z): harness_config='cfg-v1', template='tpl-v1', broker='broker-v1'
+    #   - rev 2 valid [2026-12-03T00:00:00Z, NULL): harness_config='cfg-v2', template='tpl-v2', broker='broker-v2'
+    #   - run adoption: run-p1-old -> run-p1-canon
+    s20_lc = [
+        make_lifecycle(
+            "lc-p1-1", "ag-p1", "created", 1, 1, "2026-12-02T23:00:00Z",
+            launch_id="run-p1-old", include_metadata=True, harness="claude", harness_config="cfg-v1",
+            template="tpl-v1", broker_id="broker-v1",
+        ),
+        make_lifecycle(
+            "lc-p1-2", "ag-p1", "reconfigured", 2, 2, "2026-12-03T00:00:00Z",
+            launch_id="run-p1-canon", adopted_from_launch_id="run-p1-old",
+            include_metadata=True, harness="claude", harness_config="cfg-v2",
+            template="tpl-v2", broker_id="broker-v2",
+        ),
+    ]
+    swap_ts = "2026-12-02T23:30:00Z"
+    s20_msgs = [
+        make_msg_cur("msg-b1", "2026-12-02T23:40:00Z"),
+        make_msg_cur("msg-b2", "2026-12-02T23:41:00Z"),
+        make_msg_cur("msg-xmid", "2026-12-02T23:59:50Z"),  # cross-midnight message
+        make_msg_cur("msg-replay", "2026-12-03T00:05:00Z"),
+        make_msg_cur("msg-sweep", "2026-12-03T00:10:00Z"),
+        make_msg_cur("msg-conflict", "2026-12-03T00:15:00Z"),
+        make_msg_cur("msg-bk", "2026-12-03T00:20:00Z", is_bookkeeping=True),
+    ]
+    s20_dels = [
+        # 1. Multi-message batch (>1) + retry after unbind (not_ready then delivered) + replay (replayed=True)
+        make_del_cur("ev-b-retry", "del-batch", "2026-12-02T23:42:00Z", stage="ready", outcome="not_ready", message_count=2, latency_ms=20),
+        make_del_cur("ev-b-ok", "del-batch", "2026-12-02T23:43:00Z", outcome="delivered", message_count=2, latency_ms=3200),
+        make_del_cur("ev-b-rep", "del-batch", "2026-12-02T23:44:00Z", outcome="delivered", replayed=True, message_count=2, latency_ms=0),
+        # 2. Cross-midnight delivery at exact rev2 valid_from boundary (2026-12-03T00:00:00Z) with unavailable verify (NULL)
+        make_del_cur("ev-xmid", "del-xmid", "2026-12-03T00:00:00Z", outcome="unconfirmed", verified=False, verify=None, attempts=2, message_count=1, latency_ms=4100),
+        # 3. Replay-only delivery (no non-replayed terminal event) -> replay_only=True, original_latency_ms=NULL
+        make_del_cur("ev-reponly", "del-reponly", "2026-12-03T00:06:00Z", outcome="delivered", replayed=True, message_count=1, latency_ms=0),
+        # 4. Stale sweep (text_bytes=NULL, latency_ms=NULL) beats transient not_ready
+        make_del_cur("ev-sw-nr", "del-sweep", "2026-12-03T00:11:00Z", stage="ready", outcome="not_ready", message_count=1, latency_ms=10),
+        make_del_cur("ev-sw-ok", "del-sweep", "2026-12-03T00:12:00Z", source="hub_stale_sweep", stage="unknown", outcome="unknown", message_count=1, latency_ms=None, text_bytes=None, verified=None, verify=None, attempts=None),
+        # 5. Outcome conflict (delivered vs unconfirmed on same delivery_id -> has_outcome_conflict=True; later event_ts wins)
+        make_del_cur("ev-conf-1", "del-conflict", "2026-12-03T00:16:00Z", outcome="unconfirmed", verified=False, verify=None, message_count=1, latency_ms=5000),
+        make_del_cur("ev-conf-2", "del-conflict", "2026-12-03T00:17:00Z", outcome="delivered", message_count=1, latency_ms=200),
+        # 6. Pre-enable message link (message_created_at < swap_ts, absent from curated_message_events)
+        make_del_cur("ev-pre", "del-pre", "2026-12-02T23:35:00Z", outcome="delivered", message_count=1, latency_ms=100),
+        # 7. interrupt_only (0 links, bind_verified=True) & pre-bind failure (0 links, bind_verified=False)
+        make_del_cur("ev-int", "del-int", "2026-12-03T00:25:00Z", op="interrupt_only", outcome="delivered", bind_verified=True, message_count=0, latency_ms=50),
+        make_del_cur("ev-prebind", "del-prebind", "2026-12-03T00:26:00Z", outcome="invalid", bind_verified=False, message_count=0, latency_ms=5),
+    ]
+    s20_dms = [
+        # Batch links for all 3 attempts on del-batch
+        make_dm_cur("ev-b-retry", "del-batch", "msg-b1", "2026-12-02T23:40:00Z", "2026-12-02T23:42:00Z", 2, outcome="not_ready"),
+        make_dm_cur("ev-b-retry", "del-batch", "msg-b2", "2026-12-02T23:41:00Z", "2026-12-02T23:42:00Z", 2, outcome="not_ready"),
+        make_dm_cur("ev-b-ok", "del-batch", "msg-b1", "2026-12-02T23:40:00Z", "2026-12-02T23:43:00Z", 2),
+        make_dm_cur("ev-b-ok", "del-batch", "msg-b2", "2026-12-02T23:41:00Z", "2026-12-02T23:43:00Z", 2),
+        make_dm_cur("ev-b-rep", "del-batch", "msg-b1", "2026-12-02T23:40:00Z", "2026-12-02T23:44:00Z", 2, replayed=True),
+        make_dm_cur("ev-b-rep", "del-batch", "msg-b2", "2026-12-02T23:41:00Z", "2026-12-02T23:44:00Z", 2, replayed=True),
+        # Cross-midnight
+        make_dm_cur("ev-xmid", "del-xmid", "msg-xmid", "2026-12-02T23:59:50Z", "2026-12-03T00:00:00Z", 1, outcome="unconfirmed"),
+        # Replay-only
+        make_dm_cur("ev-reponly", "del-reponly", "msg-replay", "2026-12-03T00:05:00Z", "2026-12-03T00:06:00Z", 1, replayed=True),
+        # Stale sweep
+        make_dm_cur("ev-sw-nr", "del-sweep", "msg-sweep", "2026-12-03T00:10:00Z", "2026-12-03T00:11:00Z", 1, outcome="not_ready"),
+        make_dm_cur("ev-sw-ok", "del-sweep", "msg-sweep", "2026-12-03T00:10:00Z", "2026-12-03T00:12:00Z", 1, outcome="unknown"),
+        # Conflict
+        make_dm_cur("ev-conf-1", "del-conflict", "msg-conflict", "2026-12-03T00:15:00Z", "2026-12-03T00:16:00Z", 1, outcome="unconfirmed"),
+        make_dm_cur("ev-conf-2", "del-conflict", "msg-conflict", "2026-12-03T00:15:00Z", "2026-12-03T00:17:00Z", 1, outcome="delivered"),
+        # Pre-enable message (created at 23:00 < swap 23:30, absent from s20_msgs)
+        make_dm_cur("ev-pre", "del-pre", "msg-pre-enable", "2026-12-02T23:00:00Z", "2026-12-02T23:35:00Z", 1),
+    ]
+
+    res20, tables20 = sim.eval_pipeline(
+        [], [], s20_lc, seed_rows,
+        message_events=s20_msgs,
+        delivery_events=s20_dels,
+        delivery_messages=s20_dms,
+    )
+    assert len(res20["message_metadata"]) == 6
+    assert len(res20["message_bookkeeping_events"]) == 1 and res20["message_bookkeeping_events"][0]["message_id"] == "msg-bk"
+    assert len(res20["delivery_attempts"]) == len(s20_dels)
+    assert all(r["canonical_run_id"] == "run-p1-canon" for r in res20["delivery_attempts"])
+
+    out20 = {r["delivery_id"]: r for r in res20["delivery_outcomes"]}
+    assert len(out20) == 8, f"Expected 8 canonical deliveries, got {len(out20)}"
+    # Batch: non-replayed delivered (ev-b-ok) beats not_ready and replay; falls in rev1 [23:00, 00:00)
+    assert out20["del-batch"]["event_id"] == "ev-b-ok"
+    assert out20["del-batch"]["replay_only"] is False
+    assert out20["del-batch"]["has_outcome_conflict"] is False
+    assert out20["del-batch"]["original_latency_ms"] == 3200
+    assert out20["del-batch"]["effective_harness_config"] == "cfg-v1"
+    assert out20["del-batch"]["effective_template"] == "tpl-v1"
+    assert out20["del-batch"]["effective_broker_id"] == "broker-v1"
+    assert out20["del-batch"]["canonical_run_id"] == "run-p1-canon"
+    # Cross-midnight at exact boundary 00:00:00Z falls in rev2 [00:00, NULL)
+    assert out20["del-xmid"]["effective_harness_config"] == "cfg-v2"
+    assert out20["del-xmid"]["effective_broker_id"] == "broker-v2"
+    assert out20["del-xmid"]["verify"] is None and out20["del-xmid"]["verified"] is False
+    # Replay-only: replay_only=True, original_latency_ms=NULL
+    assert out20["del-reponly"]["replay_only"] is True
+    assert out20["del-reponly"]["original_latency_ms"] is None
+    # Stale sweep beats not_ready, preserves NULL latency_ms & text_bytes
+    assert out20["del-sweep"]["event_id"] == "ev-sw-ok"
+    assert out20["del-sweep"]["latency_ms"] is None and out20["del-sweep"]["text_bytes"] is None
+    # Outcome conflict: has_outcome_conflict=True, tie-broken by event_ts DESC -> ev-conf-2
+    assert out20["del-conflict"]["event_id"] == "ev-conf-2"
+    assert out20["del-conflict"]["has_outcome_conflict"] is True
+    # message_delivery_links joins winning event_id only (7 links total across the 6 message-bearing deliveries)
+    links20 = {(r["delivery_id"], r["message_id"]): r for r in res20["message_delivery_links"]}
+    assert len(links20) == 7
+    assert links20[("del-batch", "msg-b1")]["event_id"] == "ev-b-ok"
+    assert links20[("del-batch", "msg-b2")]["event_id"] == "ev-b-ok"
+    assert links20[("del-conflict", "msg-conflict")]["event_id"] == "ev-conf-2"
+    assert links20[("del-pre", "msg-pre-enable")]["created_ts"] is None
+    assert links20[("del-pre", "msg-pre-enable")]["message_created_at"] == parse_dt("2026-12-02T23:00:00Z")
+
+    # Execute verified v5 Q3.sql structural gate on clean fixture!
+    v5_q3_sql = f"""
+    WITH d AS (
+     SELECT 'attempt' grain,producer_build,event_id,delivery_id,op,bind_verified,message_count
+     FROM `delivery_attempts`
+     WHERE hub_id='{HUB_ID}' AND event_ts>=TIMESTAMP '{swap_ts}' AND event_ts<TIMESTAMP_ADD(TIMESTAMP '{swap_ts}',INTERVAL 7 DAY)
+     UNION ALL
+     SELECT 'canonical',producer_build,event_id,delivery_id,op,bind_verified,message_count
+     FROM `delivery_outcomes`
+     WHERE hub_id='{HUB_ID}' AND event_ts>=TIMESTAMP '{swap_ts}' AND event_ts<TIMESTAMP_ADD(TIMESTAMP '{swap_ts}',INTERVAL 7 DAY)
+    ), l AS (
+     SELECT 'attempt' grain,event_id,delivery_id,message_id,message_created_at
+     FROM `curated_delivery_messages`
+     WHERE hub_id='{HUB_ID}' AND event_ts>=TIMESTAMP '{swap_ts}' AND event_ts<TIMESTAMP_ADD(TIMESTAMP '{swap_ts}',INTERVAL 7 DAY)
+     UNION ALL
+     SELECT 'canonical',event_id,delivery_id,message_id,message_created_at
+     FROM `message_delivery_links`
+     WHERE hub_id='{HUB_ID}' AND event_ts>=TIMESTAMP '{swap_ts}' AND event_ts<TIMESTAMP_ADD(TIMESTAMP '{swap_ts}',INTERVAL 7 DAY)
+    ), m AS (
+     SELECT DISTINCT message_id FROM `curated_message_events`
+     WHERE hub_id='{HUB_ID}' AND event_ts<TIMESTAMP_ADD(TIMESTAMP '{swap_ts}',INTERVAL 7 DAY)
+    ), members AS (
+     SELECT l.event_id,l.delivery_id,l.message_id,
+     COUNTIF(grain='attempt') a, COUNTIF(grain='canonical') c,
+     COUNTIF(grain='attempt' AND message_created_at<TIMESTAMP '{swap_ts}') pa,
+     COUNTIF(grain='canonical' AND message_created_at<TIMESTAMP '{swap_ts}') pc,
+     COUNTIF(grain='attempt' AND (message_created_at IS NULL OR (message_created_at>=TIMESTAMP '{swap_ts}' AND m.message_id IS NULL))) ma,
+     COUNTIF(grain='canonical' AND (message_created_at IS NULL OR (message_created_at>=TIMESTAMP '{swap_ts}' AND m.message_id IS NULL))) mc
+     FROM l LEFT JOIN m ON l.message_id=m.message_id GROUP BY 1,2,3
+    ), batches AS (
+     SELECT event_id,delivery_id,SUM(a) na,SUM(c) nc,
+     COUNTIF(a>0 AND NULLIF(message_id,'') IS NOT NULL) ua,
+     COUNTIF(c>0 AND NULLIF(message_id,'') IS NOT NULL) uc,
+     SUM(ma) ma,SUM(mc) mc,SUM(pa) pa,SUM(pc) pc,
+     COUNTIF(a!=c) differing_members
+     FROM members GROUP BY 1,2
+    ), checks AS (
+     SELECT d.*, COUNT(*) OVER(PARTITION BY grain,IF(grain='attempt',event_id,delivery_id)) copies,
+     IF(grain='attempt',na,nc) n,IF(grain='attempt',ua,uc) u,
+     IF(grain='attempt',ma,mc) missing,IF(grain='attempt',pa,pc) pre,differing_members
+     FROM d LEFT JOIN batches USING(event_id,delivery_id)
+    ), orphan AS (
+     SELECT l.grain,COUNT(*) n FROM l LEFT JOIN d USING(grain,event_id,delivery_id)
+     WHERE d.event_id IS NULL GROUP BY 1
+    )
+    SELECT grain,producer_build,COUNT(checks.grain) batch_rows,
+     COUNTIF(checks.grain IS NOT NULL AND (copies!=1 OR NULLIF(event_id,'') IS NULL OR NULLIF(delivery_id,'') IS NULL)) bad_key_rows,
+     COUNTIF(COALESCE(n,0)!=COALESCE(u,0)) bad_link_batches,
+     COUNTIF(checks.grain IS NOT NULL AND (message_count IS DISTINCT FROM COALESCE(u,0)
+       OR bind_verified IS NULL OR ((op='interrupt_only' OR NOT bind_verified) AND message_count!=0)
+       OR (bind_verified AND op IS DISTINCT FROM 'interrupt_only' AND message_count<1))) bad_batches,
+     COUNTIF(grain='canonical' AND differing_members>0) winner_mismatches,
+     SUM(COALESCE(pre,0)) pre_enable_links,
+     SUM(COALESCE(missing,0)) unresolved_message_links,
+     COALESCE(MAX(orphan.n_orphan),0) orphan_event_links_for_grain
+    FROM checks FULL JOIN (SELECT grain,n n_orphan FROM orphan) orphan USING(grain)
+    GROUP BY 1,2
+    """
+    _, _, q3_clean = sim._run_select(v5_q3_sql, tables20)
+    q3_by_grain = {r["grain"]: r for r in q3_clean}
+    assert set(q3_by_grain.keys()) == {"attempt", "canonical"}
+    for g in ("attempt", "canonical"):
+        row = q3_by_grain[g]
+        assert row["bad_key_rows"] == 0, f"Q3 clean {g}: bad_key_rows={row['bad_key_rows']}"
+        assert row["bad_link_batches"] == 0, f"Q3 clean {g}: bad_link_batches={row['bad_link_batches']}"
+        assert row["bad_batches"] == 0, f"Q3 clean {g}: bad_batches={row['bad_batches']}"
+        assert row["winner_mismatches"] == 0, f"Q3 clean {g}: winner_mismatches={row['winner_mismatches']}"
+        assert row["pre_enable_links"] == 1, f"Q3 clean {g}: pre_enable_links={row['pre_enable_links']}"
+        assert row["unresolved_message_links"] == 0, f"Q3 clean {g}: unresolved_message_links={row['unresolved_message_links']}"
+        assert row["orphan_event_links_for_grain"] == 0, f"Q3 clean {g}: orphan_event_links={row['orphan_event_links_for_grain']}"
+
+    # Fault injection on v5 Q3.sql: missing post-enable message + orphan link + bad message_count
+    s20_dels_fault = list(s20_dels) + [
+        make_del_cur("ev-fault-post", "del-fault-post", "2026-12-03T00:30:00Z", outcome="delivered", message_count=2),
+    ]
+    s20_dms_fault = list(s20_dms) + [
+        make_dm_cur("ev-fault-post", "del-fault-post", "msg-missing-post", "2026-12-03T00:29:00Z", "2026-12-03T00:30:00Z", 2),
+        make_dm_cur("ev-orphan", "del-orphan", "msg-b1", "2026-12-02T23:40:00Z", "2026-12-03T00:31:00Z", 1),
+    ]
+    _, tables20_fault = sim.eval_pipeline(
+        [], [], s20_lc, seed_rows,
+        message_events=s20_msgs,
+        delivery_events=s20_dels_fault,
+        delivery_messages=s20_dms_fault,
+    )
+    _, _, q3_fault = sim._run_select(v5_q3_sql, tables20_fault)
+    q3_fault_by_grain = {r["grain"]: r for r in q3_fault}
+    assert q3_fault_by_grain["attempt"]["bad_batches"] >= 1
+    assert q3_fault_by_grain["attempt"]["unresolved_message_links"] >= 1
+    assert q3_fault_by_grain["attempt"]["orphan_event_links_for_grain"] >= 1
+    assert q3_fault_by_grain["canonical"]["bad_batches"] >= 1
+    assert q3_fault_by_grain["canonical"]["unresolved_message_links"] >= 1
+    print("[PASS] Scenario 20 (Phase 1C): all 5 message/delivery views, edge cases (batch, replay, retry, pre-bind, interrupt_only, cross-midnight, pre-enable, stale sweep, conflict, SCD2 boundary), and v5 Q3.sql clean+fault checks passed")
 
     # --- Mutation Probes ---
     # Probe A: No-summing guard in usage_best.

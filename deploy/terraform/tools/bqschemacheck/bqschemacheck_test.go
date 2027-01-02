@@ -81,6 +81,18 @@ var rawSchemaContracts = []schemaContractCase{
 			reflect.TypeOf(telemetrycontract.UsageExportRecordV1{}),
 		},
 	},
+	{
+		schemaFile: "raw_message_events.json",
+		goTypes: []reflect.Type{
+			reflect.TypeOf(telemetrycontract.MessageExportRecordV1{}),
+		},
+	},
+	{
+		schemaFile: "raw_delivery_events.json",
+		goTypes: []reflect.Type{
+			reflect.TypeOf(telemetrycontract.DeliveryExportRecordV1{}),
+		},
+	},
 }
 
 func schemasDir(t *testing.T) string {
