@@ -191,7 +191,11 @@ func applyEnvironmentResources(ctx context.Context, cfg *api.ScionConfig, settin
 		return nil
 	}
 	cfg.Resources = resolveEnvironmentResources(ctx, cfg.Resources, settings, profileName, harnessConfigName)
-	if err := checkResourceCeiling(ctx, cfg.Resources); err != nil {
+	var k8s *api.K8sResources
+	if cfg.Kubernetes != nil {
+		k8s = cfg.Kubernetes.Resources
+	}
+	if err := checkResourceCeiling(ctx, cfg.Resources, k8s); err != nil {
 		return err
 	}
 	if config.ShouldEnforceResourceDefaults(settings) {
@@ -206,16 +210,19 @@ func applyEnvironmentResources(ctx context.Context, cfg *api.ScionConfig, settin
 // admitted the launch at the request it could see (the agent's own over
 // the hub defaults); the tiers only this broker resolves (settings
 // default_resources, profile resources, harness overrides) are measured
-// here by the same rule (budget.RequestOfSpec: requests, else limits) and
+// here by the same rule the Hub charged with
+// (budget.RequestOfEffectiveSpec: the cpu/memory entries of
+// kubernetes.resources folded over the common spec, requests else limits,
+// per dimension) and
 // a request above the ceiling, or one that cannot be measured, is a typed
 // launch failure before anything runs. No ceiling (a legacy hub, file
 // mode, an uncharged dispatch) checks nothing.
-func checkResourceCeiling(ctx context.Context, res *api.ResourceSpec) error {
+func checkResourceCeiling(ctx context.Context, res *api.ResourceSpec, k8s *api.K8sResources) error {
 	hd := api.HubAgentDefaultsFromContext(ctx)
 	if hd == nil || hd.ResourceCeiling.IsEmpty() {
 		return nil
 	}
-	req, err := budget.RequestOfSpec(res)
+	req, err := budget.RequestOfEffectiveSpec(res, k8s)
 	if err != nil {
 		return &runtime.LaunchFailure{
 			Code: api.LaunchCodeResourceCeilingExceeded,

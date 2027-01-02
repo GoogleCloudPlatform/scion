@@ -76,6 +76,19 @@ func TestApplyEnvironmentResources_ResourceCeiling(t *testing.T) {
 		lf := failure(t, err)
 		assert.Contains(t, lf.Error(), "requests.memory")
 	})
+	t.Run("kubernetes.resources override above the ceiling is refused", func(t *testing.T) {
+		cfg := &api.ScionConfig{
+			Resources: &api.ResourceSpec{Requests: api.ResourceList{CPU: "500m", Memory: "512Mi"}},
+			Kubernetes: &api.KubernetesConfig{Resources: &api.K8sResources{
+				Requests: map[string]string{"cpu": "64", "memory": "256Gi"},
+				Limits:   map[string]string{"cpu": "64", "memory": "256Gi"},
+			}},
+		}
+		err := applyEnvironmentResources(withCeiling, cfg, settingsWith(nil, nil), "", "claude")
+		lf := failure(t, err)
+		assert.Contains(t, lf.Error(), "cpu=64000m")
+		assert.Contains(t, lf.Error(), "memory=262144Mi")
+	})
 	t.Run("no ceiling checks nothing", func(t *testing.T) {
 		cfg := &api.ScionConfig{}
 		noCeiling := api.ContextWithHubAgentDefaults(context.Background(), &api.HubAgentDefaults{MaxTurns: 3})
@@ -83,7 +96,7 @@ func TestApplyEnvironmentResources_ResourceCeiling(t *testing.T) {
 		require.NoError(t, applyEnvironmentResources(context.Background(), cfg, settingsWith(&api.ResourceSpec{Requests: api.ResourceList{Memory: "lots"}}, nil), "batch", "claude"))
 	})
 	t.Run("a refusal is never a plain error the launch would run through", func(t *testing.T) {
-		err := checkResourceCeiling(withCeiling, &api.ResourceSpec{Requests: api.ResourceList{CPU: "1001m"}})
+		err := checkResourceCeiling(withCeiling, &api.ResourceSpec{Requests: api.ResourceList{CPU: "1001m"}}, nil)
 		var lf *runtime.LaunchFailure
 		require.True(t, errors.As(err, &lf))
 	})
