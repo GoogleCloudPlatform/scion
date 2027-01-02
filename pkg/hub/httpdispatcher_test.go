@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/testutil"
+	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -5856,6 +5857,82 @@ func TestDispatchAgentCreate_IncludesHubName(t *testing.T) {
 	} else if got != "create-hub" {
 		t.Errorf("SCION_HUB_NAME = %q, want %q", got, "create-hub")
 	}
+}
+
+// TestApplySnapshot_DispatcherHubNameFollowsLiveRename verifies that a live
+// hub_name change applied through ApplySnapshot updates the attached
+// dispatcher so subsequent create, start, and restart dispatches carry the
+// new SCION_HUB_NAME without restarting the hub, and clearing hub_name
+// reverts to the startup name.
+func TestApplySnapshot_DispatcherHubNameFollowsLiveRename(t *testing.T) {
+	t.Cleanup(func() { logging.SetHubName("") })
+	ctx := context.Background()
+	cfg := testServerConfig()
+	cfg.HubName = "startup-hub"
+	srv, memStore := testServerWithStoreConfig(t, createTestStore(t), cfg)
+
+	broker := &store.RuntimeBroker{
+		ID:       tid("broker-hubname-rename"),
+		Name:     "test-broker",
+		Slug:     "test-broker",
+		Endpoint: "http://localhost:9800",
+		Status:   store.BrokerStatusOnline,
+	}
+	require.NoError(t, memStore.CreateRuntimeBroker(ctx, broker))
+
+	project := &store.Project{
+		ID:   tid("project-hubname-rename"),
+		Name: "hubname-rename-project",
+		Slug: "hubname-rename-project",
+	}
+	require.NoError(t, memStore.CreateProject(ctx, project))
+
+	ownerID := tid("user-hubname-rename")
+	ensureStandingRoot(t, memStore, project.ID, ownerID)
+
+	agent := &store.Agent{
+		ID:              tid("agent-hubname-rename"),
+		Name:            "hubname-rename-agent",
+		Slug:            "hubname-rename-agent",
+		ProjectID:       project.ID,
+		OwnerID:         ownerID,
+		CreatedBy:       ownerID,
+		RuntimeBrokerID: broker.ID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			HarnessConfig: "claude",
+			Task:          "test task",
+		},
+	}
+	require.NoError(t, memStore.CreateAgent(ctx, agent))
+
+	mockClient := &mockRuntimeBrokerClient{}
+	dispatcher := NewHTTPAgentDispatcherWithClient(memStore, mockClient, false, slog.Default())
+	dispatcher.SetHubName("startup-hub")
+	srv.SetDispatcher(dispatcher)
+
+	assertDispatchesHubName := func(stage, want string) {
+		t.Helper()
+
+		_, err := dispatcher.DispatchAgentCreate(ctx, agent)
+		require.NoError(t, err, "%s: DispatchAgentCreate", stage)
+		require.Equal(t, want, mockClient.lastCreateReq.ResolvedEnv["SCION_HUB_NAME"], "%s: create SCION_HUB_NAME", stage)
+
+		err = dispatcher.DispatchAgentStart(ctx, agent, "", false)
+		require.NoError(t, err, "%s: DispatchAgentStart", stage)
+		require.Equal(t, want, mockClient.lastResolvedEnv["SCION_HUB_NAME"], "%s: start SCION_HUB_NAME", stage)
+
+		err = dispatcher.DispatchAgentRestart(ctx, agent)
+		require.NoError(t, err, "%s: DispatchAgentRestart", stage)
+		require.Equal(t, want, mockClient.lastRestartResolvedEnv["SCION_HUB_NAME"], "%s: restart SCION_HUB_NAME", stage)
+	}
+
+	assertDispatchesHubName("initial", "startup-hub")
+
+	ApplySnapshot(srv, Layer1Snapshot{HubName: "renamed-hub"})
+	assertDispatchesHubName("after live rename", "renamed-hub")
+
+	ApplySnapshot(srv, Layer1Snapshot{})
+	assertDispatchesHubName("after clearing hub_name", "startup-hub")
 }
 
 // TestHTTPAgentDispatcher_TZInjection_HubDefault verifies that the hub's
