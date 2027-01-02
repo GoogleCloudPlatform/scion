@@ -230,27 +230,25 @@ profiles:
 }
 
 // TestRunAgent_SessionStartStallPromotion verifies that AgentManager.Start
-// promotes Class B harnesses (codex, antigravity, opencode, muse-code) from
-// stock delay (8s) to hook (1.5s settle, 90s timeout) in SCION_HARNESS_READY
-// and OnDeferredResumePrepare when lifecycle.session_start_stall_detection is
+// promotes Class B harnesses (codex, opencode, muse-code) from stock delay
+// (8s) to hook (1.5s settle, 90s timeout) in SCION_HARNESS_READY and
+// OnDeferredResumePrepare when lifecycle.session_start_stall_detection is
 // present in SCION_HUB_EXPERIMENTS, keeps them on delay when absent, leaves
-// Class C harnesses unchanged, preserves antigravity's pane_pattern,
-// pane_diagnostics, and delivery.verify, and respects explicit user overrides.
+// Class C harnesses (including antigravity) unchanged while preserving
+// antigravity's pane_pattern, pane_diagnostics, and delivery.verify, and
+// respects explicit user overrides.
 func TestRunAgent_SessionStartStallPromotion(t *testing.T) {
 	hookDefault := state.DefaultReadySpec(state.ReadyStrategyHook)
 	delayDefault := state.DefaultReadySpec(state.ReadyStrategyDelay)
-	antigravityHook := hookDefault
-	antigravityHook.PanePattern = config.AntigravityReadyPanePattern
-	antigravityHook.PaneDiagnostics = []api.PaneDiagnostic{
+	antigravityDelay := delayDefault
+	antigravityDelay.PanePattern = config.AntigravityReadyPanePattern
+	antigravityDelay.PaneDiagnostics = []api.PaneDiagnostic{
 		{
 			Code:    config.AntigravityComposerExtraLinesCode,
 			Pattern: config.AntigravityComposerExtraLinesPattern,
 			Clear:   true,
 		},
 	}
-	antigravityDelay := delayDefault
-	antigravityDelay.PanePattern = config.AntigravityReadyPanePattern
-	antigravityDelay.PaneDiagnostics = antigravityHook.PaneDiagnostics
 
 	for _, tt := range []struct {
 		name               string
@@ -278,12 +276,12 @@ func TestRunAgent_SessionStartStallPromotion(t *testing.T) {
 			wantMode:       state.ReadyModeSettle,
 		},
 		{
-			name:               "antigravity_on_promoted_preserves_pane_and_delivery",
+			name:               "antigravity_on_stays_delay_preserves_pane_and_delivery",
 			harness:            "antigravity",
 			readyYAML:          "ready:\n  strategy: delay\n  settle: 8s\n",
 			hubExperiments:     experimentSessionStartStallDetection,
-			wantSpec:           antigravityHook,
-			wantMode:           state.ReadyModeHook,
+			wantSpec:           antigravityDelay,
+			wantMode:           state.ReadyModeSettle,
 			wantDeliveryVerify: state.DeliveryVerifyHook,
 		},
 		{
@@ -429,6 +427,20 @@ profiles:
 				t.Fatalf("fresh tasked Start: %v", err)
 			}
 			checkEnv("fresh tasked start")
+
+			// 1b. Fresh promptless start (no initial task).
+			captured = runtime.RunConfig{}
+			promptlessEnv := map[string]string{}
+			if tt.hubExperiments != "" {
+				promptlessEnv["SCION_HUB_EXPERIMENTS"] = tt.hubExperiments
+			}
+			if _, err := mgr.Start(context.Background(), api.StartOptions{
+				Name: "promo-agent-promptless", Template: tplDir, ProjectPath: projectScionDir,
+				Task: "", NoAuth: true, Env: promptlessEnv,
+			}); err != nil {
+				t.Fatalf("fresh promptless Start: %v", err)
+			}
+			checkEnv("fresh promptless start")
 
 			// 2. Non-native resume with WakeForMessage (verifies both SCION_HARNESS_READY
 			//    and OnDeferredResumePrepare receive the resolved/promoted ReadySpec).

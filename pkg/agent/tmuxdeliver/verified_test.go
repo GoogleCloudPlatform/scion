@@ -1924,3 +1924,102 @@ func TestAcquireDeliverLock_AllPlatforms(t *testing.T) {
 	}
 	unlockA2()
 }
+
+// TestDeliverVerified_AntigravityDelayWithoutSessionStartMarker verifies that
+// an Antigravity agent running under its declared delay strategy with
+// AntigravityReadyPanePattern and delivery.verify=hook (model-start) delivers
+// web messages cleanly even when lifecycle.session_start_stall_detection is
+// enabled and the CLI has not emitted SessionStart (no ready marker file).
+func TestDeliverVerified_AntigravityDelayWithoutSessionStartMarker(t *testing.T) {
+	const nonce = "88888888888888888888888888888888"
+
+	dir := t.TempDir()
+	initPath := filepath.Join(dir, "init-run")
+	readyPath := filepath.Join(dir, "ready") // intentionally absent (no SessionStart)
+	eventsPath := filepath.Join(dir, "events")
+	lockPath := filepath.Join(dir, "deliver.lock")
+	base := time.Unix(1700000000, 0)
+	clk := newFakeClock(base)
+
+	readySpec := state.DefaultReadySpec(state.ReadyStrategyDelay)
+	readySpec.Settle = 8 * time.Second
+	readySpec.PanePattern = config.AntigravityReadyPanePattern
+	readySpec.PaneDiagnostics = []api.PaneDiagnostic{
+		{
+			Code:    config.AntigravityComposerExtraLinesCode,
+			Pattern: config.AntigravityComposerExtraLinesPattern,
+			Clear:   true,
+		},
+	}
+	_ = os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, readySpec)), 0o644)
+
+	deliverySpec := api.DeliverySpec{
+		SubmitKeys:    []string{"Enter"},
+		Verify:        state.DeliveryVerifyHook,
+		VerifyEvents:  []string{state.DeliveryVerifyEventModelStart},
+		VerifyTimeout: 5 * time.Second,
+		Retries:       1,
+	}
+
+	env := map[string]string{
+		state.HarnessReadyEnv:    state.FormatReadySpecEnv(readySpec),
+		state.HarnessDeliveryEnv: state.FormatDeliverySpecEnv(deliverySpec),
+		"SCION_HUB_EXPERIMENTS":  "hub.conduit," + experimentSessionStartStallDetection,
+	}
+	resolved, err := ResolveVerifiedSpec(ResolveSpecOptions{
+		InitRunPath: initPath,
+		Getenv:      func(k string) string { return env[k] },
+	})
+	if err != nil {
+		t.Fatalf("ResolveVerifiedSpec: %v", err)
+	}
+	if resolved.ReadyStrategy != state.ReadyStrategyDelay {
+		t.Fatalf("ResolveVerifiedSpec().ReadyStrategy = %q, want %q", resolved.ReadyStrategy, state.ReadyStrategyDelay)
+	}
+	if !resolved.StrictHookReadiness {
+		t.Fatalf("ResolveVerifiedSpec().StrictHookReadiness = false, want true when experiment enabled")
+	}
+
+	// Splash screen until t=+9s, then interactive composer box renders.
+	paneReadyAt := base.Add(9 * time.Second)
+	runner := &fakeVerifiedRunner{
+		hasSession: true,
+		createdAt:  base.Unix(),
+		paneFn: func() string {
+			if clk.Now().Before(paneReadyAt) {
+				return antigravitySplashPane
+			}
+			return antigravityResumeReadyPane
+		},
+		onPaste: func(_ int, _ string) {
+			pe := state.PromptEvents{
+				Nonce:    nonce,
+				Seq:      1,
+				AtMS:     clk.Now().UnixMilli(),
+				Event:    state.DeliveryVerifyEventModelStart,
+				EventSeq: map[string]int64{state.DeliveryVerifyEventModelStart: 1},
+			}
+			b, _ := json.Marshal(pe)
+			_ = os.WriteFile(eventsPath, b, 0o644)
+		},
+	}
+
+	res := DeliverVerified(context.Background(), resolved, "hello from web", VerifiedOptions{
+		Runner:            runner,
+		InitRunPath:       initPath,
+		ReadyMarkerPath:   readyPath,
+		PromptEventsPath:  eventsPath,
+		LockPath:          lockPath,
+		ReadyDeadline:     base.Add(15 * time.Second),
+		ReadyPollInterval: 200 * time.Millisecond,
+		IsBusy:            func() bool { return false },
+		Now:               clk.Now,
+		Sleep:             clk.Sleep,
+	})
+	if res.Outcome != OutcomeDelivered || !res.Verified || res.Attempts != 1 {
+		t.Fatalf("got %+v, want delivered verified=true attempts=1", res)
+	}
+	if res.ReadyMS < 9000 {
+		t.Fatalf("ReadyMS = %d, want >= 9000 (waited for settle + pane_pattern)", res.ReadyMS)
+	}
+}

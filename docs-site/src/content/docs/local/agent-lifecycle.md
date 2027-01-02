@@ -442,10 +442,10 @@ experiment is enabled (alpha, off by default), Scion detects agents whose
 hook-capable harness starts its container and tmux session but never confirms
 `SessionStart` before the readiness deadline:
 
-- **Hook-based readiness promotion:** `codex`, `antigravity`, `opencode`, and
-  `muse-code` are promoted from stock `delay` (`8s`) readiness to `hook`
-  readiness (`1.5s` settle, `90s` timeout), while preserving explicit custom
-  readiness overrides and existing pane patterns/diagnostics.
+- **Hook-based readiness promotion:** `codex`, `opencode`, and `muse-code` are
+  promoted from stock `delay` (`8s`) readiness to `hook` readiness (`1.5s`
+  settle, `90s` timeout), while preserving explicit custom readiness overrides
+  and existing pane patterns/diagnostics.
 - **Transition and late-start recovery:** If no `SessionStart` hook marker
   arrives by `ReadyDeadline`, `sciontool` keeps local activity `initializing`
   and reports readiness failure (`session_start_timeout`) with a sanitized

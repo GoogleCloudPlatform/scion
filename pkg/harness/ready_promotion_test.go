@@ -32,16 +32,16 @@ func TestPromoteReadySpecForSessionStall_AllTwelveHarnesses(t *testing.T) {
 		"pi":         true,
 	}
 	classB := map[string]bool{
-		"codex":       true,
-		"antigravity": true,
-		"opencode":    true,
-		"muse-code":   true,
+		"codex":     true,
+		"opencode":  true,
+		"muse-code": true,
 	}
 	classC := map[string]bool{
-		"copilot": true,
-		"hermes":  true,
-		"generic": true,
-		"shell":   true,
+		"antigravity": true,
+		"copilot":     true,
+		"hermes":      true,
+		"generic":     true,
+		"shell":       true,
 	}
 
 	allNames := append(AllHarnessNames(), "generic", config.ShellHarnessConfigName)
@@ -84,10 +84,25 @@ func TestPromoteReadySpecForSessionStall_AllTwelveHarnesses(t *testing.T) {
 					t.Errorf("Class B harness %q must be marked promotable", name)
 				}
 				// Verify OFF stays on delay (8s).
-				wantOff := delayDefault
-				if name == "antigravity" {
-					wantOff.PanePattern = config.AntigravityReadyPanePattern
-					wantOff.PaneDiagnostics = []api.PaneDiagnostic{
+				if !reflect.DeepEqual(gotOff, delayDefault) {
+					t.Errorf("Class B OFF: got %+v, want %+v", gotOff, delayDefault)
+				}
+
+				// Verify ON promotes to hook (1.5s settle, 90s timeout).
+				if !reflect.DeepEqual(gotOn, hookDefault) {
+					t.Errorf("Class B ON: got %+v, want %+v", gotOn, hookDefault)
+				}
+			case classC[name]:
+				if IsSessionStallPromotableHarness(name) {
+					t.Errorf("Class C harness %q must not be marked promotable", name)
+				}
+				want := delayDefault
+				switch name {
+				case config.ShellHarnessConfigName:
+					want = idleDefault
+				case "antigravity":
+					want.PanePattern = config.AntigravityReadyPanePattern
+					want.PaneDiagnostics = []api.PaneDiagnostic{
 						{
 							Code:    config.AntigravityComposerExtraLinesCode,
 							Pattern: config.AntigravityComposerExtraLinesPattern,
@@ -95,17 +110,8 @@ func TestPromoteReadySpecForSessionStall_AllTwelveHarnesses(t *testing.T) {
 						},
 					}
 				}
-				if !reflect.DeepEqual(gotOff, wantOff) {
-					t.Errorf("Class B OFF: got %+v, want %+v", gotOff, wantOff)
-				}
-
-				// Verify ON promotes to hook (1.5s settle, 90s timeout) while
-				// preserving pane_pattern and pane_diagnostics.
-				wantOn := hookDefault
-				wantOn.PanePattern = wantOff.PanePattern
-				wantOn.PaneDiagnostics = wantOff.PaneDiagnostics
-				if !reflect.DeepEqual(gotOn, wantOn) {
-					t.Errorf("Class B ON: got %+v, want %+v", gotOn, wantOn)
+				if !reflect.DeepEqual(gotOn, want) {
+					t.Errorf("Class C ON: got %+v, want %+v", gotOn, want)
 				}
 				if name == "antigravity" {
 					if gotOn.PanePattern != config.AntigravityReadyPanePattern {
@@ -117,17 +123,6 @@ func TestPromoteReadySpecForSessionStall_AllTwelveHarnesses(t *testing.T) {
 					if ds := h.DeliverySpec(); ds.Verify != state.DeliveryVerifyHook {
 						t.Errorf("antigravity DeliverySpec().Verify = %q, want %q", ds.Verify, state.DeliveryVerifyHook)
 					}
-				}
-			case classC[name]:
-				if IsSessionStallPromotableHarness(name) {
-					t.Errorf("Class C harness %q must not be marked promotable", name)
-				}
-				want := delayDefault
-				if name == config.ShellHarnessConfigName {
-					want = idleDefault
-				}
-				if !reflect.DeepEqual(gotOn, want) {
-					t.Errorf("Class C ON: got %+v, want %+v", gotOn, want)
 				}
 			}
 		})

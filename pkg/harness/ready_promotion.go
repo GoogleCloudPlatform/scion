@@ -27,13 +27,15 @@ import (
 // lifecycle.session_start_stall_detection is rolling out.
 //
 // Class A harnesses (claude, gemini-cli, grok-build, pi) already ship with
-// ready.strategy: hook. Class C harnesses (copilot, hermes, generic, shell)
-// do not emit a reliable startup SessionStart hook and must never be promoted.
+// ready.strategy: hook. Class C harnesses (antigravity, copilot, hermes,
+// generic, shell) do not emit a reliable startup SessionStart hook (for
+// example, antigravity only fires SessionStart once a first prompt starts a
+// conversation, not on a promptless interactive boot) and must never be
+// promoted.
 var sessionStallPromotableHarnesses = map[string]bool{
-	"codex":       true,
-	"antigravity": true,
-	"opencode":    true,
-	"muse-code":   true,
+	"codex":     true,
+	"opencode":  true,
+	"muse-code": true,
 }
 
 // IsSessionStallPromotableHarness reports whether harnessName (canonicalized)
@@ -48,8 +50,7 @@ func IsSessionStallPromotableHarness(harnessName string) bool {
 // (strategy: hook, settle: 1.5s, timeout: 90s) when
 // lifecycle.session_start_stall_detection is enabled.
 //
-// Existing PanePattern and PaneDiagnostics (for example antigravity's built-in
-// composer readiness pattern and diagnostics) are preserved. Explicit user
+// Existing PanePattern and PaneDiagnostics are preserved. Explicit user
 // overrides (such as a custom delay settle != 8s, an explicit hook spec with
 // custom settle/timeout, or strategy: idle) and all non-Class-B harnesses
 // (Class A, Class C, unknown/custom) are returned unchanged.
