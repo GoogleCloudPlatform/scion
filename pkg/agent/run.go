@@ -1922,9 +1922,9 @@ authDone:
 	// Always written: the resolved harness config is the source of truth, and
 	// a template or start env value must not override them. When
 	// lifecycle.session_start_stall_detection is enabled, Class B harnesses
-	// (codex, antigravity, opencode, muse-code) are promoted from stock delay
-	// readiness to hook readiness while preserving pane_pattern/pane_diagnostics
-	// and explicit user overrides.
+	// (codex, opencode, muse-code) are promoted from stock delay readiness to
+	// hook readiness while preserving pane_pattern/pane_diagnostics and
+	// explicit user overrides.
 	var resolvedReadySpec api.ReadySpec
 	if h != nil {
 		resolvedReadySpec = harness.PromoteReadySpecForSessionStall(

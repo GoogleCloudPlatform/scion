@@ -953,3 +953,67 @@ func TestWatchHarnessReady_PromotedClassBSpecFromEnv(t *testing.T) {
 		})
 	}
 }
+
+// TestWatchHarnessReady_AntigravityDelayWithoutSessionStart verifies that an
+// unpromoted delay-strategy harness (such as antigravity) with
+// lifecycle.session_start_stall_detection enabled settles cleanly to idle
+// (promptless) or working (prompted) without reporting session_start_timeout
+// when the CLI never emits a SessionStart hook before the first turn.
+func TestWatchHarnessReady_AntigravityDelayWithoutSessionStart(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		hasInitialTask bool
+		wantActivity   state.Activity
+	}{
+		{name: "promptless_start", hasInitialTask: false, wantActivity: state.ActivityIdle},
+		{name: "prompted_start", hasInitialTask: true, wantActivity: state.ActivityWorking},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newReadyWatchFixture(t)
+			delaySpec := state.DefaultReadySpec(state.ReadyStrategyDelay)
+			delaySpec.Settle = 15 * time.Millisecond
+			env := map[string]string{
+				state.HarnessReadyEnv:   state.FormatReadySpecEnv(delaySpec),
+				"SCION_HUB_EXPERIMENTS": "hub.conduit," + experimentSessionStartStallDetection,
+			}
+			getenv := func(k string) string { return env[k] }
+
+			loaded := hooks.LoadReadySpec(getenv)
+			if loaded.Strategy != state.ReadyStrategyDelay {
+				t.Fatalf("LoadReadySpec().Strategy = %q, want %q", loaded.Strategy, state.ReadyStrategyDelay)
+			}
+			nonce, err := writeInitRunFile(loaded)
+			if err != nil {
+				t.Fatalf("writeInitRunFile: %v", err)
+			}
+			mode := state.ReadyModeForStrategy(loaded.Strategy)
+			if mode != state.ReadyModeSettle {
+				t.Fatalf("ReadyModeForStrategy(%q) = %q, want %q", loaded.Strategy, mode, state.ReadyModeSettle)
+			}
+
+			cfg := f.cfg(nonce, mode, time.Now())
+			cfg.Strategy = loaded.Strategy
+			cfg.Settle = loaded.Settle
+			cfg.HasInitialTask = tc.hasInitialTask
+			cfg.SessionStartStallDetection = hubExperimentEnabled(getenv, experimentSessionStartStallDetection)
+
+			failedReported := false
+			cfg.ReportReadinessFailed = func(_ context.Context, reason, _ string) error {
+				failedReported = true
+				t.Errorf("unexpected ReportReadinessFailed(%q) for delay-strategy harness", reason)
+				return nil
+			}
+
+			// No SessionStart marker is ever written.
+			if got := watchHarnessReady(context.Background(), cfg); got != readyOutcomeSettled {
+				t.Fatalf("outcome = %s, want %s", got, readyOutcomeSettled)
+			}
+			if failedReported {
+				t.Fatalf("ReportReadinessFailed was called")
+			}
+			if a := f.status.CurrentActivity(); a != tc.wantActivity {
+				t.Fatalf("local activity = %s, want %s", a, tc.wantActivity)
+			}
+		})
+	}
+}
