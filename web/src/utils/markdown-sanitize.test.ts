@@ -117,4 +117,39 @@ describe('renderFragment removes disallowed markup', () => {
     }
     expect(fragment.textContent).toContain('bad');
   });
+
+  it('enforces strict scion://artifact hrefs on raw HTML when allowScionArtifactLinks is true', () => {
+    const id = '00000000-0000-4000-8000-000000000000';
+    const good = renderer.renderFragment(`<a href="scion://artifact/${id}@2">ok</a>`, {
+      allowScionArtifactLinks: true,
+    });
+    expect(good.querySelector('a')?.getAttribute('href')).toBe(`scion://artifact/${id}@2`);
+
+    // Raw HTML tricks that bypass Markdown URL encoding (leading/trailing
+    // whitespace, embedded tab/newline, uppercase scheme/host, non-anchor src).
+    const badRawHtml = [
+      `<a href="  scion://artifact/${id}  ">padded</a>`,
+      `<a href="\tscion://artifact/${id}">leading-tab</a>`,
+      `<a href="sci\ton://artifact/${id}">embedded-tab</a>`,
+      `<a href="scion://artifact/${id}\n">trailing-newline</a>`,
+      `<a href="SCION://artifact/${id}">upper-scheme</a>`,
+      `<a href="scion://ARTIFACT/${id}">upper-host</a>`,
+      `<a href="scion://attachment/${id}">attachment</a>`,
+      `<a href="scion://other/${id}">other</a>`,
+      `<a href="javascript:alert(1)">js</a>`,
+      `<a href="java\tscript:alert(1)">js-tab</a>`,
+      `<a href="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;">data</a>`,
+      `<a href="vbscript:msgbox(1)">vbs</a>`,
+    ];
+    for (const raw of badRawHtml) {
+      const frag = renderer.renderFragment(raw, { allowScionArtifactLinks: true });
+      const a = frag.querySelector('a');
+      expect(a?.hasAttribute('href'), `href stripped for ${raw}`).toBe(false);
+    }
+
+    const imgFrag = renderer.renderFragment(`<img src="scion://artifact/${id}" alt="nope">`, {
+      allowScionArtifactLinks: true,
+    });
+    expect(imgFrag.querySelector('img')?.hasAttribute('src')).toBe(false);
+  });
 });

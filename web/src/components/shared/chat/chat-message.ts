@@ -62,6 +62,7 @@ import {
   resolveGcsMatch,
   ARTIFACT_REF_PATTERN,
   buildArtifactLinkElement,
+  parseStrictArtifactHref,
 } from '../../../utils/chat-file-links.js';
 import { triggerFileDownload } from '../../../utils/download-url.js';
 import {
@@ -1480,6 +1481,31 @@ function rewriteContainerPathElements(root: DocumentFragment, projectId: string)
 }
 
 /**
+ * Rewrites sanitized `<a href="scion://artifact/<uuid>[@<seq>]">` links
+ * produced by labeled Markdown links into the same in-place preview anchors
+ * that `styleArtifactLinksInText` builds for bare references.
+ */
+function rewriteArtifactLinkElements(root: DocumentFragment): void {
+  for (const a of Array.from(root.querySelectorAll('a[href]'))) {
+    const parsed = parseStrictArtifactHref(a.getAttribute('href') ?? '');
+    if (!parsed) continue;
+    a.setAttribute('href', '#');
+    a.removeAttribute('target');
+    a.removeAttribute('rel');
+    a.classList.add('entity-link', 'artifact-link');
+    a.setAttribute('data-artifact-id', parsed.id);
+    if (parsed.seq > 0) {
+      a.setAttribute('data-artifact-seq', String(parsed.seq));
+    } else {
+      a.removeAttribute('data-artifact-seq');
+    }
+    if (!a.getAttribute('title')) {
+      a.setAttribute('title', 'Open artifact');
+    }
+  }
+}
+
+/**
  * Turn references in rendered, sanitized markdown into links, in this
  * order: artifact references (when `artifacts`), `gs://` object references
  * (when `gcs`), @mentions, entity references, then GitHub shortform refs.
@@ -1514,7 +1540,7 @@ function linkifyRenderedFragment(
   }
 ): void {
   const isCode = elementsNamed('pre', 'code');
-  const protectedLinks = new WeakSet<Element>();
+  const protectedLinks = new WeakSet<Element>(root.querySelectorAll('a.artifact-link'));
   if (opts.artifacts) {
     linkifyTextNodes(root, elementsNamed('pre', 'code', 'a'), (text) =>
       styleArtifactLinksInText(text, protectedLinks)
@@ -4638,12 +4664,14 @@ export class ScionChatMessage extends LitElement {
       const renderOpts = {
         sameOriginImagesOnly: true,
         breaks: this.senderIsAgent,
+        allowScionArtifactLinks: true,
       };
       const inert =
         typeof renderer.renderInertFragment === 'function'
           ? renderer.renderInertFragment(body, renderOpts)
           : renderer.renderFragment(body, renderOpts);
       rewriteContainerPathElements(inert, this.projectId);
+      rewriteArtifactLinkElements(inert);
       const fragment = inert.ownerDocument === document ? inert : document.adoptNode(inert);
       // gs:// links are gated on the message being agent-sent — a user-sent
       // message never links, however the body happens to be spelled.

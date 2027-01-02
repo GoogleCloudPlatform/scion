@@ -32,6 +32,7 @@
  */
 
 import { criticToSentinels, renderCriticSentinels } from './critic.js';
+import { parseStrictArtifactHref } from './chat-file-links.js';
 
 /** Options for one render call. */
 export interface MarkdownRenderOptions {
@@ -62,14 +63,61 @@ export interface MarkdownRenderOptions {
    * during DOMPurify sanitization. Opt-in for artifact markdown frames only.
    */
   allowScionAttachmentLinks?: boolean;
+  /**
+   * Allow exact `scion://artifact/<36-char-uuid>[@<seq>]` URIs in `href`
+   * attributes of `<a>` elements during DOMPurify sanitization. Opt-in for
+   * chat messages only; validated strictly via `parseStrictArtifactHref`.
+   */
+  allowScionArtifactLinks?: boolean;
 }
+
+const DEFAULT_ALLOWED_URI_SOURCE =
+  '(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.-]+(?:[^a-z+\\.\\-:]|$))';
+const SCION_ATTACHMENT_URI_BRANCH =
+  'scion:\\/\\/attachment\\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+const SCION_ARTIFACT_URI_BRANCH =
+  'scion:\\/\\/artifact\\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:@[1-9][0-9]{0,8})?$';
 
 /**
  * DOMPurify's default URI allowlist extended with exact, both-ends-anchored
  * `scion://attachment/<36-char-uuid>` references only.
  */
-const SCION_ATTACHMENT_ALLOWED_URI_REGEXP =
-  /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$)|scion:\/\/attachment\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)/i;
+const SCION_ATTACHMENT_ALLOWED_URI_REGEXP = new RegExp(
+  `^(?:${DEFAULT_ALLOWED_URI_SOURCE}|${SCION_ATTACHMENT_URI_BRANCH})`,
+  'i'
+);
+
+/**
+ * DOMPurify's default URI allowlist extended with exact, both-ends-anchored
+ * `scion://artifact/<36-char-uuid>[@<seq>]` references only.
+ */
+const SCION_ARTIFACT_ALLOWED_URI_REGEXP = new RegExp(
+  `^(?:${DEFAULT_ALLOWED_URI_SOURCE}|${SCION_ARTIFACT_URI_BRANCH})`,
+  'i'
+);
+
+/**
+ * DOMPurify's default URI allowlist extended with both exact `scion://attachment/`
+ * and exact `scion://artifact/` references.
+ */
+const SCION_BOTH_ALLOWED_URI_REGEXP = new RegExp(
+  `^(?:${DEFAULT_ALLOWED_URI_SOURCE}|${SCION_ATTACHMENT_URI_BRANCH}|${SCION_ARTIFACT_URI_BRANCH})`,
+  'i'
+);
+
+function allowedUriRegexp(options?: MarkdownRenderOptions): RegExp | undefined {
+  const att = options?.allowScionAttachmentLinks === true;
+  const art = options?.allowScionArtifactLinks === true;
+  if (att && art) return SCION_BOTH_ALLOWED_URI_REGEXP;
+  if (att) return SCION_ATTACHMENT_ALLOWED_URI_REGEXP;
+  if (art) return SCION_ARTIFACT_ALLOWED_URI_REGEXP;
+  return undefined;
+}
+
+// Matches DOMPurify's ATTR_WHITESPACE normalization so beforeSanitizeAttributes
+// catches any whitespace/control-char-padded `scion:` URI before DOMPurify trims it.
+// eslint-disable-next-line no-control-regex
+const URI_STRIP_WS = /[\u0000-\u0020\u00A0\u1680\u180E\u2000-\u2029\u205F\u3000]/g;
 
 /** Result of the lazy-loaded renderer. */
 export interface MarkdownRenderer {
@@ -176,6 +224,31 @@ export async function getMarkdownRenderer(): Promise<MarkdownRenderer> {
 
       const purify = DOMPurify.default ?? DOMPurify;
 
+      let activeStrictArtifactCheck: { allowAttachmentLinks: boolean } | null = null;
+
+      // Enforce strict scion://artifact href validation on raw attribute values
+      // (before DOMPurify trims whitespace or applies /i regex matching) when
+      // allowScionArtifactLinks is active for the current sanitize call.
+      purify.addHook('beforeSanitizeAttributes', (node: Element) => {
+        if (!activeStrictArtifactCheck || !node.attributes) return;
+        for (const attr of Array.from(node.attributes)) {
+          const normalized = attr.value.replace(URI_STRIP_WS, '').toLowerCase();
+          if (!normalized.startsWith('scion:')) continue;
+          if (node.tagName === 'A' && attr.name.toLowerCase() === 'href') {
+            if (parseStrictArtifactHref(attr.value) !== null) continue;
+            if (
+              activeStrictArtifactCheck.allowAttachmentLinks &&
+              /^scion:\/\/attachment\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+                attr.value
+              )
+            ) {
+              continue;
+            }
+          }
+          node.removeAttribute(attr.name);
+        }
+      });
+
       // Add a hook so all anchors open in a new tab with noopener noreferrer.
       purify.addHook('afterSanitizeAttributes', (node: Element) => {
         if (node.tagName === 'A') {
@@ -242,24 +315,32 @@ export async function getMarkdownRenderer(): Promise<MarkdownRenderer> {
         markdown: string,
         options?: MarkdownRenderOptions
       ): DocumentFragment => {
-        const fragment = purify.sanitize(toRawHtml(markdown, options), {
-          RETURN_DOM_FRAGMENT: true,
-          ...(options?.allowScionAttachmentLinks
-            ? { ALLOWED_URI_REGEXP: SCION_ATTACHMENT_ALLOWED_URI_REGEXP }
-            : {}),
-        });
+        const allowedUri = allowedUriRegexp(options);
+        let fragment: DocumentFragment;
+        if (options?.allowScionArtifactLinks) {
+          activeStrictArtifactCheck = {
+            allowAttachmentLinks: options.allowScionAttachmentLinks === true,
+          };
+        }
+        try {
+          fragment = purify.sanitize(toRawHtml(markdown, options), {
+            RETURN_DOM_FRAGMENT: true,
+            ...(allowedUri ? { ALLOWED_URI_REGEXP: allowedUri } : {}),
+          });
+        } finally {
+          activeStrictArtifactCheck = null;
+        }
         if (options?.sameOriginImagesOnly) dropOffOriginImages(fragment, window.location.origin);
         return fragment;
       };
 
       return {
         render(markdown: string, options?: MarkdownRenderOptions): string {
-          if (!options?.sameOriginImagesOnly) {
+          if (!options?.sameOriginImagesOnly && !options?.allowScionArtifactLinks) {
             const rawHtml = toRawHtml(markdown, options);
-            return options?.allowScionAttachmentLinks
-              ? purify.sanitize(rawHtml, {
-                  ALLOWED_URI_REGEXP: SCION_ATTACHMENT_ALLOWED_URI_REGEXP,
-                })
+            const allowedUri = allowedUriRegexp(options);
+            return allowedUri
+              ? purify.sanitize(rawHtml, { ALLOWED_URI_REGEXP: allowedUri })
               : purify.sanitize(rawHtml);
           }
           // Serialize from an inert template, so no kept image is requested

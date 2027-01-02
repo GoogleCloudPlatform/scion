@@ -230,3 +230,134 @@ describe('markdown renderer: renderInertFragment', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Opt-in scion://artifact/ link allowlisting (ptone/scion#13515)
+// ---------------------------------------------------------------------------
+
+describe('markdown renderer: allowScionArtifactLinks', () => {
+  const ART_ID = '00000000-0000-4000-8000-000000000000';
+  const ART_ID_UPPER = '5F1C2D3E-0000-4000-8000-0000000000AA';
+
+  it('strips scion://artifact hrefs by default across render, renderFragment, and renderInertFragment', () => {
+    const md = `**[Review the guide](scion://artifact/${ART_ID}@2)**`;
+    expect(renderer.render(md)).not.toContain('scion://artifact/');
+    expect(renderer.renderFragment(md).querySelector('a')?.hasAttribute('href')).toBe(false);
+    expect(renderer.renderInertFragment(md).querySelector('a')?.hasAttribute('href')).toBe(false);
+  });
+
+  it('keeps well-formed scion://artifact hrefs when allowScionArtifactLinks is enabled', () => {
+    const md = [
+      `**[Review the guide](scion://artifact/${ART_ID}@2)**`,
+      `[Current](scion://artifact/${ART_ID})`,
+      `[UpperUuid](scion://artifact/${ART_ID_UPPER}@12)`,
+      `[Docs](https://example.com/guide)`,
+    ].join(' ');
+
+    for (const frag of [
+      renderer.renderInertFragment(md, { allowScionArtifactLinks: true }),
+      renderer.renderFragment(md, { allowScionArtifactLinks: true }),
+    ]) {
+      const links = Array.from(frag.querySelectorAll('a'));
+      const byText = (label: string) => links.find((a) => a.textContent === label);
+
+      expect(byText('Review the guide')?.getAttribute('href')).toBe(`scion://artifact/${ART_ID}@2`);
+      expect(byText('Current')?.getAttribute('href')).toBe(`scion://artifact/${ART_ID}`);
+      expect(byText('UpperUuid')?.getAttribute('href')).toBe(`scion://artifact/${ART_ID_UPPER}@12`);
+      expect(byText('Docs')?.getAttribute('href')).toBe('https://example.com/guide');
+      expect(byText('Docs')?.getAttribute('target')).toBe('_blank');
+      expect(byText('Docs')?.getAttribute('rel')).toBe('noopener noreferrer');
+    }
+
+    const html = renderer.render(`**[Review the guide](scion://artifact/${ART_ID}@2)**`, {
+      allowScionArtifactLinks: true,
+    });
+    expect(html).toContain(`href="scion://artifact/${ART_ID}@2"`);
+  });
+
+  it('strips non-artifact scion:// paths, malformed refs, case/whitespace/encoding tricks, and unsafe schemes', () => {
+    const badUris = [
+      // Other scion:// paths
+      `scion://attachment/${ART_ID}`,
+      `scion://other/${ART_ID}`,
+      'scion://artifact/',
+      'scion://',
+      // Malformed / unparsed artifact refs
+      'scion://artifact/not-a-uuid',
+      `scion://artifact/${ART_ID}@0`,
+      `scion://artifact/${ART_ID}@01`,
+      `scion://artifact/${ART_ID}@-1`,
+      `scion://artifact/${ART_ID}@2x`,
+      `scion://artifact/${ART_ID}@1000000000`,
+      `scion://artifact/${ART_ID}/extra`,
+      `scion://artifact/${ART_ID}/..`,
+      `scion://artifact/${ART_ID}?x=1`,
+      `scion://artifact/${ART_ID}#frag`,
+      // Case tricks on scheme or host
+      `SCION://artifact/${ART_ID}`,
+      `scion://ARTIFACT/${ART_ID}`,
+      `ScIoN://Artifact/${ART_ID}@2`,
+      // Whitespace / control-char tricks
+      `scion://artifact/${ART_ID}\t`,
+      `scion://artifact/${ART_ID}\n`,
+      // Encoding tricks
+      'scion://artifact/%300000000-0000-4000-8000-000000000000',
+      `scion://artifact/${ART_ID}%402`,
+      `scion://artifact/${ART_ID}%20`,
+      // Unsafe schemes
+      'javascript:alert(1)',
+      'JAVASCRIPT:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'vbscript:msgbox(1)',
+    ];
+
+    for (const uri of badUris) {
+      const md = `[bad](<${uri}>)`;
+      const frag = renderer.renderInertFragment(md, { allowScionArtifactLinks: true });
+      const a = frag.querySelector('a');
+      if (a) {
+        expect(a.hasAttribute('href'), `href should be stripped for ${JSON.stringify(uri)}`).toBe(
+          false
+        );
+      }
+      const html = renderer.render(md, { allowScionArtifactLinks: true });
+      expect(html, `render() should not keep href for ${JSON.stringify(uri)}`).not.toContain(
+        'href='
+      );
+    }
+  });
+
+  it('never keeps scion://artifact URIs on non-anchor elements such as images', () => {
+    const md = `![pic](scion://artifact/${ART_ID})`;
+    const frag = renderer.renderInertFragment(md, { allowScionArtifactLinks: true });
+    const img = frag.querySelector('img');
+    expect(img?.hasAttribute('src')).toBe(false);
+
+    const html = renderer.render(md, { allowScionArtifactLinks: true });
+    expect(html).not.toContain('scion://artifact/');
+  });
+
+  it('maintains parity with default DOMPurify allowlist for non-artifact URIs', () => {
+    const corpus = [
+      'https://example.com/path',
+      'http://example.com',
+      'mailto:user@example.com',
+      'docs/readme.md',
+      'java-script:x',
+      'javascript:alert(1)',
+      'vbscript:msgbox(1)',
+      'data:text/html,<script>alert(1)</script>',
+      `scion://attachment/${ART_ID}`,
+      'scion://artifact/not-a-uuid',
+    ];
+    for (const uri of corpus) {
+      const defLink = renderer.renderInertFragment(`[x](${uri})`).querySelector('a');
+      const optLink = renderer
+        .renderInertFragment(`[x](${uri})`, { allowScionArtifactLinks: true })
+        .querySelector('a');
+      expect(optLink?.getAttribute('href') ?? null, `parity for ${uri}`).toBe(
+        defLink?.getAttribute('href') ?? null
+      );
+    }
+  });
+});
