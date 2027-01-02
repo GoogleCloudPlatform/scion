@@ -100,6 +100,8 @@ func init() {
 	brokerJoinCmd.Flags().StringVar(&brokerHubName, "name", "", "Name for this hub connection (derived from endpoint if not specified)")
 	brokerJoinCmd.Flags().StringVar(&brokerTransportMode, "transport-mode", "", "Transport auth mode: 'iap' or 'cloudrun_invoker' (overrides SCION_TRANSPORT_MODE)")
 	brokerJoinCmd.Flags().StringVar(&brokerTransportAudience, "transport-audience", "", "Transport auth OIDC audience (overrides SCION_TRANSPORT_AUDIENCE)")
+	brokerJoinCmd.Flags().StringVar(&brokerTransportSA, "transport-sa", "", "Service account email for IAM Credentials transport auth (overrides SCION_TRANSPORT_SA)")
+	brokerJoinCmd.Flags().StringVar(&brokerTransportIAPMethod, "transport-iap-method", "", "IAP token method: 'signjwt' or 'idtoken' (overrides SCION_TRANSPORT_IAP_METHOD)")
 	brokerJoinCmd.Flags().IntVar(&brokerPort, "port", 0, brokerPortFlagUsage)
 	brokerJoinCmd.Flags().StringVar(&brokerJoinTokenFile, "token-file", "", "Read the join token from this file ('-' for stdin) instead of SCION_BROKER_JOIN_TOKEN")
 	brokerJoinCmd.Flags().BoolVar(&brokerJoinForce, "force", false, "Replace existing credentials for this hub connection and a different broker ID in settings")
@@ -203,13 +205,42 @@ func resolveBrokerJoinBrokerID() (string, error) {
 	return id, nil
 }
 
+// resolveBrokerTransportConfig merges broker transport CLI flags over
+// SCION_TRANSPORT_* environment variables for join/register flows.
+func resolveBrokerTransportConfig(flagMode, flagAudience, flagSA, flagIAPMethod, endpoint string) transportauth.BrokerTransportConfig {
+	mode := strings.TrimSpace(flagMode)
+	if mode == "" {
+		mode = strings.TrimSpace(os.Getenv(transportauth.EnvTransportMode))
+	}
+	audience := strings.TrimSpace(flagAudience)
+	if audience == "" {
+		audience = strings.TrimSpace(os.Getenv(transportauth.EnvTransportAudience))
+	}
+	sa := strings.TrimSpace(flagSA)
+	if sa == "" {
+		sa = strings.TrimSpace(os.Getenv(transportauth.EnvTransportSA))
+	}
+	iapMethod := strings.TrimSpace(flagIAPMethod)
+	if iapMethod == "" {
+		iapMethod = strings.TrimSpace(os.Getenv(transportauth.EnvTransportIAPMethod))
+	}
+	return transportauth.BrokerTransportConfig{
+		Mode:           mode,
+		Audience:       audience,
+		ServiceAccount: sa,
+		IAPMethod:      iapMethod,
+		HubEndpoint:    endpoint,
+	}
+}
+
 // newUnauthenticatedHubClient returns a hub client that sends no user or
 // broker credential. Transport auth (IAP / Cloud Run invoker) is still
-// applied when configured, from the given mode and audience or the
-// environment.
-func newUnauthenticatedHubClient(endpoint, transportMode, transportAudience string) (hubclient.Client, error) {
+// applied when configured, from the given flags (overriding SCION_TRANSPORT_*
+// environment variables).
+func newUnauthenticatedHubClient(endpoint, transportMode, transportAudience, transportSA, transportIAPMethod string) (hubclient.Client, error) {
 	opts := []hubclient.Option{hubclient.WithTimeout(30 * time.Second)}
-	src, mode, err := transportauth.ResolveBrokerTransport(transportMode, transportAudience, adcsource.New)
+	cfg := resolveBrokerTransportConfig(transportMode, transportAudience, transportSA, transportIAPMethod, endpoint)
+	src, mode, err := transportauth.ResolveBrokerTransportExplicit(cfg, adcsource.New)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve transport auth: %w", err)
 	}
@@ -277,7 +308,7 @@ func runBrokerJoin(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	client, err := newUnauthenticatedHubClient(endpoint, brokerTransportMode, brokerTransportAudience)
+	client, err := newUnauthenticatedHubClient(endpoint, brokerTransportMode, brokerTransportAudience, brokerTransportSA, brokerTransportIAPMethod)
 	if err != nil {
 		return err
 	}
@@ -290,15 +321,17 @@ func runBrokerJoin(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	joined, err := completeJoinAndPersist(ctx, client, brokerJoinParams{
-		Settings:          settings,
-		Endpoint:          endpoint,
-		HubName:           hubName,
-		BrokerID:          brokerID,
-		JoinToken:         token,
-		Hostname:          hostname,
-		TransportMode:     brokerTransportMode,
-		TransportAudience: brokerTransportAudience,
-		CredStore:         multiStore,
+		Settings:           settings,
+		Endpoint:           endpoint,
+		HubName:            hubName,
+		BrokerID:           brokerID,
+		JoinToken:          token,
+		Hostname:           hostname,
+		TransportMode:      brokerTransportMode,
+		TransportAudience:  brokerTransportAudience,
+		TransportSA:        brokerTransportSA,
+		TransportIAPMethod: brokerTransportIAPMethod,
+		CredStore:          multiStore,
 	})
 	if err != nil {
 		return err
@@ -326,11 +359,14 @@ type brokerJoinParams struct {
 	BrokerID  string
 	JoinToken string
 	Hostname  string
-	// TransportMode and TransportAudience come from flags; when empty, the
-	// SCION_TRANSPORT_MODE / SCION_TRANSPORT_AUDIENCE values are recorded.
-	TransportMode     string
-	TransportAudience string
-	CredStore         *brokercredentials.MultiStore
+	// TransportMode, TransportAudience, TransportSA, and TransportIAPMethod
+	// come from flags; when empty, the SCION_TRANSPORT_* env values are
+	// recorded.
+	TransportMode      string
+	TransportAudience  string
+	TransportSA        string
+	TransportIAPMethod string
+	CredStore          *brokercredentials.MultiStore
 }
 
 // brokerJoinResult is the outcome of completeJoinAndPersist.
@@ -368,24 +404,25 @@ func completeJoinAndPersist(ctx context.Context, client hubclient.Client, p brok
 	}
 
 	// Resolve transport config from flags, then env
-	transportMode := p.TransportMode
-	if transportMode == "" {
-		transportMode = os.Getenv(transportauth.EnvTransportMode)
-	}
-	transportAudience := p.TransportAudience
-	if transportAudience == "" {
-		transportAudience = os.Getenv(transportauth.EnvTransportAudience)
-	}
+	transportCfg := resolveBrokerTransportConfig(
+		p.TransportMode,
+		p.TransportAudience,
+		p.TransportSA,
+		p.TransportIAPMethod,
+		p.Endpoint,
+	)
 
 	newCreds := &brokercredentials.BrokerCredentials{
-		Name:              p.HubName,
-		BrokerID:          joinResp.BrokerID,
-		SecretKey:         joinResp.SecretKey,
-		HubEndpoint:       p.Endpoint,
-		AuthMode:          brokercredentials.AuthModeHMAC,
-		RegisteredAt:      time.Now(),
-		TransportMode:     transportMode,
-		TransportAudience: transportAudience,
+		Name:               p.HubName,
+		BrokerID:           joinResp.BrokerID,
+		SecretKey:          joinResp.SecretKey,
+		HubEndpoint:        p.Endpoint,
+		AuthMode:           brokercredentials.AuthModeHMAC,
+		RegisteredAt:       time.Now(),
+		TransportMode:      transportCfg.Mode,
+		TransportAudience:  transportCfg.Audience,
+		TransportSA:        transportCfg.ServiceAccount,
+		TransportIAPMethod: transportCfg.IAPMethod,
 	}
 	return &brokerJoinResult{
 		BrokerID: joinResp.BrokerID,

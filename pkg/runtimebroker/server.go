@@ -1276,7 +1276,7 @@ func (s *Server) createHubConnection(name string, creds *brokercredentials.Broke
 	// Resolve transport auth once and share between REST client and control channel
 	var transportSrc transportauth.TokenSource
 	var transportMode transportauth.HeaderMode
-	src, mode, err := transportauth.ResolveBrokerTransport(creds.TransportMode, creds.TransportAudience, adcsource.New)
+	src, mode, err := transportauth.ResolveBrokerTransportConfig(brokerTransportConfig(creds, hubEndpoint), adcsource.New)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve transport auth: %w", err)
 	}
@@ -1284,7 +1284,7 @@ func (s *Server) createHubConnection(name string, creds *brokercredentials.Broke
 		transportSrc = src
 		transportMode = mode
 		opts = append(opts, hubclient.WithTransportAuth(src, mode))
-		slog.Info("Hub connection using transport auth", "name", name, "mode", creds.TransportMode)
+		slog.Info("Hub connection using transport auth", "name", name, "mode", creds.TransportMode, "header", mode.HeaderName())
 	}
 
 	client, err := hubclient.New(hubEndpoint, opts...)
@@ -3574,7 +3574,11 @@ func (s *Server) checkAndReloadCredentials(ctx context.Context) error {
 			if existingCreds == nil ||
 				existingCreds.BrokerID != c.BrokerID ||
 				existingCreds.SecretKey != c.SecretKey ||
-				existingCreds.HubEndpoint != c.HubEndpoint {
+				existingCreds.HubEndpoint != c.HubEndpoint ||
+				existingCreds.TransportMode != c.TransportMode ||
+				existingCreds.TransportAudience != c.TransportAudience ||
+				existingCreds.TransportSA != c.TransportSA ||
+				existingCreds.TransportIAPMethod != c.TransportIAPMethod {
 
 				slog.Info("Reinitializing hub connection", "name", name)
 				existingConn.requestReinitialize(c)

@@ -714,19 +714,15 @@ When the Hub is behind IAP, **Runtime Brokers** must also carry a transport-laye
 
 This section covers the deployment and configuration steps to connect brokers to an IAP-protected Hub.
 
-### Custom OAuth 2.0 Client ID requirement
+### Custom OAuth 2.0 Client ID vs. Cloud Run Direct IAP (`signjwt`)
 
-The Google-managed OAuth client that Cloud Run auto-provisions when IAP is enabled **does not support programmatic (service-account) authentication**. This means brokers (and any other machine client) cannot use it to mint OIDC tokens.
+Choose the Runtime Broker transport method that matches how IAP is configured on the Hub:
 
-You must:
-
-1. **Create a custom OAuth 2.0 Client ID** in the Google Cloud Console under **APIs & Services → Credentials → Create Credentials → OAuth client ID** (application type: Web application).
-2. **Bind the custom client ID to the IAP settings** for your Hub's backend service (Console → Security → IAP → select backend → Edit OAuth Client → Use custom client).
-
-The custom client ID (e.g., `1234567890-abc.apps.googleusercontent.com`) becomes the **OIDC audience** for all machine clients — both agents and brokers.
+- **Load Balancer / Custom OAuth IAP (`idtoken` / GCE metadata server)**: The Google-managed OAuth client that Cloud Run auto-provisions when IAP is enabled does not support OIDC `generateIdToken` / metadata ID tokens. Create a **custom OAuth 2.0 Client ID** (Console → **APIs & Services → Credentials → Create Credentials → OAuth client ID**, type Web application), bind it to your IAP backend service, and set that client ID (e.g., `1234567890-abc.apps.googleusercontent.com`) as `SCION_TRANSPORT_AUDIENCE` / `--transport-audience`.
+- **Cloud Run Direct IAP (`signjwt`, no Custom OAuth Client)**: When IAP is enabled directly on a Cloud Run service without a custom OAuth client, configure `SCION_TRANSPORT_SA` / `--transport-sa` (with optional `SCION_TRANSPORT_IAP_METHOD=signjwt` / `--transport-iap-method signjwt`). The Runtime Broker mints in-memory, auto-refreshing self-signed Service Account JWTs via `iam.serviceAccounts.signJwt` using Application Default Credentials (including GKE Workload Identity or GCE ambient credentials). When `SCION_TRANSPORT_MODE` is omitted, it defaults to `iap` (`Proxy-Authorization`); when `SCION_TRANSPORT_AUDIENCE` is omitted, the audience defaults to the normalized Hub URL (`https://<cloud-run-service-url>`). Resolution fails closed on config or ADC errors and never falls back to the metadata server or unauthenticated transport.
 
 :::note
-This is the same audience value used in `auth.transport.oidc_audience` in the Hub's `settings.yaml`. See [Transport configuration](#transport-configuration) above.
+For Load Balancer / Custom OAuth IAP, the audience is the same value used in `auth.transport.oidc_audience` in the Hub's `settings.yaml`. See [Transport configuration](#transport-configuration) above.
 :::
 
 ### Broker Workload Identity setup
@@ -777,12 +773,16 @@ Broker transport auth has two configuration layers: **environment variables** (f
 
 #### Environment variables
 
-Set these on the broker's Kubernetes Deployment:
+Set these on the Runtime Broker's Kubernetes Deployment:
 
 | Variable | Description |
 |---|---|
-| `SCION_TRANSPORT_MODE` | Transport mode: `iap` or `cloudrun_invoker` |
-| `SCION_TRANSPORT_AUDIENCE` | OIDC audience — the custom OAuth 2.0 Client ID (for `iap` mode) or the Hub URL (for `cloudrun_invoker` mode) |
+| `SCION_TRANSPORT_MODE` | Transport mode: `iap` or `cloudrun_invoker` (defaults to `iap` when `SCION_TRANSPORT_SA` is set) |
+| `SCION_TRANSPORT_AUDIENCE` | OIDC/JWT audience — custom OAuth 2.0 Client ID (for Load Balancer IAP / `idtoken`), Hub URL (for `cloudrun_invoker`), or optional for `signjwt` (defaults to normalized `hubEndpoint`) |
+| `SCION_TRANSPORT_SA` | Service account email for in-memory IAM Credentials transport auth (`signjwt` for Cloud Run Direct IAP, or `idtoken` for custom OAuth IAP). Requires `iam.serviceAccounts.signJwt` (for `signjwt`) or `roles/iam.serviceAccountTokenCreator` (for `idtoken`) on the target SA. |
+| `SCION_TRANSPORT_IAP_METHOD` | Optional IAP method when `SCION_TRANSPORT_SA` is set: `signjwt` or `idtoken` (inferred from mode and audience when omitted) |
+
+Load Balancer / Custom OAuth IAP (metadata server / ADC ID token):
 
 ```yaml
 env:
@@ -792,9 +792,21 @@ env:
     value: "1234567890-abc.apps.googleusercontent.com"
 ```
 
+Cloud Run Direct IAP (no Custom OAuth Client, IAM `signJwt`):
+
+```yaml
+env:
+  - name: SCION_TRANSPORT_MODE
+    value: "iap"
+  - name: SCION_TRANSPORT_SA
+    value: "scion-broker@PROJECT_ID.iam.gserviceaccount.com"
+  - name: SCION_TRANSPORT_IAP_METHOD
+    value: "signjwt"
+```
+
 #### Credentials-file fields
 
-The broker credentials file (`~/.scion/hub-credentials/<name>.json`, written by `scion runtime-broker register`) can also store transport settings per hub connection:
+The Runtime Broker credentials file (`~/.scion/hub-credentials/<name>.json`, written by `scion runtime-broker register` or `scion runtime-broker join`) can also store transport settings per hub connection:
 
 ```json
 {
@@ -806,10 +818,23 @@ The broker credentials file (`~/.scion/hub-credentials/<name>.json`, written by 
 }
 ```
 
-**Environment variables override credentials-file values.** This allows Kubernetes Deployment manifests to set transport config declaratively while the credentials file retains the values persisted at registration time.
+For Cloud Run Direct IAP (`signjwt`), persist `transportSA` (and optionally `transportIAPMethod`):
+
+```json
+{
+  "brokerId": "...",
+  "secretKey": "...",
+  "hubEndpoint": "https://my-hub-xyz.a.run.app",
+  "transportMode": "iap",
+  "transportSA": "scion-broker@PROJECT_ID.iam.gserviceaccount.com",
+  "transportIAPMethod": "signjwt"
+}
+```
+
+**Environment variables override credentials-file values.** This allows Kubernetes Deployment manifests to set transport config declaratively while the credentials file retains the values persisted at registration or join time.
 
 :::tip[Multi-hub brokers]
-Per-connection placement in the credentials file exists for the **multi-hub scenario**: each hub connection can have its own `transportMode` and `transportAudience` (different IAP OAuth client IDs). A single broker can serve both IAP-protected and plain hubs simultaneously. See [Multi-Broker Setup](/scion/hosted/ha/multi-broker/) for details.
+Per-connection placement in the credentials file exists for the **multi-hub scenario**: each hub connection can have its own `transportMode`, `transportAudience`, `transportSA`, and `transportIAPMethod`. A single Runtime Broker can serve Cloud Run Direct IAP (`signjwt`), Load Balancer IAP (`idtoken`/metadata), and plain hubs simultaneously. See [Multi-Broker Setup](/scion/hosted/ha/multi-broker/) for details.
 :::
 
 ### Broker registration without PAT (proxy-auth mode)
@@ -831,15 +856,25 @@ The `register` command also persists `transportMode` and `transportAudience` int
 Instead of manual shell scripts, run the registration in the broker pod itself. `scion runtime-broker register` first checks that the broker server answers on its local port, so it has to run where the broker is reachable on `localhost`. The broker pod already has the broker's KSA (with Workload Identity) and the transport environment variables, and writes the credentials to the broker's own `~/.scion` volume:
 
 ```bash
+# Load Balancer / Custom OAuth IAP:
 kubectl -n scion exec -it deploy/scion-broker -- \
   scion runtime-broker register --global \
     --hub https://hub.example.com \
     --name my-broker \
     --transport-mode iap \
     --transport-audience "1234567890-abc.apps.googleusercontent.com"
+
+# Cloud Run Direct IAP (signJwt, no Custom OAuth Client):
+kubectl -n scion exec -it deploy/scion-broker -- \
+  scion runtime-broker join \
+    --hub https://my-hub-xyz.a.run.app \
+    --broker-id "$BROKER_ID" \
+    --transport-mode iap \
+    --transport-sa "scion-broker@PROJECT_ID.iam.gserviceaccount.com" \
+    --transport-iap-method signjwt
 ```
 
-Answer the confirmation prompts in the terminal. (`--yes` accepts every prompt, including adding the broker as a provider for a Hub project named `global`, which is created if it does not exist.) The CLI flags persist the transport values to the credentials file, so the broker inherits them on later starts. Add `--port <port>` if the broker does not listen on 9800.
+Answer the confirmation prompts in the terminal. (`--yes` accepts every prompt, including adding the broker as a provider for a Hub project named `global`, which is created if it does not exist.) The `--transport-mode`, `--transport-audience`, `--transport-sa`, and `--transport-iap-method` flags on both `register` and `join` persist the transport values to the credentials file, so the Runtime Broker inherits them on later starts. Add `--port <port>` if the broker does not listen on 9800.
 
 Keep the broker's `~/.scion` on a persistent volume, so the credentials survive pod restarts. If the broker started without a Hub endpoint configured, restart it after registering (`kubectl -n scion rollout restart deploy/scion-broker`) so it connects with the new credentials.
 

@@ -624,3 +624,30 @@ func TestRegisterInstance_SavesTheEndpointTheClientUsed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, hub.URL, loaded.HubEndpoint, "the saved endpoint is the one the client used, not the Hub's self-report")
 }
+
+func TestRegisterInstance_PersistsTransportSAAndIAPMethod(t *testing.T) {
+	ti := newTestInstance(t)
+	hub := newFakeReplica(t)
+	hub.register = capableRegister
+	hub.join = capableJoin
+
+	client, err := hubclient.New(hub.URL, hubclient.WithBearerToken("user-token"))
+	require.NoError(t, err)
+	creds, err := RegisterInstance(context.Background(), client, ti.inst, ti.id, testHubName, ti.credDir,
+		WithOptions(Options{
+			HubEndpoint:        hub.URL,
+			TransportMode:      "iap",
+			TransportSA:        "broker@proj.iam.gserviceaccount.com",
+			TransportIAPMethod: "signjwt",
+		}))
+	require.NoError(t, err)
+	assert.Equal(t, "iap", creds.TransportMode)
+	assert.Equal(t, "broker@proj.iam.gserviceaccount.com", creds.TransportSA)
+	assert.Equal(t, "signjwt", creds.TransportIAPMethod)
+
+	loaded, err := brokercredentials.NewMultiStore(ti.credDir).Load(testHubName)
+	require.NoError(t, err)
+	assert.Equal(t, "iap", loaded.TransportMode)
+	assert.Equal(t, "broker@proj.iam.gserviceaccount.com", loaded.TransportSA)
+	assert.Equal(t, "signjwt", loaded.TransportIAPMethod)
+}

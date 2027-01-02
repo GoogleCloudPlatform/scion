@@ -530,13 +530,15 @@ func TestMultiStore_TransportFieldsRoundTrip(t *testing.T) {
 	store := NewMultiStore(dir)
 
 	creds := &BrokerCredentials{
-		Name:              "iap-hub",
-		BrokerID:          "broker-iap",
-		SecretKey:         base64.StdEncoding.EncodeToString([]byte("secret")),
-		HubEndpoint:       "https://iap-hub.example.com",
-		AuthMode:          AuthModeHMAC,
-		TransportMode:     "iap",
-		TransportAudience: "12345.apps.googleusercontent.com",
+		Name:               "iap-hub",
+		BrokerID:           "broker-iap",
+		SecretKey:          base64.StdEncoding.EncodeToString([]byte("secret")),
+		HubEndpoint:        "https://iap-hub.example.com",
+		AuthMode:           AuthModeHMAC,
+		TransportMode:      "iap",
+		TransportAudience:  "12345.apps.googleusercontent.com",
+		TransportSA:        "broker@proj.iam.gserviceaccount.com",
+		TransportIAPMethod: "signjwt",
 	}
 
 	if err := store.Save(creds); err != nil {
@@ -553,6 +555,12 @@ func TestMultiStore_TransportFieldsRoundTrip(t *testing.T) {
 	}
 	if loaded.TransportAudience != "12345.apps.googleusercontent.com" {
 		t.Errorf("TransportAudience: expected %q, got %q", "12345.apps.googleusercontent.com", loaded.TransportAudience)
+	}
+	if loaded.TransportSA != "broker@proj.iam.gserviceaccount.com" {
+		t.Errorf("TransportSA: expected %q, got %q", "broker@proj.iam.gserviceaccount.com", loaded.TransportSA)
+	}
+	if loaded.TransportIAPMethod != "signjwt" {
+		t.Errorf("TransportIAPMethod: expected %q, got %q", "signjwt", loaded.TransportIAPMethod)
 	}
 }
 
@@ -580,13 +588,30 @@ func TestMultiStore_TransportFieldsBackwardCompatibility(t *testing.T) {
 	if loaded.TransportAudience != "" {
 		t.Errorf("Expected empty TransportAudience, got %q", loaded.TransportAudience)
 	}
+	if loaded.TransportSA != "" {
+		t.Errorf("Expected empty TransportSA, got %q", loaded.TransportSA)
+	}
+	if loaded.TransportIAPMethod != "" {
+		t.Errorf("Expected empty TransportIAPMethod, got %q", loaded.TransportIAPMethod)
+	}
 }
 
 func TestMultiStore_MixedTransportConfigs(t *testing.T) {
 	dir := t.TempDir()
 	store := NewMultiStore(dir)
 
-	// IAP hub
+	// Cloud Run Direct IAP hub (signjwt)
+	signJWTCreds := &BrokerCredentials{
+		Name:               "direct-iap-hub",
+		BrokerID:           "broker-signjwt",
+		SecretKey:          base64.StdEncoding.EncodeToString([]byte("secret0")),
+		HubEndpoint:        "https://direct-iap.a.run.app",
+		AuthMode:           AuthModeHMAC,
+		TransportMode:      "iap",
+		TransportSA:        "broker-a@proj.iam.gserviceaccount.com",
+		TransportIAPMethod: "signjwt",
+	}
+	// IAP hub (OIDC client ID)
 	iapCreds := &BrokerCredentials{
 		Name:              "iap-hub",
 		BrokerID:          "broker-iap",
@@ -605,6 +630,9 @@ func TestMultiStore_MixedTransportConfigs(t *testing.T) {
 		AuthMode:    AuthModeHMAC,
 	}
 
+	if err := store.Save(signJWTCreds); err != nil {
+		t.Fatalf("Save signjwt failed: %v", err)
+	}
 	if err := store.Save(iapCreds); err != nil {
 		t.Fatalf("Save IAP failed: %v", err)
 	}
@@ -612,7 +640,19 @@ func TestMultiStore_MixedTransportConfigs(t *testing.T) {
 		t.Fatalf("Save plain failed: %v", err)
 	}
 
-	// Verify IAP hub has transport config
+	// Verify Cloud Run Direct IAP hub has SA & signjwt without leaking into others
+	directIAP, err := store.Load("direct-iap-hub")
+	if err != nil {
+		t.Fatalf("Load direct-iap-hub failed: %v", err)
+	}
+	if directIAP.TransportSA != "broker-a@proj.iam.gserviceaccount.com" {
+		t.Errorf("Direct IAP TransportSA: expected %q, got %q", "broker-a@proj.iam.gserviceaccount.com", directIAP.TransportSA)
+	}
+	if directIAP.TransportIAPMethod != "signjwt" {
+		t.Errorf("Direct IAP TransportIAPMethod: expected %q, got %q", "signjwt", directIAP.TransportIAPMethod)
+	}
+
+	// Verify IAP hub has OIDC transport config only
 	iap, err := store.Load("iap-hub")
 	if err != nil {
 		t.Fatalf("Load IAP failed: %v", err)
@@ -620,17 +660,30 @@ func TestMultiStore_MixedTransportConfigs(t *testing.T) {
 	if iap.TransportMode != "iap" {
 		t.Errorf("IAP TransportMode: expected %q, got %q", "iap", iap.TransportMode)
 	}
+	if iap.TransportSA != "" || iap.TransportIAPMethod != "" {
+		t.Errorf("IAP hub should not have SA/IAPMethod, got %q / %q", iap.TransportSA, iap.TransportIAPMethod)
+	}
 
-	// Verify plain hub has no transport config
+	// Verify plain hub has no transport config and omits empty JSON fields
 	plain, err := store.Load("plain-hub")
 	if err != nil {
 		t.Fatalf("Load plain failed: %v", err)
 	}
-	if plain.TransportMode != "" {
-		t.Errorf("Plain TransportMode: expected empty, got %q", plain.TransportMode)
+	if plain.TransportMode != "" || plain.TransportAudience != "" || plain.TransportSA != "" || plain.TransportIAPMethod != "" {
+		t.Errorf("Plain hub should have empty transport fields, got %+v", plain)
 	}
-	if plain.TransportAudience != "" {
-		t.Errorf("Plain TransportAudience: expected empty, got %q", plain.TransportAudience)
+	plainRaw, err := os.ReadFile(filepath.Join(dir, "plain-hub.json"))
+	if err != nil {
+		t.Fatalf("Read plain-hub.json failed: %v", err)
+	}
+	var rawMap map[string]any
+	if err := json.Unmarshal(plainRaw, &rawMap); err != nil {
+		t.Fatalf("Unmarshal plain-hub.json failed: %v", err)
+	}
+	for _, key := range []string{"transportMode", "transportAudience", "transportSA", "transportIAPMethod"} {
+		if _, exists := rawMap[key]; exists {
+			t.Errorf("plain-hub.json should omit %q when empty", key)
+		}
 	}
 }
 

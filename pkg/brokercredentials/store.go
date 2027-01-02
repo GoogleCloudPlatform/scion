@@ -74,6 +74,12 @@ type BrokerCredentials struct {
 	TransportMode string `json:"transportMode,omitempty"`
 	// TransportAudience is the OIDC audience for transport-layer auth.
 	TransportAudience string `json:"transportAudience,omitempty"`
+	// TransportSA is the service account email used to mint in-memory transport
+	// tokens through the IAM Credentials API (signJwt or generateIdToken).
+	TransportSA string `json:"transportSA,omitempty"`
+	// TransportIAPMethod selects how IAM Credentials transport tokens are minted
+	// when TransportSA is configured ("signjwt" or "idtoken").
+	TransportIAPMethod string `json:"transportIAPMethod,omitempty"`
 }
 
 // Store manages broker credentials on the local filesystem.

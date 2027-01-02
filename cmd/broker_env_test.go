@@ -29,6 +29,7 @@ func isolateJoinEnv(t *testing.T) {
 		envBrokerJoinToken, envBrokerID, "SCION_HUB_ENDPOINT", "SCION_HUB_URL",
 		"SCION_AUTH_TOKEN", "SCION_HUB_TOKEN", "SCION_DEV_TOKEN", "SCION_DEV_TOKEN_FILE",
 		"SCION_TRANSPORT_MODE", "SCION_TRANSPORT_AUDIENCE",
+		"SCION_TRANSPORT_SA", "SCION_TRANSPORT_IAP_METHOD",
 		hubprofile.EnvHubProfile, hubprofile.EnvHubRun,
 	} {
 		t.Setenv(k, "")
@@ -36,12 +37,16 @@ func isolateJoinEnv(t *testing.T) {
 	savedProjectPath, savedGlobal, savedHubEndpoint := projectPath, globalMode, hubEndpoint
 	savedBrokerID, savedHubName := brokerJoinBrokerID, brokerHubName
 	savedTokenFile, savedForce := brokerJoinTokenFile, brokerJoinForce
+	savedTransportMode, savedTransportAud := brokerTransportMode, brokerTransportAudience
+	savedTransportSA, savedTransportIAPMethod := brokerTransportSA, brokerTransportIAPMethod
 	savedTTL, savedJSON, savedAdminManaged := hubBrokersJoinTokenTTL, outputJSONFlag, hubBrokersJoinTokenAdminManaged
 	savedProfile, savedAs, savedRun := hubProfileFlag, hubProfileAs, hubProfileRun
 	t.Cleanup(func() {
 		projectPath, globalMode, hubEndpoint = savedProjectPath, savedGlobal, savedHubEndpoint
 		brokerJoinBrokerID, brokerHubName = savedBrokerID, savedHubName
 		brokerJoinTokenFile, brokerJoinForce = savedTokenFile, savedForce
+		brokerTransportMode, brokerTransportAudience = savedTransportMode, savedTransportAud
+		brokerTransportSA, brokerTransportIAPMethod = savedTransportSA, savedTransportIAPMethod
 		brokerJoinCmd.SetIn(nil)
 		hubBrokersJoinTokenTTL, outputJSONFlag, hubBrokersJoinTokenAdminManaged = savedTTL, savedJSON, savedAdminManaged
 		hubProfileFlag, hubProfileAs, hubProfileRun = savedProfile, savedAs, savedRun
@@ -53,6 +58,8 @@ func isolateJoinEnv(t *testing.T) {
 	globalMode, hubEndpoint = false, ""
 	brokerJoinBrokerID, brokerHubName = "", ""
 	brokerJoinTokenFile, brokerJoinForce = "", false
+	brokerTransportMode, brokerTransportAudience = "", ""
+	brokerTransportSA, brokerTransportIAPMethod = "", ""
 	hubBrokersJoinTokenTTL, outputJSONFlag, hubBrokersJoinTokenAdminManaged = 0, false, false
 	// No hub profile selection: with one, the mint would use the profile
 	// instead of the test hub.

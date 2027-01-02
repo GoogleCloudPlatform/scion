@@ -162,13 +162,15 @@ func registerConfiguredFlatInstance(ctx context.Context, settings *config.Settin
 	if hubName == "" {
 		hubName = "default"
 	}
-	transportMode := brokerTransportMode
-	if transportMode == "" {
-		transportMode = os.Getenv(transportauth.EnvTransportMode)
-	}
-	transportAudience := brokerTransportAudience
-	if transportAudience == "" {
-		transportAudience = os.Getenv(transportauth.EnvTransportAudience)
+	transportCfg := resolveBrokerTransportConfig(
+		brokerTransportMode,
+		brokerTransportAudience,
+		brokerTransportSA,
+		brokerTransportIAPMethod,
+		endpoint,
+	)
+	if err := transportauth.ValidateBrokerTransportConfig(transportCfg); err != nil {
+		return nil, nil, err
 	}
 	hostname, _ := os.Hostname()
 
@@ -178,11 +180,13 @@ func registerConfiguredFlatInstance(ctx context.Context, settings *config.Settin
 		runtimebroker.StaticCapabilityNames(rt),
 		brokerAutoProvide,
 		loadBrokerRegistrationWorkspaceStorage(),
-		transportMode,
-		transportAudience,
+		transportCfg.Mode,
+		transportCfg.Audience,
 		endpoint,
 		out,
 	)
+	opts.TransportSA = transportCfg.ServiceAccount
+	opts.TransportIAPMethod = transportCfg.IAPMethod
 	opts.AdminManaged = brokerAdminManaged
 	creds, err := registerFlatInstance(ctx, client, inst, id, hubName, brokerregistration.InstanceCredentialsDir(globalDir, key), opts)
 	if err != nil {
