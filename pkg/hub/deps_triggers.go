@@ -618,6 +618,53 @@ func (d triggerDeps) AllowTriggerSimulateSynthetic(projectID, principalID string
 	return true
 }
 
+func (d triggerDeps) SynthesizeTriggerSourceEvent(
+	ctx context.Context,
+	roStore store.Store,
+	projectID, sourceKind, sourceID string,
+	sample source.Sample,
+) (*hubfire.FireEvent, *triggerhandlers.TriggerSimulateErrorView, bool, error) {
+	if d.s == nil {
+		return nil, nil, false, nil
+	}
+	reg, ok := LookupTriggerSourceHub(sourceKind)
+	if !ok || reg.Tester == nil {
+		return nil, nil, false, nil
+	}
+	inst, simErr, infraErr := reg.Tester.ResolveInstance(ctx, d.s, roStore, projectID, sourceID)
+	if infraErr != nil {
+		return nil, nil, true, infraErr
+	}
+	if simErr != nil {
+		return nil, triggerSimulateErrorView(simErr), true, nil
+	}
+	ev, err := reg.Tester.Tester.Synthesize(ctx, inst, sample)
+	if err != nil {
+		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			return nil, nil, true, err
+		}
+		mapped := reg.Tester.MapError(err)
+		return nil, triggerSimulateErrorView(mapped), true, nil
+	}
+	return ev, nil, true, nil
+}
+
+func triggerSimulateErrorView(e *TriggerSourceSimulateError) *triggerhandlers.TriggerSimulateErrorView {
+	if e == nil {
+		return &triggerhandlers.TriggerSimulateErrorView{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "failed to synthesize trigger event",
+		}
+	}
+	return &triggerhandlers.TriggerSimulateErrorView{
+		Status:  e.Status,
+		Code:    e.Code,
+		Message: e.Message,
+		Field:   e.Field,
+	}
+}
+
 func (d triggerDeps) TriggerPreFireRefuser() trigger.PreFireRefuser {
 	if d.s == nil {
 		return nil

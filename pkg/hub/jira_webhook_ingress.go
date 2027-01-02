@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
 	trigjira "github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/jira"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
@@ -749,6 +750,237 @@ func newJiraPresetProvider() *TriggerSourcePresetProvider {
 		Catalog:       &trigjira.PresetCatalog{},
 		Compile:       compileJiraTriggerPreset,
 		ResolveFields: resolveJiraTriggerPresetFields,
+	}
+}
+
+func newJiraTesterProvider() *TriggerSourceTesterProvider {
+	return &TriggerSourceTesterProvider{
+		Tester:          trigjira.JiraTester{},
+		ResolveInstance: resolveJiraSimulateInstance,
+		MapError:        mapJiraSimulateError,
+	}
+}
+
+// resolveJiraSimulateInstance resolves a read-only source.Instance for dry-run
+// Jira synthetic simulate using real project state (never defaulting SiteHost
+// to acme.atlassian.net). Site/link/ASA/binding readiness is checked before
+// comparing non-empty sourceID against currentCloudID so unlinked projects
+// return content-free 409 jira_not_linked without disclosing hub site config.
+func resolveJiraSimulateInstance(
+	ctx context.Context,
+	srv *Server,
+	roStore store.Store,
+	projectID, sourceID string,
+) (source.Instance, *TriggerSourceSimulateError, error) {
+	if srv == nil || !srv.jiraTriggersEnabled() {
+		return source.Instance{}, &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeExperimentDisabled,
+			Message: "Jira triggers require the hub.jira_triggers experiment to be enabled",
+		}, nil
+	}
+	if roStore == nil || strings.TrimSpace(projectID) == "" {
+		return source.Instance{}, &TriggerSourceSimulateError{
+			Status:  http.StatusConflict,
+			Code:    ErrCodeJiraNotLinked,
+			Message: "project does not have an active Jira project link",
+		}, nil
+	}
+
+	cfg, _, err := srv.authoritativeJiraConfigWithRevision(ctx)
+	if err != nil {
+		return source.Instance{}, nil, err
+	}
+	currentCloudID := strings.TrimSpace(cfg.CloudID)
+	siteURL := strings.TrimSpace(cfg.SiteURL)
+	if currentCloudID == "" || siteURL == "" {
+		return source.Instance{}, &TriggerSourceSimulateError{
+			Status:  http.StatusConflict,
+			Code:    ErrCodeJiraNotLinked,
+			Message: "Jira Cloud site is not configured",
+		}, nil
+	}
+
+	link, err := roStore.GetJiraProjectLink(ctx, projectID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return source.Instance{}, nil, ctx.Err()
+		}
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return source.Instance{}, &TriggerSourceSimulateError{
+				Status:  http.StatusConflict,
+				Code:    ErrCodeJiraNotLinked,
+				Message: "project does not have an active Jira project link",
+			}, nil
+		}
+		return source.Instance{}, nil, err
+	}
+	if link == nil {
+		return source.Instance{}, &TriggerSourceSimulateError{
+			Status:  http.StatusConflict,
+			Code:    ErrCodeJiraNotLinked,
+			Message: "project does not have an active Jira project link",
+		}, nil
+	}
+
+	asa, err := roStore.GetJiraServiceAccount(ctx, link.ServiceAccountID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return source.Instance{}, nil, ctx.Err()
+		}
+		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
+			return source.Instance{}, &TriggerSourceSimulateError{
+				Status:  http.StatusConflict,
+				Code:    ErrCodeJiraNotLinked,
+				Message: "project's assigned Atlassian service account is not available",
+			}, nil
+		}
+		return source.Instance{}, nil, err
+	}
+	if asa == nil || asa.Status.State != store.JiraASAStateOK {
+		return source.Instance{}, &TriggerSourceSimulateError{
+			Status:  http.StatusConflict,
+			Code:    ErrCodeJiraNotLinked,
+			Message: "project's assigned Atlassian service account is not in ok state",
+		}, nil
+	}
+
+	bindings, err := roStore.ListJiraProjectBindings(ctx, projectID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return source.Instance{}, nil, ctx.Err()
+		}
+		return source.Instance{}, nil, err
+	}
+	hasOKBinding := false
+	for _, b := range bindings {
+		if jiraapp.DeriveBindingState(b, link.ServiceAccountID, currentCloudID) == jiraapp.DerivedBindingStateOK {
+			hasOKBinding = true
+			break
+		}
+	}
+	if !hasOKBinding {
+		return source.Instance{}, &TriggerSourceSimulateError{
+			Status:  http.StatusConflict,
+			Code:    ErrCodeJiraNotLinked,
+			Message: "project has no verified Jira project binding for the current site",
+		}, nil
+	}
+
+	if trimmedID := strings.TrimSpace(sourceID); trimmedID != "" && trimmedID != currentCloudID {
+		return source.Instance{}, &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "source.id must be empty or match the project's configured Jira site",
+			Field:   "source.id",
+		}, nil
+	}
+
+	return source.Instance{
+		ProjectID:    projectID,
+		Kind:         store.TriggerSourceKindJira,
+		ID:           currentCloudID,
+		MaxBodyBytes: trigger.MaxPayloadBytes,
+		Config: trigjira.TesterConfig{
+			SiteHost: siteURL,
+			CloudID:  currentCloudID,
+		},
+	}, nil, nil
+}
+
+// mapJiraSimulateError classifies JiraTester.Synthesize errors into fixed,
+// content-free HTTP errors (never echoing err.Error(), sample names, or
+// untrusted payload fragments).
+func mapJiraSimulateError(err error) *TriggerSourceSimulateError {
+	switch {
+	case errors.Is(err, trigjira.ErrPayloadTooLarge):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusRequestEntityTooLarge,
+			Code:    ErrCodeInvalidRequest,
+			Message: fmt.Sprintf("payload exceeds maximum size of %d bytes", trigger.MaxPayloadBytes),
+		}
+	case errors.Is(err, trigjira.ErrUnknownSample):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "unknown sample for Jira source",
+			Field:   "sample",
+		}
+	case errors.Is(err, trigjira.ErrInvalidPayload):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_payload",
+			Message: "payload must be a valid JSON object",
+		}
+	case errors.Is(err, trigjira.ErrMissingWebhookEvent):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "payload is missing required webhookEvent field",
+			Field:   "payload",
+		}
+	case errors.Is(err, trigjira.ErrMissingTimestamp):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "payload is missing a valid millisecond timestamp",
+			Field:   "payload",
+		}
+	case errors.Is(err, trigjira.ErrStaleTimestamp):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "payload timestamp is outside the allowed freshness window",
+			Field:   "payload",
+		}
+	case errors.Is(err, trigjira.ErrMissingIssueID), errors.Is(err, trigjira.ErrInvalidIssueID):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "payload is missing a valid issue.id",
+			Field:   "payload",
+		}
+	case errors.Is(err, trigjira.ErrSiteMismatch):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "payload issue.self host does not match the configured Jira Cloud site",
+			Field:   "payload",
+		}
+	case errors.Is(err, trigjira.ErrUnsupportedEvent):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "payload webhookEvent is not a supported Jira trigger event",
+			Field:   "payload",
+		}
+	case errors.Is(err, trigjira.ErrAttributesCeilingExceeded):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "normalized Jira event attributes exceed maximum size",
+			Field:   "payload",
+		}
+	case errors.Is(err, trigjira.ErrListsCeilingExceeded):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "normalized Jira event lists exceed maximum size",
+			Field:   "payload",
+		}
+	case errors.Is(err, trigjira.ErrPayloadCeilingExceeded):
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "projected Jira event payload exceeds maximum size",
+			Field:   "payload",
+		}
+	default:
+		return &TriggerSourceSimulateError{
+			Status:  http.StatusBadRequest,
+			Code:    ErrCodeValidationError,
+			Message: "failed to synthesize Jira trigger event",
+		}
 	}
 }
 

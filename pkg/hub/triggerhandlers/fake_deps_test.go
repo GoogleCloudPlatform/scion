@@ -87,13 +87,14 @@ type fakeDeps struct {
 	compileJiraHookFn func(presetID string, fields map[string]any) (any, *TriggerPresetCompileErrorView)
 
 	// Optional overrides for specific tests.
-	readinessFn          func(ctx context.Context) firepayload.GitHubTriggersProjectReadiness
-	authoringWarningsFn  func(sourceKind string, matchTypes []string) []TriggerLintWarning
-	ownerRepoFn          func(remote string) string
-	isCandidateFn        func(installationID int64, proj *store.Project, repo string) bool
-	applyRoutingFn       func(candidates []store.Project, routing map[string]store.GitHubTriggerRoute, repo string) ([]store.Project, []string, string, bool)
-	authorizeSrcCreateFn func(w http.ResponseWriter, r *http.Request, sourceKind string, project *store.Project, reqSourceID string) (string, bool)
-	ruleProposalsEnabled bool
+	readinessFn             func(ctx context.Context) firepayload.GitHubTriggersProjectReadiness
+	authoringWarningsFn     func(sourceKind string, matchTypes []string) []TriggerLintWarning
+	ownerRepoFn             func(remote string) string
+	isCandidateFn           func(installationID int64, proj *store.Project, repo string) bool
+	applyRoutingFn          func(candidates []store.Project, routing map[string]store.GitHubTriggerRoute, repo string) ([]store.Project, []string, string, bool)
+	authorizeSrcCreateFn    func(w http.ResponseWriter, r *http.Request, sourceKind string, project *store.Project, reqSourceID string) (string, bool)
+	synthesizeSourceEventFn func(ctx context.Context, roStore store.Store, projectID, sourceKind, sourceID string, sample source.Sample) (*hubfire.FireEvent, *TriggerSimulateErrorView, bool, error)
+	ruleProposalsEnabled    bool
 }
 
 var _ Deps = (*fakeDeps)(nil)
@@ -797,7 +798,13 @@ func (d *fakeDeps) TriggerSimulateAudit() trigger.SimulateAuditSink {
 func (d *fakeDeps) SetTriggerSimulateRateWindow(time.Duration)        {}
 func (d *fakeDeps) AllowTriggerSimulate(string, string) bool          { return true }
 func (d *fakeDeps) AllowTriggerSimulateSynthetic(string, string) bool { return true }
-func (d *fakeDeps) TriggerPreFireRefuser() trigger.PreFireRefuser     { return nil }
+func (d *fakeDeps) SynthesizeTriggerSourceEvent(ctx context.Context, roStore store.Store, projectID, sourceKind, sourceID string, sample source.Sample) (*hubfire.FireEvent, *TriggerSimulateErrorView, bool, error) {
+	if d != nil && d.synthesizeSourceEventFn != nil {
+		return d.synthesizeSourceEventFn(ctx, roStore, projectID, sourceKind, sourceID, sample)
+	}
+	return nil, nil, false, nil
+}
+func (d *fakeDeps) TriggerPreFireRefuser() trigger.PreFireRefuser { return nil }
 func (d *fakeDeps) AuthorizeEventSource(context.Context, *store.TriggerEvent) (bool, error) {
 	return false, errors.New("not configured")
 }
