@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -271,7 +272,7 @@ type HTTPAgentDispatcher struct {
 	jiraCredentials   JiraCredentialProvider // Optional Jira Cloud credential delivery provider
 	hubEndpoint       string                 // Hub endpoint URL for agents to call back
 	agentEndpoint     string                 // Optional override of hubEndpoint for SCION_HUB_ENDPOINT only
-	hubName           string                 // Hub name (lowercase DNS label) for agent log labeling
+	hubName           atomic.Pointer[string] // Hub name (lowercase DNS label) for agent log labeling
 	hubID             string                 // Hub instance ID for hub-scoped queries
 	transportMinter   TransportTokenMinter   // Optional transport token minter for OIDC dispatch
 	transportAudience string                 // OIDC audience for transport tokens
@@ -556,9 +557,21 @@ func (d *HTTPAgentDispatcher) effectiveAgentHubEndpoint() string {
 
 // SetHubName sets the hub name (a lowercase DNS label) for agent log labeling.
 // When set, agents receive SCION_HUB_NAME so their Cloud Logging entries
-// carry a "hub" label matching the hub-scoped log query filter.
+// carry a "hub" label matching the hub-scoped log query filter. Safe for
+// concurrent use while dispatches are in flight.
 func (d *HTTPAgentDispatcher) SetHubName(name string) {
-	d.hubName = name
+	if name == "" {
+		d.hubName.Store(nil)
+		return
+	}
+	d.hubName.Store(&name)
+}
+
+func (d *HTTPAgentDispatcher) currentHubName() string {
+	if p := d.hubName.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // envHubExperiments lists, comma-separated, the dispatch experiments the
@@ -1522,8 +1535,8 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 
 	// Inject hub name so agents can label their Cloud Logging entries with the
 	// hub identity, matching the hub-scoped log query filter (labels.hub).
-	if d.hubName != "" {
-		req.ResolvedEnv["SCION_HUB_NAME"] = d.hubName
+	if hubName := d.currentHubName(); hubName != "" {
+		req.ResolvedEnv["SCION_HUB_NAME"] = hubName
 		classifyEnv(&req.EnvClassifications, "SCION_HUB_NAME", api.EnvKindPlain)
 	}
 
@@ -4598,8 +4611,8 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	}
 	// Include hub name so agents can label their Cloud Logging entries with
 	// the hub identity, matching the hub-scoped log query filter (labels.hub).
-	if d.hubName != "" {
-		resolvedEnv["SCION_HUB_NAME"] = d.hubName
+	if hubName := d.currentHubName(); hubName != "" {
+		resolvedEnv["SCION_HUB_NAME"] = hubName
 		classifyEnv(&envClassifications, "SCION_HUB_NAME", api.EnvKindPlain)
 	}
 

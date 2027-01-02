@@ -6037,6 +6037,9 @@ func (s *Server) SetDispatcher(d AgentDispatcher) {
 	}
 	s.mu.Lock()
 	s.dispatcher = d
+	if hd, ok := d.(*HTTPAgentDispatcher); ok && hd != nil && s.config.HubName != "" {
+		hd.SetHubName(s.config.HubName)
+	}
 	var pending chan struct{}
 	if d != nil && s.dispatcherPending != nil {
 		pending = s.dispatcherPending
@@ -7411,8 +7414,8 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	}
 
 	// Set Hub name so agent log entries carry the hub label.
-	if s.config.HubName != "" {
-		dispatcher.SetHubName(s.config.HubName)
+	if hubName := s.HubName(); hubName != "" {
+		dispatcher.SetHubName(hubName)
 	}
 
 	// Pass hub ID and secret backend to dispatcher if configured

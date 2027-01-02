@@ -2496,6 +2496,13 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		s.config.HubName = hubName
 		applied = append(applied, "hub_name")
 	}
+	// Propagate hub_name to the attached dispatcher under s.mu (lock-free
+	// atomic store) so newly dispatched agents receive the updated
+	// SCION_HUB_NAME immediately without a hub restart or TOCTOU race with
+	// SetDispatcher.
+	if hd, ok := s.dispatcher.(*HTTPAgentDispatcher); ok && hd != nil {
+		hd.SetHubName(hubName)
+	}
 
 	// Monitoring dashboard link: written unconditionally so that clearing
 	// the key removes the link. A value that fails validation (one that
