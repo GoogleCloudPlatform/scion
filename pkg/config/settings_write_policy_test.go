@@ -166,6 +166,66 @@ func TestUpdateSetting_RejectsGlobalOnlyKeysAtProjectLayer(t *testing.T) {
 	assert.Equal(t, "dev@example.com", vs.Server.Auth.Email)
 }
 
+// TestUpdateSetting_BooleanSpellings checks that every boolean key stores the
+// meaning of the value, not only of the exact text "true".
+func TestUpdateSetting_BooleanSpellings(t *testing.T) {
+	for key, k := range versionedSettingKeys {
+		if !k.isBool {
+			continue
+		}
+		for _, fx := range writePolicyFixtures {
+			t.Run(key+"/"+fx.name, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				dir := filepath.Join(home, ".scion")
+				require.NoError(t, os.MkdirAll(dir, 0755))
+				if fx.file != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, fx.file), []byte(fx.content), 0644))
+				}
+				for _, tt := range []struct{ value, want string }{
+					{"True", "true"}, {"off", "false"}, {"1", "true"}, {"false", "false"}, {"true", "true"},
+				} {
+					require.NoError(t, UpdateSetting("", key, tt.value, true))
+					vs, err := LoadSingleFileVersioned(dir)
+					require.NoError(t, err)
+					got, err := GetVersionedSettingValue(vs, key)
+					require.NoError(t, err)
+					assert.Equal(t, tt.want, got, "value %q", tt.value)
+				}
+			})
+		}
+	}
+
+	dir := t.TempDir()
+	require.NoError(t, UpdateSettingInDir(dir, "hub.enabled", "True"))
+	data, err := os.ReadFile(filepath.Join(dir, "settings.yaml"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "enabled: true")
+}
+
+// TestUpdateSetting_RejectsNonBooleanValues checks that a value that is not a
+// boolean is refused and changes nothing, instead of being written as false.
+func TestUpdateSetting_RejectsNonBooleanValues(t *testing.T) {
+	for _, fx := range writePolicyFixtures {
+		for _, bad := range []string{"ture", ""} {
+			t.Run(fx.name+"/"+bad, func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				dir := filepath.Join(home, ".scion")
+				require.NoError(t, os.MkdirAll(dir, 0755))
+				if fx.file != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, fx.file), []byte(fx.content), 0644))
+				}
+				before := dirSnapshot(t, dir)
+
+				require.ErrorContains(t, UpdateSetting("", "cli.autohelp", bad, true), "must be true or false")
+				require.ErrorContains(t, UpdateSettingInDir(dir, "cli.autohelp", bad), "must be true or false")
+				assert.Equal(t, before, dirSnapshot(t, dir), "a rejected write changed the settings directory")
+			})
+		}
+	}
+}
+
 // TestUpdateVersionedSetting_RejectsNotStoredKeys checks the direct entry
 // point too, on the YAML (in-place) and JSON (struct) paths.
 func TestUpdateVersionedSetting_RejectsNotStoredKeys(t *testing.T) {
