@@ -202,6 +202,7 @@ export default defineConfig([
       'e2e/artifacts-access/*.ts',
       'e2e/artifacts-agent-owned/*.ts',
       'e2e/artifacts-review/*.ts',
+      'e2e/avatar-motion/*.ts',
       'e2e/chat/*.ts',
       'e2e/chat-decisions/*.ts',
       'e2e/chat-reactions/*.ts',

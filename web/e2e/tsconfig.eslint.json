@@ -16,6 +16,7 @@
     "./artifacts-access/*.ts",
     "./artifacts-agent-owned/*.ts",
     "./artifacts-review/*.ts",
+    "./avatar-motion/*.ts",
     "./chat/*.ts",
     "./chat-decisions/*.ts",
     "./chat-reactions/*.ts",

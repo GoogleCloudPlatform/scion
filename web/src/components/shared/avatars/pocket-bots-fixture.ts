@@ -101,5 +101,3 @@ export const SAMPLE_AGENT_ASSIGNMENTS: readonly SampleAgentAvatarFixture[] = [
     assignment: { family: POCKET_BOTS_FAMILY_ID, body: 'fin', finish: 'jade' },
   },
 ];
-
-export { computePhaseOffset } from './phase-offset.js';

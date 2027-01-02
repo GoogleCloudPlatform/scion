@@ -36,7 +36,6 @@ import {
 import { customElement, property, state as litState } from 'lit/decorators.js';
 
 import { getPocketBotBody } from './pocket-bots.js';
-import { computePhaseOffset } from './phase-offset.js';
 import {
   getPocketBotFinish,
   POCKET_BOT_FINISHES,
@@ -60,6 +59,26 @@ import type {
 } from './types.js';
 
 let nextAvatarInstanceId = 0;
+
+interface HeldLoopSpec {
+  readonly name: string;
+  readonly periodMs: number;
+}
+
+/**
+ * Primary (longest-period) CSS animation for states that hold mid-loop
+ * transitions until the current loop finishes at the neutral, centered pose.
+ *
+ * `idle` is intentionally omitted: the avatar body is already at center during
+ * idle, so transitions out of `idle` (including `idle -> active`) apply
+ * immediately without a pending state.
+ */
+const HELD_LOOP_ANIMATION: Partial<Record<AvatarRailState, HeldLoopSpec>> = {
+  active: { name: 'avatar-shift', periodMs: 2500 },
+  suspended: { name: 'avatar-rest', periodMs: 4000 },
+  waiting: { name: 'avatar-tilt', periodMs: 3200 },
+  error: { name: 'avatar-nudge', periodMs: 3600 },
+};
 
 /**
  * Shared module-level IntersectionObserver so scrolling a large roster of
@@ -189,8 +208,10 @@ export class ScionAgentAvatar extends LitElement {
   animated = false;
 
   /**
-   * Deterministic seed (typically the immutable agent ID) used to offset idle
-   * blinking and motion phase so sibling avatars move independently.
+   * Optional per-agent seed attribute retained for caller compatibility.
+   * Motion loops start immediately from the neutral centered pose without an
+   * artificial phase delay; sibling avatars stay out of phase naturally as
+   * agents emit state changes independently.
    */
   @property({ type: String, attribute: 'phase-seed' })
   phaseSeed = '';
@@ -213,12 +234,18 @@ export class ScionAgentAvatar extends LitElement {
   @litState()
   private inViewport = true;
 
+  @litState()
+  private renderedState: AvatarRailState = 'static';
+
   /** Unique per-instance prefix so `<linearGradient>` IDs never collide on a page. */
   private readonly instanceId = `scion-av-${++nextAvatarInstanceId}`;
 
   private mediaQuery: MediaQueryList | null = null;
   private viewportObserved = false;
   private unsubscribeCatalog: (() => void) | null = null;
+  private hasInitializedState = false;
+  private pendingState: AvatarRailState | null = null;
+  private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly handleReducedMotionChange = (event: MediaQueryListEvent): void => {
     this.reducedMotion = event.matches;
@@ -226,6 +253,33 @@ export class ScionAgentAvatar extends LitElement {
 
   private readonly handleViewportChange = (isIntersecting: boolean): void => {
     this.inViewport = isIntersecting;
+  };
+
+  private clearPendingTransition(): void {
+    this.pendingState = null;
+    if (this.fallbackTimer !== null) {
+      clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+  }
+
+  private commitPendingState(): void {
+    if (this.pendingState === null) {
+      return;
+    }
+    const nextState = this.pendingState;
+    this.clearPendingTransition();
+    this.renderedState = nextState;
+  }
+
+  private readonly handleAnimationIteration = (event: AnimationEvent): void => {
+    const held = HELD_LOOP_ANIMATION[this.renderedState];
+    if (!held || event.animationName !== held.name) {
+      return;
+    }
+    if (this.pendingState !== null) {
+      this.commitPendingState();
+    }
   };
 
   private syncViewportObserver(): void {
@@ -256,7 +310,58 @@ export class ScionAgentAvatar extends LitElement {
     if (this.family !== 'pocket-bots' && !this.manifest) {
       void ensureAvatarCatalogLoaded();
     }
+    if (
+      this.hasInitializedState &&
+      this.pendingState === null &&
+      this.renderedState !== this.state
+    ) {
+      this.renderedState = this.state;
+    }
     this.syncViewportObserver();
+  }
+
+  protected override willUpdate(changedProperties: PropertyValues<this>): void {
+    if (!this.hasInitializedState) {
+      this.hasInitializedState = true;
+      this.renderedState = this.state;
+      return;
+    }
+
+    const immediate =
+      !this.animated ||
+      this.reducedMotion ||
+      !this.inViewport ||
+      this.renderedState === 'static' ||
+      this.state === 'static';
+    if (immediate) {
+      this.clearPendingTransition();
+      if (this.renderedState !== this.state) {
+        this.renderedState = this.state;
+      }
+      return;
+    }
+
+    if (changedProperties.has('state')) {
+      if (this.state === this.renderedState) {
+        this.clearPendingTransition();
+        return;
+      }
+
+      const held = HELD_LOOP_ANIMATION[this.renderedState];
+      if (!held) {
+        this.clearPendingTransition();
+        this.renderedState = this.state;
+        return;
+      }
+
+      this.pendingState = this.state;
+      if (this.fallbackTimer === null) {
+        this.fallbackTimer = setTimeout(() => {
+          this.fallbackTimer = null;
+          this.commitPendingState();
+        }, held.periodMs);
+      }
+    }
   }
 
   protected override updated(changedProperties: PropertyValues<this>): void {
@@ -270,6 +375,10 @@ export class ScionAgentAvatar extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.clearPendingTransition();
+    if (this.renderedState !== this.state) {
+      this.renderedState = this.state;
+    }
     if (this.mediaQuery) {
       this.mediaQuery.removeEventListener?.('change', this.handleReducedMotionChange);
       this.mediaQuery = null;
@@ -312,121 +421,121 @@ export class ScionAgentAvatar extends LitElement {
 
     /* Idle: light breathing and brief blink every 5.2s */
     .avatar.motion-enabled.state-idle .character {
-      animation: avatar-breathe 5.2s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-breathe 5.2s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-idle .eye {
-      animation: avatar-blink 5.2s linear var(--avatar-phase, 0s) infinite;
+      animation: avatar-blink 5.2s linear infinite;
     }
 
     /* Active: 2 Hz bounce over 0.4 Hz slide (5 bounces per 2.5s round trip) + glance */
     .avatar.motion-enabled.state-active .slide {
-      animation: avatar-shift 2.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-shift 2.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .character {
-      animation: avatar-bounce 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-bounce 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .eye {
-      animation: avatar-glance 2.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-glance 2.5s ease-in-out infinite;
     }
 
     /* Suspended: closed eyes + slow 4s breath */
     .avatar.motion-enabled.state-suspended .character {
       transform-origin: center bottom;
-      animation: avatar-rest 4s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-rest 4s ease-in-out infinite;
     }
 
     /* Waiting: head tilt 9deg each way over 3.2s */
     .avatar.motion-enabled.state-waiting .character {
-      animation: avatar-tilt 3.2s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-tilt 3.2s ease-in-out infinite;
     }
 
     /* Error: steady exclamation mark + brief double nudge every 3.6s */
     .avatar.motion-enabled.state-error .character {
-      animation: avatar-nudge 3.6s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: avatar-nudge 3.6s ease-in-out infinite;
     }
 
     /* Character-specific active gestures (only active while state === 'active' and motion enabled) */
     .avatar.motion-enabled.state-active .gesture-antenna-flex {
-      animation: gesture-antenna-flex 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-antenna-flex 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-cap-bob {
-      animation: gesture-cap-bob 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-cap-bob 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-feeler-wiggle {
-      animation: gesture-feeler-wiggle 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-feeler-wiggle 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-ear-pop {
-      animation: gesture-ear-pop 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-ear-pop 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-antenna-whip {
-      animation: gesture-antenna-whip 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-antenna-whip 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-bell-swing {
-      animation: gesture-bell-swing 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-bell-swing 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-fins-fan {
-      animation: gesture-fins-fan 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-fins-fan 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-dish-ping {
-      animation: gesture-dish-ping 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-dish-ping 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-thruster-flare {
-      animation: gesture-thruster-flare 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-thruster-flare 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-crest-pulse {
-      animation: gesture-crest-pulse 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-crest-pulse 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-ear-tilt {
-      animation: gesture-ear-tilt 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-ear-tilt 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-handle-rock {
-      animation: gesture-handle-rock 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-handle-rock 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-beacon-glow {
-      animation: gesture-beacon-glow 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-beacon-glow 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-ear-perk {
-      animation: gesture-ear-perk 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-ear-perk 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-brim-nod {
-      animation: gesture-brim-nod 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-brim-nod 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-rotor-spin {
-      animation: gesture-rotor-spin 1s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-rotor-spin 1.25s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-tail-flutter {
-      animation: gesture-tail-flutter 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-tail-flutter 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-boom-bounce {
-      animation: gesture-boom-bounce 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-boom-bounce 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-periscope-bob {
-      animation: gesture-periscope-bob 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-periscope-bob 0.5s ease-in-out infinite;
     }
 
     .avatar.motion-enabled.state-active .gesture-claw-snip {
-      animation: gesture-claw-snip 0.5s ease-in-out var(--avatar-phase, 0s) infinite;
+      animation: gesture-claw-snip 0.5s ease-in-out infinite;
     }
 
     /* Suspend animations when offscreen */
@@ -459,9 +568,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes avatar-shift {
       0%,
       100% {
+        transform: translateX(0);
+      }
+      25% {
         transform: translateX(-8px);
       }
-      50% {
+      75% {
         transform: translateX(8px);
       }
     }
@@ -469,9 +581,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes avatar-bounce {
       0%,
       100% {
+        transform: translateY(0);
+      }
+      25% {
         transform: translateY(1px);
       }
-      50% {
+      65% {
         transform: translateY(-3px);
       }
     }
@@ -479,9 +594,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes avatar-glance {
       0%,
       100% {
+        transform: translate(0, 0);
+      }
+      25% {
         transform: translate(-3px, -1px);
       }
-      50% {
+      75% {
         transform: translate(3px, -1px);
       }
     }
@@ -489,21 +607,24 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes avatar-rest {
       0%,
       100% {
-        transform: scaleY(0.94);
+        transform: scaleY(1);
       }
       50% {
-        transform: scaleY(1);
+        transform: scaleY(0.94);
       }
     }
 
     @keyframes avatar-tilt {
       0%,
-      12%,
       100% {
+        transform: rotate(0deg);
+      }
+      22%,
+      34% {
         transform: rotate(-9deg);
       }
-      45%,
-      62% {
+      66%,
+      78% {
         transform: rotate(9deg);
       }
     }
@@ -527,9 +648,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-antenna-flex {
       0%,
       100% {
+        transform: rotate(0deg) scaleY(1);
+      }
+      25% {
         transform: rotate(-8deg) scaleY(0.94);
       }
-      50% {
+      75% {
         transform: rotate(8deg) scaleY(1.04);
       }
     }
@@ -547,9 +671,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-feeler-wiggle {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-7deg);
       }
-      50% {
+      75% {
         transform: rotate(7deg);
       }
     }
@@ -567,9 +694,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-antenna-whip {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-9deg);
       }
-      50% {
+      75% {
         transform: rotate(7deg);
       }
     }
@@ -577,9 +707,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-bell-swing {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-10deg);
       }
-      50% {
+      75% {
         transform: rotate(10deg);
       }
     }
@@ -587,9 +720,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-fins-fan {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(4deg);
       }
-      50% {
+      75% {
         transform: rotate(-9deg);
       }
     }
@@ -597,9 +733,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-dish-ping {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-8deg);
       }
-      50% {
+      75% {
         transform: rotate(8deg);
       }
     }
@@ -607,9 +746,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-thruster-flare {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(3deg);
       }
-      50% {
+      75% {
         transform: rotate(-7deg);
       }
     }
@@ -627,9 +769,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-ear-tilt {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-6deg);
       }
-      50% {
+      75% {
         transform: rotate(6deg);
       }
     }
@@ -637,9 +782,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-handle-rock {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(-5deg);
       }
-      50% {
+      75% {
         transform: rotate(5deg);
       }
     }
@@ -647,10 +795,14 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-beacon-glow {
       0%,
       100% {
+        transform: scale(1);
+        opacity: 1;
+      }
+      25% {
         transform: scale(0.95);
         opacity: 0.9;
       }
-      50% {
+      75% {
         transform: scale(1.12);
         opacity: 1;
       }
@@ -700,9 +852,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-tail-flutter {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(3deg);
       }
-      50% {
+      75% {
         transform: rotate(-7deg);
       }
     }
@@ -730,9 +885,12 @@ export class ScionAgentAvatar extends LitElement {
     @keyframes gesture-claw-snip {
       0%,
       100% {
+        transform: rotate(0deg);
+      }
+      25% {
         transform: rotate(4deg);
       }
-      50% {
+      75% {
         transform: rotate(-9deg);
       }
     }
@@ -1074,9 +1232,9 @@ export class ScionAgentAvatar extends LitElement {
         : palette.eyes;
     const ey = y + height * 0.45;
     const mouthY = y + height * 0.73;
-    const isAlert = this.state === 'active';
-    const isSleeping = this.state === 'suspended';
-    const isError = this.state === 'error';
+    const isAlert = this.renderedState === 'active';
+    const isSleeping = this.renderedState === 'suspended';
+    const isError = this.renderedState === 'error';
 
     const renderEye = (side: -1 | 1): SVGTemplateResult => {
       const ex = 50 + side * width * 0.222;
@@ -1188,7 +1346,7 @@ export class ScionAgentAvatar extends LitElement {
   }
 
   private renderErrorMark(size: number): SVGTemplateResult | typeof nothing {
-    if (this.state !== 'error') {
+    if (this.renderedState !== 'error') {
       return nothing;
     }
     const scale = size <= 18 ? 1.4 : size <= 32 ? 1.2 : 1;
@@ -1258,14 +1416,13 @@ export class ScionAgentAvatar extends LitElement {
     const safeSize = normalizeSize(this.size);
     const compact = this.placement === 'dense' || safeSize <= 20;
 
-    const motionEnabled = this.animated && this.state !== 'static' && !this.reducedMotion;
-    const staticWaitingTilt = !motionEnabled && this.state === 'waiting';
-    const phaseSeed = this.phaseSeed || `${bodyDef.id}:${palette.id}`;
-    const phaseSeconds = computePhaseOffset(phaseSeed, 5.2);
+    const activeState = this.renderedState;
+    const motionEnabled = this.animated && activeState !== 'static' && !this.reducedMotion;
+    const staticWaitingTilt = !motionEnabled && activeState === 'waiting';
 
     const svgClasses = [
       'avatar',
-      `state-${this.state}`,
+      `state-${activeState}`,
       `variant-${resolvedVariant}`,
       compact ? 'compact' : '',
       motionEnabled ? 'motion-enabled' : 'motion-static',
@@ -1287,7 +1444,6 @@ export class ScionAgentAvatar extends LitElement {
     return html`
       <svg
         class=${svgClasses}
-        style="--avatar-phase:${phaseSeconds}s"
         width=${safeSize}
         height=${safeSize}
         viewBox=${viewBox}
@@ -1295,11 +1451,12 @@ export class ScionAgentAvatar extends LitElement {
         data-body=${bodyDef.id}
         data-finish=${palette.id}
         data-variant=${resolvedVariant}
-        data-state=${this.state}
+        data-state=${activeState}
         data-gesture=${bodyDef.gesture?.preset ?? 'none'}
         role=${this.decorative ? nothing : 'img'}
         aria-label=${this.decorative ? nothing : accessibleLabel}
         aria-hidden=${this.decorative ? 'true' : nothing}
+        @animationiteration=${this.handleAnimationIteration}
       >
         ${shaded ? this.renderGradientDefs(palette) : nothing}
         <g class="slide">
