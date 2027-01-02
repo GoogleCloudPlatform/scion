@@ -228,6 +228,7 @@ func (s *Server) failedMessageRetentionHandler() func(ctx context.Context) {
 			sw.attachments = as
 		}
 		s.mu.RUnlock()
+		wireMessageExportGuard(s, sw)
 		res, err := sw.PurgeFailed(ctx, cutoff, s.chatRetentionConfig())
 		total := res.Total()
 		var inRun string

@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentauthority"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -505,12 +506,114 @@ func (s *Server) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 	// The policy sees the full integration list, so the status does not
 	// depend on who asks. Identity is removed afterwards for callers
 	// without hub.integrations.read.
+	holdAttention := messageExportHoldAttention(ctx, s, now)
 	resp.Status, resp.Attention = deriveHealthSummaryStatus(&resp)
+	if holdAttention != nil {
+		resp.Status = worseHealthStatus(resp.Status, HealthStatusDegraded)
+		resp.Attention = append(resp.Attention, *holdAttention)
+	}
 	if !s.healthSummaryCanReadIntegrations(r) {
 		omitHealthSummaryIntegrationDetail(&resp)
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// messageExportHoldAttention returns a doctor attention item when
+// tokenomics.analytics_export is enabled and expired messages are actively
+// held past retention expiry behind the message_events export cursor (or an
+// uninitialized cursor) for more than 1 hour.
+func messageExportHoldAttention(ctx context.Context, s *Server, now time.Time) *HealthAttentionItem {
+	if !s.experimentEnabled(experiments.TokenomicsAnalyticsExport) || s.store == nil {
+		return nil
+	}
+	s.mu.Lock()
+	stream := messageAnalyticsStreamLocked(s)
+	s.mu.Unlock()
+	if stream == nil {
+		return nil
+	}
+	activeCutoff := activeMessageRetentionCutoff(s, now)
+	if activeCutoff.IsZero() {
+		return nil
+	}
+	return messageExportHoldAttentionForProvider(ctx, stream, activeCutoff, s.hubID)
+}
+
+func activeMessageRetentionCutoff(s *Server, now time.Time) time.Time {
+	nowUTC := now.UTC()
+	var newest time.Time
+	if failedDays := s.failedMessageRetentionDays(); failedDays > 0 {
+		newest = nowUTC.AddDate(0, 0, -failedDays)
+	}
+	if p := s.chatRetentionPolicyAt(nowUTC); p.Active {
+		if !p.MainCutoff.IsZero() && (newest.IsZero() || p.MainCutoff.After(newest)) {
+			newest = p.MainCutoff
+		}
+		if !p.GraceCutoff.IsZero() && (newest.IsZero() || p.GraceCutoff.After(newest)) {
+			newest = p.GraceCutoff
+		}
+	}
+	return newest
+}
+
+func messageExportHoldAttentionForProvider(
+	ctx context.Context,
+	provider analyticsexport.MessageExportCursorProvider,
+	activeCutoff time.Time,
+	instanceID string,
+) *HealthAttentionItem {
+	if provider == nil || activeCutoff.IsZero() {
+		return nil
+	}
+	_, curErr := provider.MessageExportCursor(ctx)
+	oldest, oldestErr := provider.OldestUnexportedMessageCreatedAt(ctx)
+
+	if curErr != nil {
+		msg := "message_events analytics export state could not be read (retention guard active up to 7d max-hold cap)"
+		if oldestErr == nil && oldest != nil && oldest.UTC().Before(activeCutoff.UTC()) {
+			holdAge := activeCutoff.UTC().Sub(oldest.UTC())
+			heldRows, _ := provider.CountUnexportedMessagesBefore(ctx, activeCutoff.UTC())
+			if holdAge > analyticsexport.DefaultMessageExportMaxHold {
+				msg = fmt.Sprintf("message_events analytics export state unreadable and %d unexported message(s) older than the newest retention cutoff exceeded the 7d max-hold cap (oldest %s past cutoff; forced purge active)", heldRows, holdAge.Truncate(time.Minute))
+			} else {
+				msg = fmt.Sprintf("message_events analytics export state unreadable with %d unexported message(s) older than the newest retention cutoff (oldest %s past cutoff; retention hold active up to 7d cap)", heldRows, holdAge.Truncate(time.Minute))
+			}
+		}
+		return &HealthAttentionItem{
+			Severity: HealthAttentionWarning,
+			Kind:     HealthAttentionHubCheck,
+			Subject: HealthAttentionSubject{
+				Type: HealthSubjectHub,
+				ID:   instanceID,
+				Name: "analytics_export:message_events",
+			},
+			Message: msg,
+		}
+	}
+
+	if oldestErr != nil || oldest == nil || !oldest.UTC().Before(activeCutoff.UTC()) {
+		return nil
+	}
+	holdAge := activeCutoff.UTC().Sub(oldest.UTC())
+	if holdAge <= time.Hour {
+		return nil
+	}
+	heldRows, _ := provider.CountUnexportedMessagesBefore(ctx, activeCutoff.UTC())
+	stateDesc := "retention hold active up to 7d max-hold cap"
+	if holdAge > analyticsexport.DefaultMessageExportMaxHold {
+		stateDesc = "7d max-hold cap exceeded; per-row forced purge active"
+	}
+	return &HealthAttentionItem{
+		Severity: HealthAttentionWarning,
+		Kind:     HealthAttentionHubCheck,
+		Subject: HealthAttentionSubject{
+			Type: HealthSubjectHub,
+			ID:   instanceID,
+			Name: "analytics_export:message_events",
+		},
+		Message: fmt.Sprintf("message_events analytics export has %d unexported message(s) older than the newest retention cutoff (oldest %s past cutoff; %s)", heldRows, holdAge.Truncate(time.Minute), stateDesc),
+	}
 }
 
 // healthSummaryDispatch builds the dispatch section from the store, reusing

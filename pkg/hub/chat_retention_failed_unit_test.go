@@ -282,3 +282,212 @@ func TestFailedPurge_PendingExpiryBehindCursor(t *testing.T) {
 	require.Len(t, h.st.msgs, 1)
 	assert.Equal(t, "recent-ok", h.st.msgs[0].id)
 }
+
+type stubMessageExportCursorProvider struct {
+	cur        *store.MessageExportCursor
+	err        error
+	oldest     *time.Time
+	oldestErr  error
+	unexpCount int64
+}
+
+func (s stubMessageExportCursorProvider) MessageExportCursor(context.Context) (*store.MessageExportCursor, error) {
+	return s.cur, s.err
+}
+
+func (s stubMessageExportCursorProvider) OldestUnexportedMessageCreatedAt(context.Context) (*time.Time, error) {
+	return s.oldest, s.oldestErr
+}
+
+func (s stubMessageExportCursorProvider) CountUnexportedMessagesBefore(context.Context, time.Time) (int64, error) {
+	return s.unexpCount, nil
+}
+
+func TestFailedPurge_MessageExportCursorGuard(t *testing.T) {
+	h := newChatRetentionUnitHarness()
+	// Realistic 7-day failed-message retention window.
+	cutoff := h.clock.t.Add(-7 * 24 * time.Hour)
+	// Seed one message exported before cursor (-10d) and one unexported past expiry (-8d).
+	exportedTS := h.clock.t.Add(-10 * 24 * time.Hour)
+	unexportedTS := h.clock.t.Add(-8 * 24 * time.Hour)
+	h.st.add("exported-old", exportedTS, "p1", store.MessageDispatchFailed)
+	h.st.add("unexported-mid", unexportedTS, "p1", store.MessageDispatchFailed)
+	cfg := chatRetentionTestConfig(nil)
+
+	// 1. Nil cursor with unexported row 1d past expiry (within 7d cap) fails closed.
+	h.sw.messageExportCursor = stubMessageExportCursorProvider{cur: nil, oldest: &unexportedTS, unexpCount: 1}
+	h.sw.messageExportEnabled = func() bool { return true }
+	res, err := h.sw.PurgeFailed(context.Background(), cutoff, cfg)
+	require.NoError(t, err)
+	assert.Zero(t, res.Total().Failed)
+	assert.Len(t, h.st.msgs, 2)
+
+	// 2. Cursor at -9d clamps cutoff within 7d cap: deletes exported-old (-10d), keeps unexported-mid (-8d).
+	h.sw.messageExportCursor = stubMessageExportCursorProvider{
+		cur:        &store.MessageExportCursor{CreatedAt: h.clock.t.Add(-9 * 24 * time.Hour)},
+		oldest:     &unexportedTS,
+		unexpCount: 1,
+	}
+	res, err = h.sw.PurgeFailed(context.Background(), cutoff, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), res.Total().Failed)
+	require.Len(t, h.st.msgs, 1)
+	assert.Equal(t, "unexported-mid", h.st.msgs[0].id)
+
+	// 3. Per-row 7d cap: one row at 7d+1s past expiry and one row at 1s past expiry.
+	// Only the row >7d past expiry is purged; the row 1s past expiry keeps its 7d grace period.
+	veryOldTS := cutoff.Add(-7*24*time.Hour - time.Second)
+	recentlyExpiredTS := cutoff.Add(-time.Second)
+	h.st.msgs = nil
+	h.st.add("expired-over-7d", veryOldTS, "p1", store.MessageDispatchFailed)
+	h.st.add("expired-1s", recentlyExpiredTS, "p1", store.MessageDispatchFailed)
+	h.sw.messageExportCursor = stubMessageExportCursorProvider{
+		cur:        nil,
+		oldest:     &veryOldTS,
+		unexpCount: 2,
+	}
+	res, err = h.sw.PurgeFailed(context.Background(), cutoff, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), res.Total().Failed)
+	require.Len(t, h.st.msgs, 1)
+	assert.Equal(t, "expired-1s", h.st.msgs[0].id)
+}
+
+func TestChatRetention_MessageExportCursorGuard(t *testing.T) {
+	// Test realistic 30-day main window on both scheduled tick and manual sweepAndRecord,
+	// plus deleted-conversation GraceCutoff clamping.
+	for _, days := range []int{7, 30, 90} {
+		t.Run(fmt.Sprintf("%dd_main_window_and_manual", days), func(t *testing.T) {
+			h := newChatRetentionUnitHarness()
+			cfg := chatRetentionTestConfig(func(c *opsettings.ChatRetentionConfig) {
+				c.Enabled = true
+				c.MessagesRetentionDays = days
+			})
+			cutoff := h.clock.t.Add(-time.Duration(days) * 24 * time.Hour)
+			exportedTS := cutoff.Add(-3 * 24 * time.Hour)
+			unexportedTS := cutoff.Add(-1 * 24 * time.Hour) // 1d past expiry (<7d max-hold cap)
+			h.st.add("exported-old", exportedTS, "p1", store.MessageDispatchDispatched)
+			h.st.add("unexported-mid", unexportedTS, "p1", store.MessageDispatchDispatched)
+
+			p := newChatRetentionPolicy(true, cfg, h.clock.t)
+			h.sw.messageExportCursor = stubMessageExportCursorProvider{
+				cur:        &store.MessageExportCursor{CreatedAt: cutoff.Add(-2 * 24 * time.Hour)},
+				oldest:     &unexportedTS,
+				unexpCount: 1,
+			}
+			h.sw.messageExportEnabled = func() bool { return true }
+
+			// Manual sweepAndRecord must honor the same guard as RunTick.
+			run := &store.ChatRetentionRun{
+				Trigger:   store.ChatRetentionTriggerManual,
+				StartedAt: h.clock.t,
+				Status:    store.ChatRetentionStatusRunning,
+				Counts:    map[string]store.ChatRetentionCounts{},
+			}
+			var res chatRetentionTickResult
+			err := h.sw.sweepAndRecord(context.Background(), p, run, &res, h.clock.t, h.clock.t.Add(time.Minute), chatRetentionSweepManual)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), res.Purged.Main)
+			require.Len(t, h.st.msgs, 1)
+			assert.Equal(t, "unexported-mid", h.st.msgs[0].id)
+		})
+	}
+
+	t.Run("nil_cursor_skip_records_partial_not_ok", func(t *testing.T) {
+		h := newChatRetentionUnitHarness()
+		cfg := chatRetentionTestConfig(func(c *opsettings.ChatRetentionConfig) {
+			c.Enabled = true
+			c.MessagesRetentionDays = 30
+		})
+		cutoff := h.clock.t.Add(-30 * 24 * time.Hour)
+		unexportedTS := cutoff.Add(-2 * time.Hour)
+		h.st.add("held", unexportedTS, "p1", store.MessageDispatchDispatched)
+
+		p := newChatRetentionPolicy(true, cfg, h.clock.t)
+		h.sw.messageExportCursor = stubMessageExportCursorProvider{
+			cur:        nil,
+			oldest:     &unexportedTS,
+			unexpCount: 1,
+		}
+		h.sw.messageExportEnabled = func() bool { return true }
+
+		run := &store.ChatRetentionRun{
+			Trigger:   store.ChatRetentionTriggerSweep,
+			StartedAt: h.clock.t,
+			Status:    store.ChatRetentionStatusRunning,
+			Counts:    map[string]store.ChatRetentionCounts{},
+		}
+		var res chatRetentionTickResult
+		err := h.sw.sweepAndRecord(context.Background(), p, run, &res, h.clock.t, h.clock.t.Add(time.Minute), chatRetentionSweepTick)
+		require.NoError(t, err)
+		assert.Zero(t, res.Purged.Main)
+		assert.Equal(t, store.ChatRetentionStatusPartial, run.Status)
+		assert.Len(t, h.st.msgs, 1)
+	})
+}
+
+func TestMessageExportHoldAttention(t *testing.T) {
+	ctx := context.Background()
+	cutoff := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+
+	t.Run("held_over_1h_emits_warning_and_degrades", func(t *testing.T) {
+		oldest := cutoff.Add(-2 * time.Hour)
+		item := messageExportHoldAttentionForProvider(ctx, stubMessageExportCursorProvider{
+			cur:        nil,
+			oldest:     &oldest,
+			unexpCount: 7,
+		}, cutoff, "hub-1")
+		require.NotNil(t, item)
+		assert.Equal(t, HealthAttentionWarning, item.Severity)
+		assert.Equal(t, HealthAttentionHubCheck, item.Kind)
+		assert.Equal(t, HealthSubjectHub, item.Subject.Type)
+		assert.Contains(t, item.Message, "7 unexported message(s) older than the newest retention cutoff")
+		assert.Contains(t, item.Message, "retention hold active")
+	})
+
+	t.Run("past_7d_cap_distinguishes_forced_purge", func(t *testing.T) {
+		oldest := cutoff.Add(-8 * 24 * time.Hour)
+		item := messageExportHoldAttentionForProvider(ctx, stubMessageExportCursorProvider{
+			cur:        &store.MessageExportCursor{CreatedAt: oldest.Add(-time.Hour)},
+			oldest:     &oldest,
+			unexpCount: 11,
+		}, cutoff, "hub-1")
+		require.NotNil(t, item)
+		assert.Contains(t, item.Message, "7d max-hold cap exceeded; per-row forced purge active")
+	})
+
+	t.Run("state_read_error_raises_warning", func(t *testing.T) {
+		oldest := cutoff.Add(-8 * 24 * time.Hour)
+		item := messageExportHoldAttentionForProvider(ctx, stubMessageExportCursorProvider{
+			err:        errors.New("corrupt json"),
+			oldest:     &oldest,
+			unexpCount: 4,
+		}, cutoff, "hub-1")
+		require.NotNil(t, item)
+		assert.Equal(t, HealthAttentionWarning, item.Severity)
+		assert.Contains(t, item.Message, "state unreadable")
+		assert.Contains(t, item.Message, "forced purge active")
+	})
+
+	t.Run("held_under_1h_emits_nothing", func(t *testing.T) {
+		oldest := cutoff.Add(-30 * time.Minute)
+		item := messageExportHoldAttentionForProvider(ctx, stubMessageExportCursorProvider{
+			oldest:     &oldest,
+			unexpCount: 3,
+		}, cutoff, "hub-1")
+		assert.Nil(t, item)
+	})
+
+	t.Run("no_expired_unexported_rows_emits_nothing", func(t *testing.T) {
+		newest := cutoff.Add(10 * time.Minute)
+		item := messageExportHoldAttentionForProvider(ctx, stubMessageExportCursorProvider{
+			oldest: &newest,
+		}, cutoff, "hub-1")
+		assert.Nil(t, item)
+	})
+
+	t.Run("experiment_off_emits_nothing", func(t *testing.T) {
+		srv := &Server{}
+		assert.Nil(t, messageExportHoldAttention(ctx, srv, cutoff))
+	})
+}

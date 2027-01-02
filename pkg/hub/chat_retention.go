@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -259,6 +260,7 @@ func (s *Server) chatRetentionHandler() func(ctx context.Context) {
 			sw.attachments = as
 		}
 		s.mu.RUnlock()
+		wireMessageExportGuard(s, sw)
 		res, err := sw.RunTick(ctx, p)
 		if res.LastAppliedCutoff != nil {
 			s.noteChatRetentionCutoff(*res.LastAppliedCutoff, time.Now())
@@ -302,10 +304,13 @@ type chatRetentionBlobStore interface {
 // deletes the bytes of attachments a purge unlinked; when it is nil their
 // metadata rows are left for the attachment GC.
 type chatRetentionSweeper struct {
-	store       store.ChatRetentionStore
-	attachments chatRetentionBlobStore
-	now         func() time.Time
-	sleep       func(ctx context.Context, d time.Duration) error
+	store                store.ChatRetentionStore
+	attachments          chatRetentionBlobStore
+	now                  func() time.Time
+	sleep                func(ctx context.Context, d time.Duration) error
+	messageExportCursor  analyticsexport.MessageExportCursorProvider
+	messageExportEnabled func() bool
+	messageExportMaxHold time.Duration
 	// scanCap overrides chatRetentionFailedScanCap when positive (tests).
 	scanCap int
 }
@@ -445,6 +450,40 @@ func (sw *chatRetentionSweeper) sweepAndRecord(ctx context.Context, p chatRetent
 	}
 	hasWindow := !p.MainCutoff.IsZero()
 
+	// Apply the message_events analytics export cursor guard to both the
+	// deleted-conversation grace cutoff and the main retention cutoff so
+	// scheduled ticks and manual runs share the same protection.
+	graceDec := analyticsexport.ResolveMessageRetentionCutoff(
+		ctx,
+		sw.messageExportCursor,
+		sw.messageExportEnabled,
+		p.GraceCutoff,
+		false,
+		sw.messageExportMaxHold,
+		"chat-retention-deleted",
+		slog.Default(),
+	)
+	if !graceDec.Skip {
+		p.GraceCutoff = graceDec.EffectiveCutoff
+	}
+
+	var mainDec analyticsexport.MessageRetentionGuardDecision
+	if hasWindow {
+		mainDec = analyticsexport.ResolveMessageRetentionCutoff(
+			ctx,
+			sw.messageExportCursor,
+			sw.messageExportEnabled,
+			p.MainCutoff,
+			false,
+			sw.messageExportMaxHold,
+			"chat-retention",
+			slog.Default(),
+		)
+		if !mainDec.Skip {
+			p.MainCutoff = mainDec.EffectiveCutoff
+		}
+	}
+
 	// The deleted-conversation phase first, with at most half of the tick
 	// when the main walk follows: a long main backlog cannot hold back the
 	// purge of deleted conversations, nor a large deleted conversation the
@@ -454,14 +493,18 @@ func (sw *chatRetentionSweeper) sweepAndRecord(ctx context.Context, p chatRetent
 		deletedEnd = start.Add(budgetEnd.Sub(start) / 2)
 	}
 	pacer := &chatRetentionPacer{sw: sw, pause: cfg.Pause()}
-	tickErr := sw.walkDeleted(ctx, p, run, res, pacer, deletedEnd)
+	var tickErr error
+	if !graceDec.Skip {
+		tickErr = sw.walkDeleted(ctx, p, run, res, pacer, deletedEnd)
+		analyticsexport.LogForcedMessageRetentionPurge(slog.Default(), "chat-retention-deleted", res.Purged.DeletedConv, graceDec)
+	}
 
 	// A deleted-conversation failure does not hold back the main walk: it
 	// is recorded on the run, and the main walk still runs unless the
 	// tick's context is done.
 	var cursor store.ChatRetentionCursor
 	cursorDirty, mainRan := false, false
-	if ctx.Err() == nil && hasWindow {
+	if ctx.Err() == nil && hasWindow && !mainDec.Skip {
 		// The pause owed by the last purge of the deleted-conversation
 		// phase comes before the main walk's first chunk.
 		ok, err := pacer.wait(ctx, budgetEnd)
@@ -484,8 +527,9 @@ func (sw *chatRetentionSweeper) sweepAndRecord(ctx context.Context, p chatRetent
 				cursorDirty = true
 			}
 			tickErr = firstChatRetentionErr(tickErr, sw.walk(ctx, p, &cursor, run, res, budgetEnd, &cursorDirty))
+			analyticsexport.LogForcedMessageRetentionPurge(slog.Default(), "chat-retention", res.Purged.Main, mainDec)
 		}
-	} else if tickErr == nil && !res.DeletedDone {
+	} else if tickErr == nil && !res.DeletedDone && !graceDec.Skip && !mainDec.Skip {
 		res.BudgetExhausted = true
 	}
 

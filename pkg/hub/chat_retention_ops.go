@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/analyticsexport"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -99,18 +100,52 @@ func (sw *chatRetentionSweeper) Preview(ctx context.Context, p chatRetentionPoli
 	if !p.purges() {
 		return res, nil
 	}
+	graceDec := analyticsexport.ResolveMessageRetentionCutoff(
+		ctx,
+		sw.messageExportCursor,
+		sw.messageExportEnabled,
+		p.GraceCutoff,
+		true,
+		sw.messageExportMaxHold,
+		"chat-retention-preview-deleted",
+		slog.Default(),
+	)
+	if !graceDec.Skip {
+		p.GraceCutoff = graceDec.EffectiveCutoff
+	}
+	var mainDec analyticsexport.MessageRetentionGuardDecision
+	if !p.MainCutoff.IsZero() {
+		mainDec = analyticsexport.ResolveMessageRetentionCutoff(
+			ctx,
+			sw.messageExportCursor,
+			sw.messageExportEnabled,
+			p.MainCutoff,
+			true,
+			sw.messageExportMaxHold,
+			"chat-retention-preview",
+			slog.Default(),
+		)
+		if !mainDec.Skip {
+			p.MainCutoff = mainDec.EffectiveCutoff
+		}
+	}
+
 	pv := &chatRetentionPreview{sw: sw, p: p, res: &res, chunk: p.Config.ChunkSize,
 		convs: map[string]bool{}}
-	if err := pv.deleted(ctx); err != nil {
-		return res, err
+	if !graceDec.Skip {
+		if err := pv.deleted(ctx); err != nil {
+			return res, err
+		}
+		res.DeletedDone = true
 	}
-	res.DeletedDone = true
-	if !p.MainCutoff.IsZero() {
+	if !p.MainCutoff.IsZero() && !mainDec.Skip {
 		if err := pv.main(ctx); err != nil {
 			return res, err
 		}
+		res.MainDone = true
+	} else if p.MainCutoff.IsZero() {
+		res.MainDone = true
 	}
-	res.MainDone = true
 	return res, nil
 }
 
@@ -277,6 +312,7 @@ func (s *Server) runChatRetentionPreview(ctx context.Context, logger io.Writer, 
 		return nil, errors.New("chat retention preview: the chat retention store is not available (native chat is disabled or its store is unavailable)")
 	}
 	sw := newChatRetentionSweeper(st)
+	wireMessageExportGuard(s, sw)
 	start := sw.now()
 	p := chatRetentionPreviewPolicy(s.chatRetentionConfig(), days, start)
 	run := &store.ChatRetentionRun{
@@ -413,6 +449,7 @@ func (s *Server) runChatRetentionManual(ctx context.Context, logger io.Writer, a
 		sw.attachments = as
 	}
 	s.mu.RUnlock()
+	wireMessageExportGuard(s, sw)
 
 	start := sw.now()
 	// The policy is taken once the lock is held: the settings may have
