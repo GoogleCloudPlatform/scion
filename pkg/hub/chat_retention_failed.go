@@ -114,7 +114,7 @@ func (sw *chatRetentionSweeper) PurgeFailed(ctx context.Context, cutoff time.Tim
 		sw.messageExportCursor,
 		sw.messageExportEnabled,
 		cutoff,
-		start,
+		false,
 		sw.messageExportMaxHold,
 		"failed-message-retention",
 		slog.Default(),

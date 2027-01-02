@@ -334,17 +334,23 @@ func TestFailedPurge_MessageExportCursorGuard(t *testing.T) {
 	require.Len(t, h.st.msgs, 1)
 	assert.Equal(t, "unexported-mid", h.st.msgs[0].id)
 
-	// 3. Unexported row stalled >7d past expiry (even with nil cursor / missing storage) forces purge.
-	veryOldTS := cutoff.Add(-8 * 24 * time.Hour)
+	// 3. Per-row 7d cap: one row at 7d+1s past expiry and one row at 1s past expiry.
+	// Only the row >7d past expiry is purged; the row 1s past expiry keeps its 7d grace period.
+	veryOldTS := cutoff.Add(-7*24*time.Hour - time.Second)
+	recentlyExpiredTS := cutoff.Add(-time.Second)
+	h.st.msgs = nil
+	h.st.add("expired-over-7d", veryOldTS, "p1", store.MessageDispatchFailed)
+	h.st.add("expired-1s", recentlyExpiredTS, "p1", store.MessageDispatchFailed)
 	h.sw.messageExportCursor = stubMessageExportCursorProvider{
 		cur:        nil,
 		oldest:     &veryOldTS,
-		unexpCount: 1,
+		unexpCount: 2,
 	}
 	res, err = h.sw.PurgeFailed(context.Background(), cutoff, cfg)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), res.Total().Failed)
-	assert.Empty(t, h.st.msgs)
+	require.Len(t, h.st.msgs, 1)
+	assert.Equal(t, "expired-1s", h.st.msgs[0].id)
 }
 
 func TestChatRetention_MessageExportCursorGuard(t *testing.T) {
@@ -427,7 +433,7 @@ func TestMessageExportHoldAttention(t *testing.T) {
 	t.Run("held_over_1h_emits_warning_and_degrades", func(t *testing.T) {
 		oldest := cutoff.Add(-2 * time.Hour)
 		item := messageExportHoldAttentionForProvider(ctx, stubMessageExportCursorProvider{
-			cur:        nil, // also covers uninitialized cursor / missing storage
+			cur:        nil,
 			oldest:     &oldest,
 			unexpCount: 7,
 		}, cutoff, "hub-1")
@@ -435,7 +441,32 @@ func TestMessageExportHoldAttention(t *testing.T) {
 		assert.Equal(t, HealthAttentionWarning, item.Severity)
 		assert.Equal(t, HealthAttentionHubCheck, item.Kind)
 		assert.Equal(t, HealthSubjectHub, item.Subject.Type)
-		assert.Contains(t, item.Message, "7 expired message(s)")
+		assert.Contains(t, item.Message, "7 unexported message(s) older than the newest retention cutoff")
+		assert.Contains(t, item.Message, "retention hold active")
+	})
+
+	t.Run("past_7d_cap_distinguishes_forced_purge", func(t *testing.T) {
+		oldest := cutoff.Add(-8 * 24 * time.Hour)
+		item := messageExportHoldAttentionForProvider(ctx, stubMessageExportCursorProvider{
+			cur:        &store.MessageExportCursor{CreatedAt: oldest.Add(-time.Hour)},
+			oldest:     &oldest,
+			unexpCount: 11,
+		}, cutoff, "hub-1")
+		require.NotNil(t, item)
+		assert.Contains(t, item.Message, "7d max-hold cap exceeded; per-row forced purge active")
+	})
+
+	t.Run("state_read_error_raises_warning", func(t *testing.T) {
+		oldest := cutoff.Add(-8 * 24 * time.Hour)
+		item := messageExportHoldAttentionForProvider(ctx, stubMessageExportCursorProvider{
+			err:        errors.New("corrupt json"),
+			oldest:     &oldest,
+			unexpCount: 4,
+		}, cutoff, "hub-1")
+		require.NotNil(t, item)
+		assert.Equal(t, HealthAttentionWarning, item.Severity)
+		assert.Contains(t, item.Message, "state unreadable")
+		assert.Contains(t, item.Message, "forced purge active")
 	})
 
 	t.Run("held_under_1h_emits_nothing", func(t *testing.T) {

@@ -87,7 +87,7 @@ func TestResolveMessageRetentionCutoff_RealisticRetentionWindows(t *testing.T) {
 						unexpCount: 17,
 					},
 					func() bool { return true },
-					cutoff, now, DefaultMessageExportMaxHold, "chat-retention", logger,
+					cutoff, false, DefaultMessageExportMaxHold, "chat-retention", logger,
 				)
 				if dec.Skip || !dec.Held || dec.ForcedPurge || !dec.EffectiveCutoff.Equal(curTS) {
 					t.Fatalf("got %+v, want Held=true, Skip=false, ForcedPurge=false, EffectiveCutoff=%v", dec, curTS)
@@ -100,7 +100,7 @@ func TestResolveMessageRetentionCutoff_RealisticRetentionWindows(t *testing.T) {
 				}
 			})
 
-			t.Run("stalled_more_than_7d_past_expiry_forces_purge", func(t *testing.T) {
+			t.Run("stalled_more_than_7d_past_expiry_applies_per_row_cap", func(t *testing.T) {
 				var buf syncLogBuf
 				logger := slog.New(slog.NewJSONHandler(&buf, nil))
 				curTS := cutoff.Add(-9 * 24 * time.Hour)
@@ -113,10 +113,11 @@ func TestResolveMessageRetentionCutoff_RealisticRetentionWindows(t *testing.T) {
 						unexpCount: 42,
 					},
 					func() bool { return true },
-					cutoff, now, DefaultMessageExportMaxHold, "chat-retention", logger,
+					cutoff, false, DefaultMessageExportMaxHold, "chat-retention", logger,
 				)
-				if dec.Skip || dec.Held || !dec.ForcedPurge || !dec.EffectiveCutoff.Equal(cutoff) {
-					t.Fatalf("got %+v, want ForcedPurge=true, EffectiveCutoff=%v", dec, cutoff)
+				wantCap := cutoff.Add(-DefaultMessageExportMaxHold)
+				if dec.Skip || dec.Held || !dec.ForcedPurge || !dec.EffectiveCutoff.Equal(wantCap) {
+					t.Fatalf("got %+v, want ForcedPurge=true, EffectiveCutoff=%v", dec, wantCap)
 				}
 				if !strings.Contains(buf.String(), `"forced_purge_unexported":true`) || !strings.Contains(buf.String(), `"held_rows_approx":42`) {
 					t.Errorf("expected forced_purge_unexported WARN log, got: %s", buf.String())
@@ -126,7 +127,7 @@ func TestResolveMessageRetentionCutoff_RealisticRetentionWindows(t *testing.T) {
 			t.Run("idle_fully_exported_hub_neither_holds_nor_warns", func(t *testing.T) {
 				var buf syncLogBuf
 				logger := slog.New(slog.NewJSONHandler(&buf, nil))
-				curTS := cutoff.Add(-15 * 24 * time.Hour) // old cursor from quiet hub, but nothing unexported
+				curTS := cutoff.Add(-15 * 24 * time.Hour)
 				dec := ResolveMessageRetentionCutoff(
 					ctx,
 					stubMessageCursorProvider{
@@ -134,7 +135,7 @@ func TestResolveMessageRetentionCutoff_RealisticRetentionWindows(t *testing.T) {
 						oldest: nil,
 					},
 					func() bool { return true },
-					cutoff, now, DefaultMessageExportMaxHold, "chat-retention", logger,
+					cutoff, false, DefaultMessageExportMaxHold, "chat-retention", logger,
 				)
 				if dec.Skip || dec.Held || dec.ForcedPurge || !dec.EffectiveCutoff.Equal(cutoff) {
 					t.Fatalf("got %+v, want clean pass-through", dec)
@@ -147,10 +148,53 @@ func TestResolveMessageRetentionCutoff_RealisticRetentionWindows(t *testing.T) {
 	}
 }
 
+func TestResolveMessageRetentionCutoff_PerRowCapAndDryRunSilent(t *testing.T) {
+	ctx := context.Background()
+	cutoff := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+
+	// One row 7d+1s past expiry and one row 1s past expiry:
+	// EffectiveCutoff = max(cursor, cutoff - 7d) = cutoff - 7d, so only the first is purged.
+	rowOld := cutoff.Add(-DefaultMessageExportMaxHold - time.Second)
+	rowRecent := cutoff.Add(-time.Second)
+	curTS := cutoff.Add(-10 * 24 * time.Hour)
+
+	dec := ResolveMessageRetentionCutoff(
+		ctx,
+		stubMessageCursorProvider{
+			cur:        &store.MessageExportCursor{CreatedAt: curTS},
+			oldest:     &rowOld,
+			unexpCount: 2,
+		},
+		func() bool { return true },
+		cutoff, false, DefaultMessageExportMaxHold, "chat-retention", nil,
+	)
+	if !dec.ForcedPurge || !rowOld.Before(dec.EffectiveCutoff) || rowRecent.Before(dec.EffectiveCutoff) {
+		t.Fatalf("per-row cap failed: EffectiveCutoff=%v rowOld=%v rowRecent=%v", dec.EffectiveCutoff, rowOld, rowRecent)
+	}
+
+	// Preview (dryRun=true) must never emit forced-purge WARN logs.
+	var buf syncLogBuf
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	_ = ResolveMessageRetentionCutoff(
+		ctx,
+		stubMessageCursorProvider{
+			cur:        &store.MessageExportCursor{CreatedAt: curTS},
+			oldest:     &rowOld,
+			unexpCount: 2,
+		},
+		func() bool { return true },
+		cutoff, true, DefaultMessageExportMaxHold, "chat-retention-preview", logger,
+	)
+	if buf.String() != "" {
+		t.Errorf("dryRun=true emitted unexpected WARN log: %s", buf.String())
+	}
+}
+
 func TestResolveMessageRetentionCutoff_UninitializedCursorAndErrorBoundedBy7dCap(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
 	cutoff := now.Add(-30 * 24 * time.Hour)
+	wantCap := cutoff.Add(-DefaultMessageExportMaxHold)
 
 	t.Run("nil_cursor_within_7d_past_expiry_holds", func(t *testing.T) {
 		var buf syncLogBuf
@@ -160,7 +204,7 @@ func TestResolveMessageRetentionCutoff_UninitializedCursorAndErrorBoundedBy7dCap
 			ctx,
 			stubMessageCursorProvider{cur: nil, oldest: &oldest, unexpCount: 5},
 			func() bool { return true },
-			cutoff, now, DefaultMessageExportMaxHold, "failed-message-retention", logger,
+			cutoff, false, DefaultMessageExportMaxHold, "failed-message-retention", logger,
 		)
 		if !dec.Skip || !dec.Held || dec.ForcedPurge {
 			t.Fatalf("got %+v, want Skip=true, Held=true, ForcedPurge=false", dec)
@@ -170,7 +214,7 @@ func TestResolveMessageRetentionCutoff_UninitializedCursorAndErrorBoundedBy7dCap
 		}
 	})
 
-	t.Run("nil_cursor_over_7d_past_expiry_forces_purge", func(t *testing.T) {
+	t.Run("nil_cursor_over_7d_past_expiry_applies_per_row_cap", func(t *testing.T) {
 		var buf syncLogBuf
 		logger := slog.New(slog.NewJSONHandler(&buf, nil))
 		oldest := cutoff.Add(-8 * 24 * time.Hour)
@@ -178,17 +222,17 @@ func TestResolveMessageRetentionCutoff_UninitializedCursorAndErrorBoundedBy7dCap
 			ctx,
 			stubMessageCursorProvider{cur: nil, oldest: &oldest, unexpCount: 99},
 			func() bool { return true },
-			cutoff, now, DefaultMessageExportMaxHold, "chat-retention", logger,
+			cutoff, false, DefaultMessageExportMaxHold, "chat-retention", logger,
 		)
-		if dec.Skip || dec.Held || !dec.ForcedPurge || !dec.EffectiveCutoff.Equal(cutoff) {
-			t.Fatalf("got %+v, want ForcedPurge=true, EffectiveCutoff=%v", dec, cutoff)
+		if dec.Skip || dec.Held || !dec.ForcedPurge || !dec.EffectiveCutoff.Equal(wantCap) {
+			t.Fatalf("got %+v, want ForcedPurge=true, EffectiveCutoff=%v", dec, wantCap)
 		}
 		if !strings.Contains(buf.String(), `"forced_purge_unexported":true`) {
 			t.Errorf("expected forced_purge_unexported WARN, got: %s", buf.String())
 		}
 	})
 
-	t.Run("cursor_error_over_7d_past_expiry_forces_purge", func(t *testing.T) {
+	t.Run("cursor_error_over_7d_past_expiry_applies_per_row_cap", func(t *testing.T) {
 		var buf syncLogBuf
 		logger := slog.New(slog.NewJSONHandler(&buf, nil))
 		oldest := cutoff.Add(-8 * 24 * time.Hour)
@@ -196,10 +240,10 @@ func TestResolveMessageRetentionCutoff_UninitializedCursorAndErrorBoundedBy7dCap
 			ctx,
 			stubMessageCursorProvider{curErr: errors.New("db error"), oldest: &oldest, unexpCount: 12},
 			func() bool { return true },
-			cutoff, now, DefaultMessageExportMaxHold, "chat-retention", logger,
+			cutoff, false, DefaultMessageExportMaxHold, "chat-retention", logger,
 		)
-		if dec.Skip || dec.Held || !dec.ForcedPurge || !dec.EffectiveCutoff.Equal(cutoff) {
-			t.Fatalf("got %+v, want ForcedPurge=true, EffectiveCutoff=%v", dec, cutoff)
+		if dec.Skip || dec.Held || !dec.ForcedPurge || !dec.EffectiveCutoff.Equal(wantCap) {
+			t.Fatalf("got %+v, want ForcedPurge=true, EffectiveCutoff=%v", dec, wantCap)
 		}
 	})
 
@@ -208,7 +252,7 @@ func TestResolveMessageRetentionCutoff_UninitializedCursorAndErrorBoundedBy7dCap
 			ctx,
 			stubMessageCursorProvider{curErr: errors.New("boom")},
 			func() bool { return false },
-			cutoff, now, DefaultMessageExportMaxHold, "chat-retention", nil,
+			cutoff, false, DefaultMessageExportMaxHold, "chat-retention", nil,
 		)
 		if dec.Skip || dec.Held || dec.ForcedPurge || !dec.EffectiveCutoff.Equal(cutoff) {
 			t.Fatalf("got %+v, want clean pass-through", dec)

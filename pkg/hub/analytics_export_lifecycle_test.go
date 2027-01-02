@@ -268,3 +268,84 @@ func TestLifecycleAnalyticsExport_StorageUnavailableTrimsQueue(t *testing.T) {
 	}
 	assert.Equal(t, int64(2), overflowDropped, "storage-unavailable trim must record dropped_total{reason=overflow}")
 }
+
+func TestAnalyticsExport_MessageEventsProductionWiring(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+
+	localDir := t.TempDir()
+	localStor, err := storage.NewLocalStorage(storage.Config{Bucket: "test-bucket", LocalPath: localDir})
+	require.NoError(t, err)
+	srv.mu.Lock()
+	srv.hubID = "hub-p1a-wire"
+	srv.storage = localStor
+	srv.mu.Unlock()
+
+	setLifecycleExportExperimentsForTest(t, srv, false, true)
+
+	// 1. AnalyticsExporter() must register StreamMessageEvents.
+	exp := srv.AnalyticsExporter()
+	require.NotNil(t, exp)
+	rep := exp.RunTick(ctx, analyticsexport.DefaultConfig())
+	foundMsgStream := false
+	for _, sr := range rep.Streams {
+		if sr.Stream == analyticsexport.StreamMessageEvents {
+			foundMsgStream = true
+			break
+		}
+	}
+	assert.True(t, foundMsgStream, "AnalyticsExporter() must register message_events stream")
+
+	// 2. wireMessageExportGuard wires the real MessageEventsStream onto
+	// chatRetentionSweeper; when experiment is on, an unexported expired row
+	// is held, and when experiment is off, it is purged normally.
+	proj := &store.Project{ID: uuid.NewString(), Name: "p1a-proj", Slug: "p1a-proj"}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	now := time.Now().UTC()
+	cutoff := now.Add(-7 * 24 * time.Hour)
+	expiredTS := cutoff.Add(-2 * time.Hour) // 2h past expiry (<7d max-hold cap)
+
+	msgID := uuid.NewString()
+	require.NoError(t, st.CreateMessage(ctx, &store.Message{
+		ID:            msgID,
+		ProjectID:     proj.ID,
+		Sender:        "user:alice@example.com",
+		Recipient:     "agent:worker-1",
+		Msg:           "unexported failed msg",
+		Type:          "instruction",
+		DispatchState: store.MessageDispatchFailed,
+		CreatedAt:     expiredTS,
+	}))
+
+	// Put cursor behind expiredTS so the row is unexported.
+	msStore, ok := st.(store.MessageAnalyticsExportStore)
+	require.True(t, ok)
+	require.NoError(t, msStore.SaveMessageAnalyticsExportState(ctx, &store.MessageAnalyticsExportState{
+		Cursor: &store.MessageExportCursor{CreatedAt: expiredTS.Add(-time.Hour)},
+	}))
+
+	// Use the fake chat retention store on a real sweeper wired via wireMessageExportGuard.
+	h := newChatRetentionUnitHarness()
+	h.st.add(msgID, expiredTS, proj.ID, store.MessageDispatchFailed)
+	wireMessageExportGuard(srv, h.sw)
+	require.NotNil(t, h.sw.messageExportCursor, "wireMessageExportGuard must attach MessageEventsStream")
+
+	// Experiment ON: held back (0 purged).
+	res, err := h.sw.PurgeFailed(ctx, cutoff, chatRetentionTestConfig(nil))
+	require.NoError(t, err)
+	assert.Zero(t, res.Total().Failed, "experiment ON must hold unexported expired message")
+	assert.Len(t, h.st.msgs, 1)
+
+	// Doctor attention reports degraded warning for the >1h hold.
+	att := messageExportHoldAttention(ctx, srv, now)
+	require.NotNil(t, att, "doctor must report warning when unexported expired message is held >1h")
+	assert.Equal(t, HealthAttentionWarning, att.Severity)
+
+	// Experiment OFF: purges normally.
+	setLifecycleExportExperimentsForTest(t, srv, false, false)
+	res, err = h.sw.PurgeFailed(ctx, cutoff, chatRetentionTestConfig(nil))
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), res.Total().Failed, "experiment OFF must purge expired message normally")
+	assert.Empty(t, h.st.msgs)
+}

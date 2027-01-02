@@ -566,8 +566,33 @@ func messageExportHoldAttentionForProvider(
 	if provider == nil || activeCutoff.IsZero() {
 		return nil
 	}
-	oldest, err := provider.OldestUnexportedMessageCreatedAt(ctx)
-	if err != nil || oldest == nil || !oldest.UTC().Before(activeCutoff.UTC()) {
+	_, curErr := provider.MessageExportCursor(ctx)
+	oldest, oldestErr := provider.OldestUnexportedMessageCreatedAt(ctx)
+
+	if curErr != nil {
+		msg := "message_events analytics export state could not be read (retention guard active up to 7d max-hold cap)"
+		if oldestErr == nil && oldest != nil && oldest.UTC().Before(activeCutoff.UTC()) {
+			holdAge := activeCutoff.UTC().Sub(oldest.UTC())
+			heldRows, _ := provider.CountUnexportedMessagesBefore(ctx, activeCutoff.UTC())
+			if holdAge > analyticsexport.DefaultMessageExportMaxHold {
+				msg = fmt.Sprintf("message_events analytics export state unreadable and %d unexported message(s) older than the newest retention cutoff exceeded the 7d max-hold cap (oldest %s past cutoff; forced purge active)", heldRows, holdAge.Truncate(time.Minute))
+			} else {
+				msg = fmt.Sprintf("message_events analytics export state unreadable with %d unexported message(s) older than the newest retention cutoff (oldest %s past cutoff; retention hold active up to 7d cap)", heldRows, holdAge.Truncate(time.Minute))
+			}
+		}
+		return &HealthAttentionItem{
+			Severity: HealthAttentionWarning,
+			Kind:     HealthAttentionHubCheck,
+			Subject: HealthAttentionSubject{
+				Type: HealthSubjectHub,
+				ID:   instanceID,
+				Name: "analytics_export:message_events",
+			},
+			Message: msg,
+		}
+	}
+
+	if oldestErr != nil || oldest == nil || !oldest.UTC().Before(activeCutoff.UTC()) {
 		return nil
 	}
 	holdAge := activeCutoff.UTC().Sub(oldest.UTC())
@@ -575,6 +600,10 @@ func messageExportHoldAttentionForProvider(
 		return nil
 	}
 	heldRows, _ := provider.CountUnexportedMessagesBefore(ctx, activeCutoff.UTC())
+	stateDesc := "retention hold active up to 7d max-hold cap"
+	if holdAge > analyticsexport.DefaultMessageExportMaxHold {
+		stateDesc = "7d max-hold cap exceeded; per-row forced purge active"
+	}
 	return &HealthAttentionItem{
 		Severity: HealthAttentionWarning,
 		Kind:     HealthAttentionHubCheck,
@@ -583,7 +612,7 @@ func messageExportHoldAttentionForProvider(
 			ID:   instanceID,
 			Name: "analytics_export:message_events",
 		},
-		Message: fmt.Sprintf("message_events analytics export is holding %d expired message(s) past retention by %s (7d max-hold cap)", heldRows, holdAge.Truncate(time.Minute)),
+		Message: fmt.Sprintf("message_events analytics export has %d unexported message(s) older than the newest retention cutoff (oldest %s past cutoff; %s)", heldRows, holdAge.Truncate(time.Minute), stateDesc),
 	}
 }
 

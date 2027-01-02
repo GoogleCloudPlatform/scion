@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -41,11 +40,7 @@ const DefaultMessageExportMaxHold = 7 * 24 * time.Hour
 // of order or with an explicit CreatedAt behind the high-water cursor.
 const DefaultMessageLookbackWindow = 5 * time.Minute
 
-const (
-	messageLateCommitBucketSize = 5 * time.Minute
-	maxMessageOverlapPages      = 1000
-	maxTrackedLateCommitBuckets = 24 // 2 hours of 5m buckets
-)
+const maxMessageOverlapPages = 1000
 
 // MessageStreamOption configures a MessageEventsStream.
 type MessageStreamOption func(*MessageEventsStream)
@@ -194,9 +189,12 @@ func sanitizeUUIDStringPtr(in string, redacted *bool) *string {
 //
 // Forward paging always queries strictly after the durable (created, id) cursor
 // so seen rows in the 5-minute overlap lookback window can never stall forward
-// progress or end catch-up prematurely. When the forward pass returns fewer
-// than BatchSize rows, a separate keyset-paginated overlap pass scans
-// [cursor.CreatedAt - 5m, cursor.CreatedAt] for late-committed rows.
+// progress or end catch-up prematurely. After a restart or replica handoff,
+// the existing durable cursor is pinned in pendingOverlapAnchor so its 5-minute
+// overlap window is always scanned and never abandoned even if forward rows
+// fill BatchSize on the first tick. Late commits older than the 5-minute
+// overlap lookback bound are reconciled authoritatively via Hub-vs-BigQuery
+// source count checks rather than per-process heuristics.
 type MessageEventsStream struct {
 	store          store.MessageAnalyticsExportStore
 	hubID          string
@@ -205,12 +203,11 @@ type MessageEventsStream struct {
 	clock          func(context.Context) (time.Time, error)
 	logger         *slog.Logger
 
-	mu               sync.Mutex
-	hasSeenInProcess bool
-	seenLookback     map[string]time.Time
-	bucketExported   map[int64]int64
-	bucketChecked    map[int64]int64
-	lateCommitsTotal atomic.Int64
+	mu                   sync.Mutex
+	hasSeenInProcess     bool
+	pendingOverlapAnchor *store.MessageExportCursor
+	lastAckedCursor      *store.MessageExportCursor
+	seenLookback         map[string]time.Time
 }
 
 var (
@@ -228,8 +225,6 @@ func NewMessageEventsStream(st store.MessageAnalyticsExportStore, hubID string, 
 		lookbackWindow: DefaultMessageLookbackWindow,
 		logger:         slog.Default(),
 		seenLookback:   make(map[string]time.Time),
-		bucketExported: make(map[int64]int64),
-		bucketChecked:  make(map[int64]int64),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -242,12 +237,6 @@ func NewMessageEventsStream(st store.MessageAnalyticsExportStore, hubID string, 
 // Name implements Stream.
 func (s *MessageEventsStream) Name() string {
 	return StreamMessageEvents
-}
-
-// LateCommitsTotal returns the cumulative count of late-committed messages
-// detected in buckets older than the 5-minute overlap lookback window.
-func (s *MessageEventsStream) LateCommitsTotal() int64 {
-	return s.lateCommitsTotal.Load()
 }
 
 // LastExportAt implements LastExportTimeProvider.
@@ -281,35 +270,28 @@ func (s *MessageEventsStream) MessageExportCursor(ctx context.Context) (*store.M
 }
 
 // OldestUnexportedMessageCreatedAt implements MessageExportCursorProvider.
-// When no cursor has been persisted yet, it returns the oldest message in the
-// messages table so retention guards and health checks still enforce the 7d
-// max-hold bound even if storage or exporter setup is broken.
+// When no cursor has been persisted yet — or when the persisted state row
+// cannot be loaded/parsed — it falls back to querying with cursor = nil so
+// retention guards and health checks still enforce the 7d max-hold bound.
 func (s *MessageEventsStream) OldestUnexportedMessageCreatedAt(ctx context.Context) (*time.Time, error) {
 	if s.store == nil {
 		return nil, errors.New("message_events stream: store is nil")
 	}
-	st, err := s.store.GetMessageAnalyticsExportState(ctx)
-	if err != nil {
-		return nil, err
-	}
 	var cur *store.MessageExportCursor
-	if st != nil {
+	if st, err := s.store.GetMessageAnalyticsExportState(ctx); err == nil && st != nil {
 		cur = st.Cursor
 	}
 	return s.store.OldestUnexportedMessageCreatedAt(ctx, cur)
 }
 
 // CountUnexportedMessagesBefore implements MessageExportCursorProvider.
+// Falls back to cursor = nil if the persisted state row cannot be loaded/parsed.
 func (s *MessageEventsStream) CountUnexportedMessagesBefore(ctx context.Context, createdBefore time.Time) (int64, error) {
 	if s.store == nil {
 		return 0, errors.New("message_events stream: store is nil")
 	}
-	st, err := s.store.GetMessageAnalyticsExportState(ctx)
-	if err != nil {
-		return 0, err
-	}
 	var cur *store.MessageExportCursor
-	if st != nil {
+	if st, err := s.store.GetMessageAnalyticsExportState(ctx); err == nil && st != nil {
 		cur = st.Cursor
 	}
 	return s.store.CountUnexportedMessagesBefore(ctx, cur, createdBefore)
@@ -334,20 +316,28 @@ func (s *MessageEventsStream) NextBatch(ctx context.Context, now time.Time, cfg 
 				initNow = t.UTC()
 			}
 		}
+		initCur := &store.MessageExportCursor{CreatedAt: initNow}
 		if err := s.store.SaveMessageAnalyticsExportState(ctx, &store.MessageAnalyticsExportState{
-			Cursor: &store.MessageExportCursor{
-				CreatedAt: initNow,
-			},
+			Cursor:          initCur,
 			InitialCursorAt: &initNow,
 		}); err != nil {
 			return Batch{}, fmt.Errorf("initialize message export cursor: %w", err)
 		}
+		s.mu.Lock()
+		s.hasSeenInProcess = true
+		s.pendingOverlapAnchor = nil
+		s.lastAckedCursor = &store.MessageExportCursor{CreatedAt: initNow}
+		s.mu.Unlock()
 		s.logger.Info("analytics export: initialized message_events forward-only cursor",
 			"stream", StreamMessageEvents,
 			"cursor_ts", initNow.UTC().Format(time.RFC3339Nano),
 		)
 		return Batch{}, nil
 	}
+
+	// Detect external cursor movement (e.g. another replica held the singleton
+	// lock and advanced the cursor) or fresh process startup.
+	s.syncInProcessBaseline(st.Cursor)
 
 	createdBefore := now.UTC().Add(-cfg.LagWindow)
 
@@ -366,39 +356,53 @@ func (s *MessageEventsStream) NextBatch(ctx context.Context, now time.Time, cfg 
 	}
 
 	// Phase 2: separate keyset-paginated overlap lookback pass for late commits
-	// within [cursor.CreatedAt - 5m, cursor.CreatedAt]. Never runs on the
-	// initial ID-less DBNow() cursor (preserving strict forward-only start) and
-	// never runs when forwardRows already filled cfg.BatchSize (keeping catch-up
-	// mode intact).
-	ranOverlap := false
-	if st.Cursor.ID != "" && s.lookbackWindow > 0 && len(combined) < cfg.BatchSize {
+	// within [anchor.CreatedAt - 5m, anchor.CreatedAt].
+	//
+	// If a restart/external-takeover anchor is pending (pendingOverlapAnchor != nil),
+	// scan that pinned anchor's window so it is never abandoned even if forward
+	// rows moved st.Cursor >5m ahead on an earlier tick. Otherwise scan st.Cursor's
+	// window whenever st.Cursor.ID != "" and remaining batch space exists.
+	var clearedPendingAnchor bool
+	if s.lookbackWindow > 0 && len(combined) < cfg.BatchSize {
 		s.mu.Lock()
-		inProc := s.hasSeenInProcess
+		pendingAnchor := s.pendingOverlapAnchor
 		s.mu.Unlock()
-		shouldScanOverlap := inProc || st.LastOverlapCursorID != st.Cursor.ID
-		if shouldScanOverlap {
-			overlapRows, scanErr := s.scanOverlapWindow(ctx, st.Cursor, st.InitialCursorAt, createdBefore, cfg.BatchSize, cfg.BatchSize-len(combined), forwardIDs)
+
+		var overlapAnchor *store.MessageExportCursor
+		scanningPending := false
+		if pendingAnchor != nil && pendingAnchor.ID != "" {
+			overlapAnchor = pendingAnchor
+			scanningPending = true
+		} else if st.Cursor.ID != "" {
+			overlapAnchor = st.Cursor
+		}
+
+		if overlapAnchor != nil {
+			overlapRows, exhausted, scanErr := s.scanOverlapWindow(
+				ctx,
+				overlapAnchor,
+				st.InitialCursorAt,
+				createdBefore,
+				cfg.BatchSize,
+				cfg.BatchSize-len(combined),
+				forwardIDs,
+			)
 			if scanErr != nil {
 				return Batch{}, fmt.Errorf("scan message export overlap window: %w", scanErr)
 			}
 			combined = append(combined, overlapRows...)
-			ranOverlap = true
+			if scanningPending && exhausted {
+				clearedPendingAnchor = true
+			}
 		}
 	}
 
-	// Reconcile any aged 5-minute buckets older than the overlap window to
-	// detect and log rare late commits outside the 5m lookback.
-	reconcileRef := st.Cursor.CreatedAt.UTC()
-	if createdBefore.After(reconcileRef) {
-		reconcileRef = createdBefore
-	}
-	s.reconcileAgedBuckets(ctx, reconcileRef)
-
 	if len(combined) == 0 {
-		if ranOverlap && st.LastOverlapCursorID != st.Cursor.ID {
-			stCopy := *st
-			stCopy.LastOverlapCursorID = st.Cursor.ID
-			_ = s.store.SaveMessageAnalyticsExportState(ctx, &stCopy)
+		if clearedPendingAnchor {
+			s.mu.Lock()
+			s.pendingOverlapAnchor = nil
+			s.hasSeenInProcess = true
+			s.mu.Unlock()
 		}
 		return Batch{}, nil
 	}
@@ -428,58 +432,77 @@ func (s *MessageEventsStream) NextBatch(ctx context.Context, now time.Time, cfg 
 		}
 	}
 
-	lastOverlapID := st.LastOverlapCursorID
-	if ranOverlap || nextCursor.ID != st.Cursor.ID {
-		lastOverlapID = nextCursor.ID
-	}
-
 	initialCursorAt := st.InitialCursorAt
 	return Batch{
 		Rows: encoded,
 		Ack: func(ackCtx context.Context, res WriteResult) error {
 			writtenAt := res.WrittenAt.UTC()
 			if err := s.store.SaveMessageAnalyticsExportState(ackCtx, &store.MessageAnalyticsExportState{
-				Cursor:              nextCursor,
-				InitialCursorAt:     initialCursorAt,
-				LastExportAt:        &writtenAt,
-				LastObjectKey:       res.ObjectPath,
-				LastOverlapCursorID: lastOverlapID,
+				Cursor:          nextCursor,
+				InitialCursorAt: initialCursorAt,
+				LastExportAt:    &writtenAt,
+				LastObjectKey:   res.ObjectPath,
 			}); err != nil {
 				return err
 			}
-			s.recordExportedRows(combined, nextCursor.CreatedAt)
+			s.recordExportedRows(combined, nextCursor, clearedPendingAnchor)
 			return nil
 		},
 	}, nil
 }
 
-// scanOverlapWindow walks [cursor.CreatedAt - lookbackWindow, cursor.CreatedAt]
+// syncInProcessBaseline checks whether this stream instance is starting fresh
+// on an existing durable cursor or whether another replica advanced the durable
+// cursor externally, pinning pendingOverlapAnchor so the 5m overlap window is
+// always scanned.
+func (s *MessageEventsStream) syncInProcessBaseline(cur *store.MessageExportCursor) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	curTS := cur.CreatedAt.UTC()
+	if s.lastAckedCursor == nil {
+		s.lastAckedCursor = &store.MessageExportCursor{CreatedAt: curTS, ID: cur.ID}
+		if cur.ID != "" && s.pendingOverlapAnchor == nil {
+			s.pendingOverlapAnchor = &store.MessageExportCursor{CreatedAt: curTS, ID: cur.ID}
+		}
+		return
+	}
+
+	if !s.lastAckedCursor.CreatedAt.Equal(curTS) || s.lastAckedCursor.ID != cur.ID {
+		s.lastAckedCursor = &store.MessageExportCursor{CreatedAt: curTS, ID: cur.ID}
+		if cur.ID != "" {
+			s.pendingOverlapAnchor = &store.MessageExportCursor{CreatedAt: curTS, ID: cur.ID}
+		}
+	}
+}
+
+// scanOverlapWindow walks [anchor.CreatedAt - lookbackWindow, anchor.CreatedAt]
 // using its own keyset cursor so seen rows never stall progress or hide late
-// commits beyond page 1 of the window.
+// commits beyond page 1 of the window. Returns (unseenRows, exhausted, err).
 func (s *MessageEventsStream) scanOverlapWindow(
 	ctx context.Context,
-	cursor *store.MessageExportCursor,
+	anchor *store.MessageExportCursor,
 	initialCursorAt *time.Time,
 	createdBefore time.Time,
 	pageSize int,
 	remaining int,
 	forwardIDs map[string]struct{},
-) ([]*store.MessageExportRow, error) {
+) ([]*store.MessageExportRow, bool, error) {
 	if remaining <= 0 || pageSize <= 0 {
-		return nil, nil
+		return nil, false, nil
 	}
-	windowStart := cursor.CreatedAt.UTC().Add(-s.lookbackWindow)
+	windowStart := anchor.CreatedAt.UTC().Add(-s.lookbackWindow)
 	strictAfterFloor := false
 	if initialCursorAt != nil && windowStart.Before(initialCursorAt.UTC()) {
 		windowStart = initialCursorAt.UTC()
 		strictAfterFloor = true
 	}
-	windowEnd := cursor.CreatedAt.UTC()
+	windowEnd := anchor.CreatedAt.UTC()
 	if createdBefore.Before(windowEnd) {
 		windowEnd = createdBefore.UTC()
 	}
 	if windowEnd.Before(windowStart) {
-		return nil, nil
+		return nil, true, nil
 	}
 
 	scanAfter := &store.MessageExportCursor{CreatedAt: windowStart.Add(-time.Nanosecond)}
@@ -487,22 +510,24 @@ func (s *MessageEventsStream) scanOverlapWindow(
 		scanAfter = &store.MessageExportCursor{CreatedAt: windowStart}
 	}
 	var unseen []*store.MessageExportRow
-	for page := 0; page < maxMessageOverlapPages && len(unseen) < remaining; page++ {
+	exhausted := false
+	for page := 0; page < maxMessageOverlapPages; page++ {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		}
 		rows, err := s.store.ListMessagesForExport(ctx, scanAfter, windowEnd, pageSize)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if len(rows) == 0 {
+			exhausted = true
 			break
 		}
+		hitLimit := false
 		s.mu.Lock()
 		for _, r := range rows {
-			// Stop if we passed the high-water cursor (rows after cursor belong
-			// to the forward pass, not the overlap window).
-			if messageCursorAfter(r.CreatedAt.UTC(), r.ID, cursor) {
+			// Skip rows past anchor (they belong to forward paging).
+			if messageCursorAfter(r.CreatedAt.UTC(), r.ID, anchor) {
 				continue
 			}
 			if _, inFwd := forwardIDs[r.ID]; inFwd {
@@ -513,17 +538,22 @@ func (s *MessageEventsStream) scanOverlapWindow(
 			}
 			unseen = append(unseen, r)
 			if len(unseen) >= remaining {
+				hitLimit = true
 				break
 			}
 		}
 		s.mu.Unlock()
+		if hitLimit {
+			break
+		}
 		last := rows[len(rows)-1]
 		scanAfter = &store.MessageExportCursor{CreatedAt: last.CreatedAt.UTC(), ID: last.ID}
 		if len(rows) < pageSize {
+			exhausted = true
 			break
 		}
 	}
-	return unseen, nil
+	return unseen, exhausted, nil
 }
 
 func messageCursorAfter(ts time.Time, id string, cur *store.MessageExportCursor) bool {
@@ -540,96 +570,35 @@ func messageCursorAfter(ts time.Time, id string, cur *store.MessageExportCursor)
 	return false
 }
 
-func (s *MessageEventsStream) recordExportedRows(rows []*store.MessageExportRow, highWater time.Time) {
+func (s *MessageEventsStream) recordExportedRows(rows []*store.MessageExportRow, nextCursor *store.MessageExportCursor, clearedPendingAnchor bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hasSeenInProcess = true
+	if clearedPendingAnchor {
+		s.pendingOverlapAnchor = nil
+		s.hasSeenInProcess = true
+	} else if s.pendingOverlapAnchor == nil {
+		s.hasSeenInProcess = true
+	}
+	s.lastAckedCursor = &store.MessageExportCursor{
+		CreatedAt: nextCursor.CreatedAt.UTC(),
+		ID:        nextCursor.ID,
+	}
 	if s.seenLookback == nil {
 		s.seenLookback = make(map[string]time.Time)
 	}
-	if s.bucketExported == nil {
-		s.bucketExported = make(map[int64]int64)
-	}
 	for _, r := range rows {
-		ts := r.CreatedAt.UTC()
-		if _, already := s.seenLookback[r.ID]; !already {
-			bKey := ts.Truncate(messageLateCommitBucketSize).Unix()
-			s.bucketExported[bKey]++
-		}
-		s.seenLookback[r.ID] = ts
+		s.seenLookback[r.ID] = r.CreatedAt.UTC()
 	}
-	evictBefore := highWater.UTC().Add(-s.lookbackWindow - time.Minute)
+	highWater := nextCursor.CreatedAt.UTC()
+	evictBefore := highWater.Add(-s.lookbackWindow - time.Minute)
+	if s.pendingOverlapAnchor != nil {
+		if anchorFloor := s.pendingOverlapAnchor.CreatedAt.UTC().Add(-s.lookbackWindow - time.Minute); anchorFloor.Before(evictBefore) {
+			evictBefore = anchorFloor
+		}
+	}
 	for id, ts := range s.seenLookback {
 		if ts.Before(evictBefore) {
 			delete(s.seenLookback, id)
-		}
-	}
-	// Keep at most maxTrackedLateCommitBuckets recent 5m buckets.
-	cutoffBucket := highWater.UTC().Add(-time.Duration(maxTrackedLateCommitBuckets) * messageLateCommitBucketSize).Truncate(messageLateCommitBucketSize).Unix()
-	for bKey := range s.bucketExported {
-		if bKey < cutoffBucket {
-			delete(s.bucketExported, bKey)
-			delete(s.bucketChecked, bKey)
-		}
-	}
-}
-
-// reconcileAgedBuckets checks 5-minute buckets that have aged older than the
-// overlap lookback window against the DB row count for that bucket. Any
-// excess rows represent late commits older than the lookback window, which are
-// counted and logged via structured WARN.
-func (s *MessageEventsStream) reconcileAgedBuckets(ctx context.Context, refTS time.Time) {
-	if s.lookbackWindow <= 0 {
-		return
-	}
-	agedCutoff := refTS.UTC().Add(-s.lookbackWindow)
-
-	type bucketCheck struct {
-		key      int64
-		start    time.Time
-		end      time.Time
-		expected int64
-		reported int64
-	}
-	var toCheck []bucketCheck
-	s.mu.Lock()
-	for bKey, expCount := range s.bucketExported {
-		bStart := time.Unix(bKey, 0).UTC()
-		bEnd := bStart.Add(messageLateCommitBucketSize)
-		if !bEnd.After(agedCutoff) {
-			toCheck = append(toCheck, bucketCheck{
-				key:      bKey,
-				start:    bStart,
-				end:      bEnd,
-				expected: expCount,
-				reported: s.bucketChecked[bKey],
-			})
-		}
-	}
-	s.mu.Unlock()
-
-	for _, bc := range toCheck {
-		dbCount, err := s.store.CountMessagesCreatedInWindow(ctx, bc.start, bc.end)
-		if err != nil {
-			continue
-		}
-		excess := dbCount - bc.expected
-		if excess > bc.reported {
-			delta := excess - bc.reported
-			total := s.lateCommitsTotal.Add(delta)
-			s.mu.Lock()
-			if s.bucketChecked == nil {
-				s.bucketChecked = make(map[int64]int64)
-			}
-			s.bucketChecked[bc.key] = excess
-			s.mu.Unlock()
-			s.logger.Warn("analytics export: detected late-committed messages older than lookback window",
-				"stream", StreamMessageEvents,
-				"bucket_start", bc.start.UTC().Format(time.RFC3339),
-				"bucket_end", bc.end.UTC().Format(time.RFC3339),
-				"late_commits", delta,
-				"late_commits_total", total,
-			)
 		}
 	}
 }

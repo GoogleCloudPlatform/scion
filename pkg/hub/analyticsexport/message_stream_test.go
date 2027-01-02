@@ -21,6 +21,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -531,66 +532,125 @@ func TestMessageEventsStream_WindowLargerThanBatchSizeAndLateCommitBeyondPage1(t
 	}
 }
 
-func TestMessageEventsStream_LateCommitOlderThanLookbackWindowLoggedAndCounted(t *testing.T) {
+func TestMessageEventsStream_RestartOverlapWithLongForwardGap(t *testing.T) {
+	for _, batchSize := range []int{10, 1} {
+		t.Run(fmt.Sprintf("batch_%d", batchSize), func(t *testing.T) {
+			ctx := context.Background()
+			client := enttest.NewClient(t)
+			cs := entadapter.NewCompositeStore(client)
+
+			projID := uuid.New()
+			t0 := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+			cTS := t0.Add(10 * time.Minute)
+			cfg := DefaultConfig()
+			cfg.BatchSize = batchSize
+			cfg.LagWindow = 2 * time.Minute
+
+			// Stream 1 initializes at t0 and exports row at cTS.
+			s1 := NewMessageEventsStream(cs, "f457dad9e8e4", WithMessageClock(func(context.Context) (time.Time, error) { return t0, nil }))
+			_, _ = s1.NextBatch(ctx, t0, cfg)
+
+			cID := uuid.New()
+			if _, err := client.Message.Create().SetID(cID).SetProjectID(projID).
+				SetSender("user:a@example.com").SetRecipient("agent:b").SetMsg("c").SetCreated(cTS).Save(ctx); err != nil {
+				t.Fatalf("seed c: %v", err)
+			}
+			b, err := s1.NextBatch(ctx, cTS.Add(3*time.Minute), cfg)
+			if err != nil || len(b.Rows) != 1 {
+				t.Fatalf("s1 export = (%d, %v), want (1, nil)", len(b.Rows), err)
+			}
+			if err := b.Ack(ctx, WriteResult{ObjectPath: "obj/c", WrittenAt: cTS.Add(3 * time.Minute)}); err != nil {
+				t.Fatalf("s1 ack: %v", err)
+			}
+
+			// Commit a late row at c - 1m AND a forward row >5m ahead at c + 8m.
+			lateID := uuid.New()
+			if _, err := client.Message.Create().SetID(lateID).SetProjectID(projID).
+				SetSender("user:late@example.com").SetRecipient("agent:b").SetMsg("late").SetCreated(cTS.Add(-1 * time.Minute)).Save(ctx); err != nil {
+				t.Fatalf("seed late: %v", err)
+			}
+			fwdID := uuid.New()
+			if _, err := client.Message.Create().SetID(fwdID).SetProjectID(projID).
+				SetSender("user:fwd@example.com").SetRecipient("agent:b").SetMsg("fwd").SetCreated(cTS.Add(8 * time.Minute)).Save(ctx); err != nil {
+				t.Fatalf("seed fwd: %v", err)
+			}
+
+			// Restart: construct a fresh stream instance and run ticks until drained.
+			s2 := NewMessageEventsStream(cs, "f457dad9e8e4")
+			seen := make(map[string]bool)
+			now := cTS.Add(11 * time.Minute)
+			for tick := 0; tick < 5; tick++ {
+				bt, err := s2.NextBatch(ctx, now, cfg)
+				if err != nil {
+					t.Fatalf("s2 tick %d: %v", tick, err)
+				}
+				for _, raw := range bt.Rows {
+					var rec telemetrycontract.MessageExportRecordV1
+					if err := json.Unmarshal(raw, &rec); err != nil {
+						t.Fatalf("unmarshal: %v", err)
+					}
+					seen[rec.MessageID] = true
+				}
+				if bt.Ack != nil {
+					if err := bt.Ack(ctx, WriteResult{ObjectPath: "obj/r", WrittenAt: now}); err != nil {
+						t.Fatalf("s2 ack %d: %v", tick, err)
+					}
+				}
+				if len(bt.Rows) == 0 {
+					break
+				}
+			}
+			if !seen[lateID.String()] {
+				t.Fatalf("restart missed late row %s within 5m lookback (seen=%v)", lateID, seen)
+			}
+			if !seen[fwdID.String()] {
+				t.Fatalf("restart missed forward row %s (seen=%v)", fwdID, seen)
+			}
+		})
+	}
+}
+
+func TestMessageEventsStream_CorruptStateRowStillEnforces7dCap(t *testing.T) {
 	ctx := context.Background()
 	client := enttest.NewClient(t)
 	cs := entadapter.NewCompositeStore(client)
 
 	projID := uuid.New()
-	t0 := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	now := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	cutoff := now.Add(-30 * 24 * time.Hour)
 
-	var logBuf syncLogBuf
-	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	s := NewMessageEventsStream(cs, "f457dad9e8e4",
-		WithMessageClock(func(context.Context) (time.Time, error) { return t0, nil }),
-		WithMessageLogger(logger),
-	)
-	cfg := DefaultConfig()
-	cfg.LagWindow = 2 * time.Minute
-
-	// Initialize at t0.
-	_, _ = s.NextBatch(ctx, t0, cfg)
-
-	// Export one message in bucket [10:00, 10:05).
+	// Seed an unexported message 8 days past cutoff (>7d max-hold cap).
+	expiredOld := cutoff.Add(-8 * 24 * time.Hour)
 	if _, err := client.Message.Create().
 		SetID(uuid.New()).
 		SetProjectID(projID).
 		SetSender("user:a@example.com").
 		SetRecipient("agent:b").
-		SetMsg("in-bucket").
-		SetCreated(t0.Add(1 * time.Minute)).
+		SetMsg("old").
+		SetCreated(expiredOld).
 		Save(ctx); err != nil {
-		t.Fatalf("seed msg1: %v", err)
-	}
-	b, err := s.NextBatch(ctx, t0.Add(4*time.Minute), cfg)
-	if err != nil || len(b.Rows) != 1 {
-		t.Fatalf("first export = (%d, %v), want (1, nil)", len(b.Rows), err)
-	}
-	if err := b.Ack(ctx, WriteResult{ObjectPath: "obj/1", WrittenAt: t0.Add(4 * time.Minute)}); err != nil {
-		t.Fatalf("ack1: %v", err)
+		t.Fatalf("seed expired message: %v", err)
 	}
 
-	// Now inject a late-committed message backdated into [10:00, 10:05) after
-	// time has moved past 10:15 (well older than the 5m overlap lookback).
-	if _, err := client.Message.Create().
-		SetID(uuid.New()).
-		SetProjectID(projID).
-		SetSender("user:late@example.com").
-		SetRecipient("agent:b").
-		SetMsg("late beyond lookback").
-		SetCreated(t0.Add(2 * time.Minute)).
-		Save(ctx); err != nil {
-		t.Fatalf("seed late msg: %v", err)
+	// Write a corrupt/unparseable analytics_export_message_events_state row.
+	drv := client.Driver()
+	var sqlRes sql.Result
+	insertSQL := `INSERT INTO hub_settings (id, section, value, revision, updated_by, origin, create_time, update_time) VALUES (?, ?, ?, 1, 'seed', 'seeded', ?, ?)`
+	if drv.Dialect() == dialect.Postgres {
+		insertSQL = `INSERT INTO hub_settings (id, section, value, revision, updated_by, origin, create_time, update_time) VALUES ($1, $2, CAST($3 AS jsonb), 1, 'seed', 'seeded', $4, $5)`
+	}
+	if err := drv.Exec(ctx, insertSQL, []any{uuid.New(), store.MessageAnalyticsExportStateSection, `{"cursor":"bad"}`, now, now}, &sqlRes); err != nil {
+		t.Fatalf("insert corrupt hub_settings: %v", err)
 	}
 
-	// Run a tick at 10:20; reconciliation must detect, count, and WARN on the late commit.
-	if _, err := s.NextBatch(ctx, t0.Add(20*time.Minute), cfg); err != nil {
-		t.Fatalf("reconcile NextBatch: %v", err)
+	stream := NewMessageEventsStream(cs, "f457dad9e8e4")
+	// MessageExportCursor errors on corrupt JSON, but OldestUnexportedMessageCreatedAt falls back to cursor=nil.
+	if _, err := stream.MessageExportCursor(ctx); err == nil {
+		t.Fatal("expected error reading corrupt state row")
 	}
-	if got := s.LateCommitsTotal(); got != 1 {
-		t.Fatalf("LateCommitsTotal() = %d, want 1", got)
-	}
-	if !strings.Contains(logBuf.String(), "detected late-committed messages older than lookback window") {
-		t.Errorf("expected structured WARN log for late commit, got: %s", logBuf.String())
+	dec := ResolveMessageRetentionCutoff(ctx, stream, func() bool { return true }, cutoff, false, DefaultMessageExportMaxHold, "chat-retention", nil)
+	wantCap := cutoff.Add(-DefaultMessageExportMaxHold)
+	if dec.Skip || dec.Held || !dec.ForcedPurge || !dec.EffectiveCutoff.Equal(wantCap) {
+		t.Fatalf("corrupt state row must enforce 7d cap: got %+v, want ForcedPurge=true EffectiveCutoff=%v", dec, wantCap)
 	}
 }

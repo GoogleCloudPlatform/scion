@@ -363,20 +363,6 @@ func (s *MessageStore) CountUnexportedMessagesBefore(ctx context.Context, after 
 	return int64(n), nil
 }
 
-// CountMessagesCreatedInWindow implements store.MessageAnalyticsExportStore.
-func (s *MessageStore) CountMessagesCreatedInWindow(ctx context.Context, startInclusive, endExclusive time.Time) (int64, error) {
-	n, err := s.client.Message.Query().
-		Where(
-			message.CreatedGTE(startInclusive.UTC()),
-			message.CreatedLT(endExclusive.UTC()),
-		).
-		Count(ctx)
-	if err != nil {
-		return 0, mapError(err)
-	}
-	return int64(n), nil
-}
-
 func applyMessageAfterCursor(q *ent.MessageQuery, after *store.MessageExportCursor) *ent.MessageQuery {
 	if after == nil {
 		return q

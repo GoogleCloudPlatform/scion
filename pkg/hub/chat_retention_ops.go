@@ -100,13 +100,12 @@ func (sw *chatRetentionSweeper) Preview(ctx context.Context, p chatRetentionPoli
 	if !p.purges() {
 		return res, nil
 	}
-	start := sw.now()
 	graceDec := analyticsexport.ResolveMessageRetentionCutoff(
 		ctx,
 		sw.messageExportCursor,
 		sw.messageExportEnabled,
 		p.GraceCutoff,
-		start,
+		true,
 		sw.messageExportMaxHold,
 		"chat-retention-preview-deleted",
 		slog.Default(),
@@ -121,7 +120,7 @@ func (sw *chatRetentionSweeper) Preview(ctx context.Context, p chatRetentionPoli
 			sw.messageExportCursor,
 			sw.messageExportEnabled,
 			p.MainCutoff,
-			start,
+			true,
 			sw.messageExportMaxHold,
 			"chat-retention-preview",
 			slog.Default(),

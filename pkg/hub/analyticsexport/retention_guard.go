@@ -46,10 +46,10 @@ type MessageRetentionGuardDecision struct {
 // ResolveMessageRetentionCutoff applies the MessageExportCursor guard to a
 // message retention sweep's requestedCutoff when analytics export is enabled.
 //
-// Hold age is measured as how long expired unexported data has been held past
-// expiry (requestedCutoff - oldestUnexportedCreatedAt), NOT now - cursorTS, so
-// valid retention windows of 7d, 30d, 90d, etc. all receive the full 7-day
-// max-hold grace period and idle fully-exported hubs emit zero warnings.
+// Hold age is measured as how long the oldest unexported row has been past
+// requestedCutoff (requestedCutoff - oldestUnexportedCreatedAt), so every row
+// across 7d, 30d, 90d, etc. retention windows receives up to maxHold (default
+// 7d) of export protection and idle fully-exported hubs emit zero warnings.
 //
 // Semantics:
 //   - When provider is nil or enabledFn returns false, returns
@@ -57,20 +57,21 @@ type MessageRetentionGuardDecision struct {
 //   - When there are no unexported rows older than requestedCutoff (idle or
 //     caught-up hub), returns EffectiveCutoff = requestedCutoff with Held=false,
 //     Skip=false, and emits no WARN log.
-//   - When expired unexported rows exist and holdAge <= maxHold (default 7d):
+//   - When unexported rows older than requestedCutoff exist and holdAge <= maxHold:
 //     clamps EffectiveCutoff to cursor.CreatedAt (or sets Skip=true if cursor
-//     is nil/unavailable) and emits a structured WARN with hold_age_sec and
-//     held_rows_approx.
-//   - When expired unexported rows exist and holdAge > maxHold (including when
-//     cursor is nil because storage/exporter is misconfigured): DB hygiene
-//     takes precedence, returning EffectiveCutoff = requestedCutoff with
-//     ForcedPurge=true and logging a structured WARN.
+//     is nil/unavailable) and emits a structured WARN (unless dryRun is true).
+//   - When unexported rows older than requestedCutoff exist and holdAge > maxHold
+//     (including when cursor is nil or state-read errored): per-row 7d cap
+//     applies, setting EffectiveCutoff = max(cursor, requestedCutoff - maxHold)
+//     so rows past maxHold are purged while more recently expired rows still
+//     receive their full maxHold grace period. Emits a structured WARN unless
+//     dryRun is true.
 func ResolveMessageRetentionCutoff(
 	ctx context.Context,
 	provider MessageExportCursorProvider,
 	enabledFn func() bool,
 	requestedCutoff time.Time,
-	_ time.Time,
+	dryRun bool,
 	maxHold time.Duration,
 	sweeperName string,
 	logger *slog.Logger,
@@ -103,12 +104,14 @@ func ResolveMessageRetentionCutoff(
 
 	oldest, oldestErr := provider.OldestUnexportedMessageCreatedAt(ctx)
 	if oldestErr != nil {
-		logger.Warn("analytics export: message retention held back (failed to inspect unexported messages)",
-			"stream", StreamMessageEvents,
-			"sweeper", sweeperName,
-			"error", oldestErr,
-			"max_hold_cap_sec", int64(maxHold.Seconds()),
-		)
+		if !dryRun {
+			logger.Warn("analytics export: message retention held back (failed to inspect unexported messages)",
+				"stream", StreamMessageEvents,
+				"sweeper", sweeperName,
+				"error", oldestErr,
+				"max_hold_cap_sec", int64(maxHold.Seconds()),
+			)
+		}
 		return MessageRetentionGuardDecision{
 			Held:     true,
 			Skip:     true,
@@ -136,22 +139,32 @@ func ResolveMessageRetentionCutoff(
 	}
 
 	if holdAge > maxHold {
-		attrs := []any{
-			"stream", StreamMessageEvents,
-			"sweeper", sweeperName,
-			"forced_purge_unexported", true,
-			"hold_age_sec", int64(holdAge.Seconds()),
-			"held_rows_approx", heldRows,
-			"cursor_ts", cursorTSAttr,
-			"requested_cutoff", reqTS.Format(time.RFC3339Nano),
-			"max_hold_cap_sec", int64(maxHold.Seconds()),
+		// Per-row 7d cap: purge rows older than max(cursor, requestedCutoff - maxHold)
+		// while preserving the full maxHold grace period for more recently expired rows.
+		capCutoff := reqTS.Add(-maxHold)
+		eff := capCutoff
+		if cursorTSPtr != nil && cursorTSPtr.After(capCutoff) {
+			eff = *cursorTSPtr
 		}
-		if curErr != nil {
-			attrs = append(attrs, "error", curErr)
+		if !dryRun {
+			attrs := []any{
+				"stream", StreamMessageEvents,
+				"sweeper", sweeperName,
+				"forced_purge_unexported", true,
+				"hold_age_sec", int64(holdAge.Seconds()),
+				"held_rows_approx", heldRows,
+				"cursor_ts", cursorTSAttr,
+				"requested_cutoff", reqTS.Format(time.RFC3339Nano),
+				"effective_cutoff", eff.UTC().Format(time.RFC3339Nano),
+				"max_hold_cap_sec", int64(maxHold.Seconds()),
+			}
+			if curErr != nil {
+				attrs = append(attrs, "error", curErr)
+			}
+			logger.Warn("analytics export: unexported messages older than retention cutoff exceeded max-hold cap; applying per-row cap cutoff", attrs...)
 		}
-		logger.Warn("analytics export: message retention max-hold cap exceeded; proceeding with forced purge", attrs...)
 		return MessageRetentionGuardDecision{
-			EffectiveCutoff: requestedCutoff,
+			EffectiveCutoff: eff,
 			ForcedPurge:     true,
 			HoldAge:         holdAge,
 			HeldRowsApprox:  heldRows,
@@ -162,19 +175,21 @@ func ResolveMessageRetentionCutoff(
 	// Within the 7d max-hold cap: if cursor is missing or errored, fail closed (skip);
 	// otherwise clamp effectiveCutoff to cursor.CreatedAt.
 	if curErr != nil || cursorTSPtr == nil {
-		attrs := []any{
-			"stream", StreamMessageEvents,
-			"sweeper", sweeperName,
-			"hold_age_sec", int64(holdAge.Seconds()),
-			"held_rows_approx", heldRows,
-			"cursor_ts", cursorTSAttr,
-			"requested_cutoff", reqTS.Format(time.RFC3339Nano),
-			"max_hold_cap_sec", int64(maxHold.Seconds()),
+		if !dryRun {
+			attrs := []any{
+				"stream", StreamMessageEvents,
+				"sweeper", sweeperName,
+				"hold_age_sec", int64(holdAge.Seconds()),
+				"held_rows_approx", heldRows,
+				"cursor_ts", cursorTSAttr,
+				"requested_cutoff", reqTS.Format(time.RFC3339Nano),
+				"max_hold_cap_sec", int64(maxHold.Seconds()),
+			}
+			if curErr != nil {
+				attrs = append(attrs, "error", curErr)
+			}
+			logger.Warn("analytics export: holding retention for unexported messages older than retention cutoff (cursor unavailable)", attrs...)
 		}
-		if curErr != nil {
-			attrs = append(attrs, "error", curErr)
-		}
-		logger.Warn("analytics export: message retention held back (cursor unavailable)", attrs...)
 		return MessageRetentionGuardDecision{
 			Held:           true,
 			Skip:           true,
@@ -183,15 +198,17 @@ func ResolveMessageRetentionCutoff(
 		}
 	}
 
-	logger.Warn("analytics export: message retention clamped to message_events export cursor",
-		"stream", StreamMessageEvents,
-		"sweeper", sweeperName,
-		"hold_age_sec", int64(holdAge.Seconds()),
-		"held_rows_approx", heldRows,
-		"cursor_ts", cursorTSAttr,
-		"requested_cutoff", reqTS.Format(time.RFC3339Nano),
-		"max_hold_cap_sec", int64(maxHold.Seconds()),
-	)
+	if !dryRun {
+		logger.Warn("analytics export: clamping retention cutoff to message_events export cursor for unexported messages older than retention cutoff",
+			"stream", StreamMessageEvents,
+			"sweeper", sweeperName,
+			"hold_age_sec", int64(holdAge.Seconds()),
+			"held_rows_approx", heldRows,
+			"cursor_ts", cursorTSAttr,
+			"requested_cutoff", reqTS.Format(time.RFC3339Nano),
+			"max_hold_cap_sec", int64(maxHold.Seconds()),
+		)
+	}
 	return MessageRetentionGuardDecision{
 		EffectiveCutoff: *cursorTSPtr,
 		Held:            true,
