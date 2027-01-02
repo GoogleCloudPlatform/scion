@@ -482,6 +482,7 @@ func TestDeliverVerified_RetryOnIdleAndBusyNoRetry(t *testing.T) {
 	t.Run("busy target returns delivered verified=false verify=busy without retry", func(t *testing.T) {
 		_ = os.Remove(eventsPath)
 		runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1990}
+		sleepCalls := 0
 		res := DeliverVerified(context.Background(), VerifiedSpec{
 			ReadyStrategy: state.ReadyStrategyHook,
 			ReadySettle:   100 * time.Millisecond,
@@ -489,7 +490,7 @@ func TestDeliverVerified_RetryOnIdleAndBusyNoRetry(t *testing.T) {
 			SubmitKeys:    []string{"Enter"},
 			Verify:        state.DeliveryVerifyHook,
 			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
-			VerifyTimeout: 200 * time.Millisecond,
+			VerifyTimeout: 10 * time.Second,
 			Retries:       1,
 		}, "busy-msg", VerifiedOptions{
 			Runner:              runner,
@@ -501,15 +502,143 @@ func TestDeliverVerified_RetryOnIdleAndBusyNoRetry(t *testing.T) {
 			IsBusy:              func() bool { return true },
 			Now:                 func() time.Time { return curTime },
 			Sleep: func(_ context.Context, d time.Duration) bool {
+				sleepCalls++
 				curTime = curTime.Add(d)
 				return true
 			},
 		})
-		if res.Outcome != OutcomeDelivered || res.Verified || res.Verify != "busy" || res.Attempts != 1 {
-			t.Fatalf("got %+v, want delivered verified=false verify=busy attempts=1", res)
+		if res.Outcome != OutcomeDelivered || res.Stage != StageConfirm || res.Verified || res.Verify != "busy" || res.Attempts != 1 {
+			t.Fatalf("got %+v, want delivered stage=confirm verified=false verify=busy attempts=1", res)
+		}
+		if res.ConfirmMS != 0 {
+			t.Fatalf("busy target must skip confirm wait, got ConfirmMS=%d", res.ConfirmMS)
+		}
+		if sleepCalls != 0 {
+			t.Fatalf("busy target must not sleep during confirm, got sleepCalls=%d", sleepCalls)
 		}
 		if runner.pasteCount != 1 {
 			t.Fatalf("busy target must not retry, got pasteCount=%d", runner.pasteCount)
+		}
+	})
+}
+
+func TestDeliverVerified_BusySkipsConfirmWait(t *testing.T) {
+	t.Run("real clock returns well under VerifyTimeout when busyBefore", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		readyPath := filepath.Join(dir, "ready")
+		eventsPath := filepath.Join(dir, "events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		const nonce = "77777777777777777777777777777777"
+
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   50 * time.Millisecond,
+			Timeout:  10 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, time.Now().Add(-time.Second))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		runner := &fakeVerifiedRunner{hasSession: true, createdAt: time.Now().Unix() - 10}
+		start := time.Now()
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy: state.ReadyStrategyHook,
+			ReadySettle:   50 * time.Millisecond,
+			ReadyTimeout:  10 * time.Second,
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout: 10 * time.Second,
+			Retries:       1,
+		}, "busy-real-clock", VerifiedOptions{
+			Runner:           runner,
+			InitRunPath:      initPath,
+			ReadyMarkerPath:  readyPath,
+			PromptEventsPath: eventsPath,
+			LockPath:         lockPath,
+			IsBusy:           func() bool { return true },
+		})
+		elapsed := time.Since(start)
+
+		if res.Outcome != OutcomeDelivered || res.Stage != StageConfirm || res.Verified || res.Verify != "busy" || res.Attempts != 1 {
+			t.Fatalf("got %+v, want delivered stage=confirm verified=false verify=busy attempts=1", res)
+		}
+		if res.ConfirmMS != 0 {
+			t.Fatalf("expected ConfirmMS=0, got %d", res.ConfirmMS)
+		}
+		if elapsed >= time.Second {
+			t.Fatalf("expected immediate return well under 10s VerifyTimeout, took %v", elapsed)
+		}
+		if runner.pasteCount != 1 {
+			t.Fatalf("expected 1 paste, got %d", runner.pasteCount)
+		}
+	})
+
+	t.Run("idle attempt 1 timeout then busy before attempt 2 skips attempt 2 confirm wait", func(t *testing.T) {
+		dir := t.TempDir()
+		initPath := filepath.Join(dir, "init-run")
+		readyPath := filepath.Join(dir, "ready")
+		eventsPath := filepath.Join(dir, "events")
+		lockPath := filepath.Join(dir, "deliver.lock")
+		const nonce = "88888888888888888888888888888888"
+
+		clk := newFakeClock(time.Unix(1700000100, 0))
+		if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{
+			Strategy: state.ReadyStrategyHook,
+			Settle:   100 * time.Millisecond,
+			Timeout:  5 * time.Second,
+		})), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(readyPath, []byte(state.FormatReadyMarkerAt(nonce, clk.Now().Add(-time.Second))), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		busyCalls := 0
+		isBusy := func() bool {
+			busyCalls++
+			// Call 1: attempt 1 busyBefore -> false
+			// Call 2: attempt 1 busyAfter -> false (allows retry)
+			// Call 3: attempt 2 busyBefore -> true (skips attempt 2 confirm wait)
+			return busyCalls >= 3
+		}
+
+		runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1700000000}
+		res := DeliverVerified(context.Background(), VerifiedSpec{
+			ReadyStrategy: state.ReadyStrategyHook,
+			ReadySettle:   100 * time.Millisecond,
+			ReadyTimeout:  5 * time.Second,
+			SubmitKeys:    []string{"Enter"},
+			Verify:        state.DeliveryVerifyHook,
+			VerifyEvents:  []string{state.DeliveryVerifyEventPromptSubmit},
+			VerifyTimeout: 500 * time.Millisecond,
+			Retries:       1,
+		}, "idle-then-busy-retry", VerifiedOptions{
+			Runner:              runner,
+			InitRunPath:         initPath,
+			ReadyMarkerPath:     readyPath,
+			PromptEventsPath:    eventsPath,
+			LockPath:            lockPath,
+			ConfirmPollInterval: 100 * time.Millisecond,
+			IsBusy:              isBusy,
+			Now:                 clk.Now,
+			Sleep:               clk.Sleep,
+		})
+
+		if res.Outcome != OutcomeDelivered || res.Stage != StageConfirm || res.Verified || res.Verify != "busy" || res.Attempts != 2 {
+			t.Fatalf("got %+v, want delivered stage=confirm verified=false verify=busy attempts=2", res)
+		}
+		if res.ConfirmMS != 500 {
+			t.Fatalf("expected ConfirmMS=500 (attempt 1 only, attempt 2 skipped), got %d", res.ConfirmMS)
+		}
+		if runner.pasteCount != 2 {
+			t.Fatalf("expected 2 pastes, got %d", runner.pasteCount)
+		}
+		if busyCalls != 3 {
+			t.Fatalf("expected 3 IsBusy calls (no busyAfter on busy attempt 2), got %d", busyCalls)
 		}
 	})
 }

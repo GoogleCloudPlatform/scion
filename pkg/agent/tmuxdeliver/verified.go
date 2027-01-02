@@ -197,9 +197,11 @@ var (
 //  2. Acquire flock(/tmp/scion-deliver.lock) to serialise across processes.
 //  3. Snapshot /tmp/scion-prompt-events seq and whether the harness is busy.
 //  4. Paste and submit via Deliver.
-//  5. When Verify == "hook", wait up to VerifyTimeout for seq > seq0.
-//  6. If unconfirmed: return verified=false, verify="busy" when the harness
-//     was busy; retry from step 1 up to Retries times when idle and still
+//  5. When Verify == "hook" and the harness was already busy before paste,
+//     return OutcomeDelivered (StageConfirm, verified=false, verify="busy")
+//     immediately after paste+submit without waiting VerifyTimeout. Otherwise
+//     wait up to VerifyTimeout for seq > seq0.
+//  6. If unconfirmed: retry from step 1 up to Retries times when idle and still
 //     idle; otherwise return OutcomeUnconfirmed.
 func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts VerifiedOptions) Result {
 	res := Result{V: 1}
@@ -467,6 +469,19 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			return res
 		}
 
+		// When the harness was already busy before paste, do not sleep for
+		// VerifyTimeout holding the delivery lock waiting for a turn-start hook
+		// that a mid-turn harness will not emit. Return immediately with
+		// verify="busy".
+		if busyBefore {
+			unlock()
+			res.Outcome = OutcomeDelivered
+			res.Stage = StageConfirm
+			res.Verified = false
+			res.Verify = "busy"
+			return res
+		}
+
 		// 5. Confirm via /tmp/scion-prompt-events.
 		confirmStart := now()
 		confirmDeadline := confirmStart.Add(verifyTimeout)
@@ -506,17 +521,10 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			return res
 		}
 
-		// 6. Unconfirmed: handle busy vs idle retry.
+		// 6. Unconfirmed: retry when still idle; otherwise return unconfirmed.
 		busyAfter := checkBusy(nonce)
 		unlock()
 
-		if busyBefore {
-			res.Outcome = OutcomeDelivered
-			res.Stage = StageConfirm
-			res.Verified = false
-			res.Verify = "busy"
-			return res
-		}
 		if ctx.Err() != nil {
 			res.Outcome = OutcomeUnconfirmed
 			res.Stage = StageConfirm
