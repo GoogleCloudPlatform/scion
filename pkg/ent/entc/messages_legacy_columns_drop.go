@@ -87,6 +87,12 @@ func dropMessagesLegacyColumns(ctx context.Context, client *ent.Client) error {
 		return fmt.Errorf("probe messages schema for drop: %w", err)
 	}
 	if !exists {
+		logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+			name:           "drop_messages_legacy_columns",
+			downgradeFloor: messagesLegacyColumnDropFloor,
+			dialect:        dial,
+			objectKind:     "object",
+		})
 		return nil
 	}
 
@@ -98,6 +104,12 @@ func dropMessagesLegacyColumns(ctx context.Context, client *ent.Client) error {
 		}
 	}
 	if !hasThreadID && len(idxsToDrop) == 0 {
+		logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+			name:           "drop_messages_legacy_columns",
+			downgradeFloor: messagesLegacyColumnDropFloor,
+			dialect:        dial,
+			objectKind:     "object",
+		})
 		return nil
 	}
 
@@ -115,6 +127,12 @@ func dropMessagesLegacyColumns(ctx context.Context, client *ent.Client) error {
 			return fmt.Errorf("re-probe messages schema under advisory lock: %w", err)
 		}
 		if !exists {
+			logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+				name:           "drop_messages_legacy_columns",
+				downgradeFloor: messagesLegacyColumnDropFloor,
+				dialect:        dial,
+				objectKind:     "object",
+			})
 			return nil
 		}
 		hasThreadID = presentCols[messagesLegacyColumn]
@@ -125,6 +143,12 @@ func dropMessagesLegacyColumns(ctx context.Context, client *ent.Client) error {
 			}
 		}
 		if !hasThreadID && len(idxsToDrop) == 0 {
+			logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+				name:           "drop_messages_legacy_columns",
+				downgradeFloor: messagesLegacyColumnDropFloor,
+				dialect:        dial,
+				objectKind:     "object",
+			})
 			return nil
 		}
 	}
@@ -172,6 +196,25 @@ func dropMessagesLegacyColumns(ctx context.Context, client *ent.Client) error {
 		return fmt.Errorf("commit retired messages column removal: %w", err)
 	}
 	committed = true
+	var dropped []string
+	if hasThreadID {
+		dropped = append(dropped, messagesLegacyColumn)
+	}
+	dropped = append(dropped, idxsToDrop...)
+	objectKind := "object"
+	switch {
+	case hasThreadID && len(idxsToDrop) == 0:
+		objectKind = "column"
+	case !hasThreadID && len(idxsToDrop) > 0:
+		objectKind = "index"
+	}
+	logDestructiveMigrationOutcome(ctx, destructiveMigrationOutcome{
+		name:           "drop_messages_legacy_columns",
+		downgradeFloor: messagesLegacyColumnDropFloor,
+		dialect:        dial,
+		objectKind:     objectKind,
+		dropped:        dropped,
+	})
 	return nil
 }
 
