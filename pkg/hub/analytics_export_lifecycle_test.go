@@ -273,9 +273,10 @@ func TestAnalyticsExport_MessageEventsProductionWiring(t *testing.T) {
 	ctx := context.Background()
 	srv, st := testServer(t)
 
-	localDir := t.TempDir()
-	localStor, err := storage.NewLocalStorage(storage.Config{Bucket: "test-bucket", LocalPath: localDir})
+	localDir := filepath.Join(t.TempDir(), "gcs")
+	localStor, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, LocalPath: localDir, Bucket: "local-test-bucket"})
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = localStor.Close() })
 	srv.mu.Lock()
 	srv.hubID = "hub-p1a-wire"
 	srv.storage = localStor
