@@ -2423,11 +2423,11 @@ jobs:
     needs: changes
     if: ${{ ((github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion') && (!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true')) }}
     runs-on: ubuntu-latest
-    # Above the config's CI globalTimeout (20m) plus setup (~2-4m), so a
-    # slow or hung run stops inside Playwright, writes its report, and the
-    # upload step still runs (a job-level timeout cancels the job and skips
-    # it).
-    timeout-minutes: 30
+    # Above the config's CI globalTimeout (20m) plus setup (npm ci, Chromium
+    # install, and up to 15m worst-case install-deps retries), so a slow or
+    # hung run stops inside Playwright, writes its report, and the upload step
+    # still runs (a job-level timeout cancels the job and skips it).
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -2482,10 +2482,13 @@ jobs:
           key: ${{ steps.browser-cache.outputs.cache-primary-key }}
 
       - name: Install Playwright Chromium system dependencies
-        timeout-minutes: 10
+        timeout-minutes: 15
         working-directory: ./web
-        # Worst-case: 3*(140+15) + 30 backoff + 2*35 apt cleanup = 565s (< 10m).
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
+        # Worst-case: 3*(240+15) + 30 backoff + 2*35 apt cleanup = 865s (< 15m).
+        # Matches web-e2e.yml's install-deps budget so slow Ubuntu apt mirror
+        # episodes finish downloading the ~22 MB of font packages instead of
+        # timing out at 140s.
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 240 --backoff 10 -- install-deps chromium
 
       - name: Run chat-mobile suite
         working-directory: ./web
@@ -2549,9 +2552,10 @@ jobs:
     needs: changes
     if: ${{ ((github.event_name != 'push' && github.event_name != 'schedule') || github.repository == 'GoogleCloudPlatform/scion') && (!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true')) }}
     runs-on: ubuntu-latest
-    # Above the config's CI globalTimeout (15m) plus setup (npm ci and the
-    # Chromium install), so a slow run stops inside Playwright with a report.
-    timeout-minutes: 25
+    # Above the config's CI globalTimeout (15m) plus setup (npm ci, Chromium
+    # install, and up to 15m worst-case install-deps retries), so a slow run
+    # stops inside Playwright with a report.
+    timeout-minutes: 35
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -2592,10 +2596,13 @@ jobs:
         run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install --only-shell chromium
 
       - name: Install Playwright Chromium system dependencies
-        timeout-minutes: 10
+        timeout-minutes: 15
         working-directory: ./web
-        # Worst-case: 3*(140+15) + 30 backoff + 2*35 apt cleanup = 565s (< 10m).
-        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 140 --backoff 10 -- install-deps chromium
+        # Worst-case: 3*(240+15) + 30 backoff + 2*35 apt cleanup = 865s (< 15m).
+        # Matches web-e2e.yml's install-deps budget so slow Ubuntu apt mirror
+        # episodes finish downloading the ~22 MB of font packages instead of
+        # timing out at 140s.
+        run: ../hack/e2e/playwright-install.sh --max-attempts 3 --attempt-timeout 240 --backoff 10 -- install-deps chromium
 
       - name: Run web perf budgets
         working-directory: ./web
