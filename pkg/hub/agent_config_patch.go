@@ -678,6 +678,7 @@ func (s *Server) applyAgentConfigPatch(ctx context.Context, agent *store.Agent, 
 		applyPatchAutoExposeEnv(agent.AppliedConfig, &old, project, ep)
 	}
 	dropEchoedInlineImage(cfg, &old, dispatchImageRegistry(s.GetDispatcher(), agent))
+	dropEchoedInlineHarnessAuth(cfg, &old)
 	// Start from the live InlineConfig and overlay only the keys the
 	// request names (ptone/scion#3901). For env, merge by key against
 	// old.InlineConfig.Env (ptone/scion#5599) so absent keys are preserved.

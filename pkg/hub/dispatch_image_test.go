@@ -287,3 +287,232 @@ func TestDispatchAgentRestart_CarriesSharedWorkspace(t *testing.T) {
 		})
 	}
 }
+
+// TestDispatch_BrokerAutoDetectedHarnessAuthNotPinned proves that a broker's
+// auto-detected HarnessAuth echoed into AppliedConfig.HarnessAuth for display
+// is NOT sent as the explicit top-tier Config.HarnessAuth on subsequent create
+// or reprovision dispatches (ptone/scion#12337).
+func TestDispatch_BrokerAutoDetectedHarnessAuthNotPinned(t *testing.T) {
+	ctx := t.Context()
+	memStore := createTestStore(t)
+
+	project := &store.Project{
+		ID: tid("auth-proj"), Name: "Auth Project", Slug: "auth-proj",
+		GitRemote: "https://example.com/auth/repo.git",
+	}
+	require.NoError(t, memStore.CreateProject(ctx, project))
+	broker := &store.RuntimeBroker{
+		ID: tid("auth-broker"), Name: "auth-broker", Slug: "auth-broker",
+		Endpoint: "http://localhost:9800", Status: store.BrokerStatusOnline,
+	}
+	require.NoError(t, memStore.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, memStore.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID: project.ID, BrokerID: broker.ID, BrokerName: broker.Name,
+		LocalPath: "/tmp/auth-proj/.scion", Status: store.BrokerStatusOnline,
+	}))
+
+	client := &mockRuntimeBrokerClient{
+		createWithGatherFunc: func(_ context.Context, _, _ string, req *RemoteCreateAgentRequest) (*RemoteAgentResponse, *RemoteEnvRequirementsResponse, error) {
+			return &RemoteAgentResponse{
+				Agent: &RemoteAgentInfo{
+					ID:          req.ID,
+					Slug:        req.Slug,
+					Name:        req.Name,
+					Phase:       string(state.PhaseRunning),
+					HarnessAuth: "api-key", // broker auto-detected
+				},
+			}, nil, nil
+		},
+	}
+	d := NewHTTPAgentDispatcherWithClient(memStore, client, false, slog.Default())
+
+	agent := &store.Agent{
+		ID: tid("auto-auth-agent"), Name: "auto-auth-agent", Slug: "auto-auth-agent",
+		ProjectID: project.ID, RuntimeBrokerID: broker.ID,
+		AppliedConfig: &store.AgentAppliedConfig{
+			HarnessConfig: "gemini",
+			Workspace:     "/tmp/auth-ws",
+			CreatorName:   "dev@localhost",
+			AgentRole:     "baseline",
+			CreateInputs:  &store.AgentCreateInputs{},
+		},
+	}
+
+	// 1. Initial create sends empty HarnessAuth; broker auto-detects "api-key"
+	// and ApplyBrokerAgentConfig records it on AppliedConfig.HarnessAuth for display.
+	_, err := d.DispatchAgentCreateWithGather(ctx, agent)
+	require.NoError(t, err)
+	require.NotNil(t, client.lastCreateReq)
+	require.NotNil(t, client.lastCreateReq.Config)
+	assert.Empty(t, client.lastCreateReq.Config.HarnessAuth, "initial create should not send explicit HarnessAuth")
+	assert.Equal(t, "api-key", agent.AppliedConfig.HarnessAuth, "display field records broker-detected auth")
+
+	// 2. Subsequent provision/create dispatch must NOT send the broker-detected
+	// "api-key" as the explicit top-tier HarnessAuth.
+	require.NoError(t, d.DispatchAgentProvision(ctx, agent))
+	assert.Empty(t, client.lastCreateReq.Config.HarnessAuth,
+		"subsequent dispatch must not pin broker-auto-detected HarnessAuth as explicit")
+
+	// 3. Project defaultHarnessAuth still flows as Config.HarnessAuth.
+	project.Annotations = map[string]string{projectSettingDefaultHarnessAuth: "vertex-ai"}
+	require.NoError(t, memStore.UpdateProject(ctx, project))
+	require.NoError(t, d.DispatchAgentProvision(ctx, agent))
+	assert.Equal(t, "vertex-ai", client.lastCreateReq.Config.HarnessAuth,
+		"project defaultHarnessAuth must still be dispatched")
+
+	// 4. Explicit user CreateInputs.HarnessAuth beats project default.
+	agent.AppliedConfig.CreateInputs.HarnessAuth = "oauth-token"
+	require.NoError(t, d.DispatchAgentProvision(ctx, agent))
+	assert.Equal(t, "oauth-token", client.lastCreateReq.Config.HarnessAuth,
+		"explicit user HarnessAuth must beat project default")
+}
+
+func TestExplicitDispatchHarnessAuth(t *testing.T) {
+	tests := []struct {
+		name           string
+		ac             *store.AgentAppliedConfig
+		projectDefault string
+		hubDefault     string
+		want           string
+	}{
+		{name: "nil applied config", ac: nil, want: ""},
+		{
+			name: "broker-auto-detected HarnessAuth is not explicit",
+			ac: &store.AgentAppliedConfig{
+				HarnessAuth:  "api-key",
+				CreateInputs: &store.AgentCreateInputs{},
+			},
+			want: "",
+		},
+		{
+			name: "explicit CreateInputs.HarnessAuth wins over defaults",
+			ac: &store.AgentAppliedConfig{
+				HarnessAuth:  "api-key",
+				CreateInputs: &store.AgentCreateInputs{HarnessAuth: "oauth-token"},
+			},
+			projectDefault: "vertex-ai",
+			hubDefault:     "bedrock",
+			want:           "oauth-token",
+		},
+		{
+			name: "CreateInputs.InlineConfig.AuthSelectedType is explicit",
+			ac: &store.AgentAppliedConfig{
+				HarnessAuth: "api-key",
+				CreateInputs: &store.AgentCreateInputs{
+					InlineConfig: &api.ScionConfig{AuthSelectedType: "vertex-ai"},
+				},
+			},
+			want: "vertex-ai",
+		},
+		{
+			name: "CreateInputs beats live InlineConfig echo",
+			ac: &store.AgentAppliedConfig{
+				HarnessAuth:  "api-key",
+				InlineConfig: &api.ScionConfig{AuthSelectedType: "api-key"},
+				CreateInputs: &store.AgentCreateInputs{InlineConfig: &api.ScionConfig{}},
+			},
+			want: "",
+		},
+		{
+			name: "auto no-auth fallback preserves none and ignores defaults",
+			ac: &store.AgentAppliedConfig{
+				NoAuth:       true,
+				HarnessAuth:  "none",
+				CreateInputs: &store.AgentCreateInputs{},
+			},
+			projectDefault: "vertex-ai",
+			hubDefault:     "api-key",
+			want:           "none",
+		},
+		{
+			name: "explicit NoAuth without none sentinel stays empty and ignores defaults",
+			ac: &store.AgentAppliedConfig{
+				NoAuth:       true,
+				CreateInputs: &store.AgentCreateInputs{NoAuth: true},
+			},
+			projectDefault: "vertex-ai",
+			hubDefault:     "api-key",
+			want:           "",
+		},
+		{
+			name: "project default applies when no explicit auth",
+			ac: &store.AgentAppliedConfig{
+				HarnessAuth:  "api-key",
+				CreateInputs: &store.AgentCreateInputs{},
+			},
+			projectDefault: "vertex-ai",
+			hubDefault:     "bedrock",
+			want:           "vertex-ai",
+		},
+		{
+			name: "hub default applies when no explicit or project auth",
+			ac: &store.AgentAppliedConfig{
+				HarnessAuth:  "api-key",
+				CreateInputs: &store.AgentCreateInputs{},
+			},
+			hubDefault: "bedrock",
+			want:       "bedrock",
+		},
+		{
+			name: "legacy agent without CreateInputs uses InlineConfig.AuthSelectedType",
+			ac: &store.AgentAppliedConfig{
+				HarnessAuth:  "api-key",
+				InlineConfig: &api.ScionConfig{AuthSelectedType: "vertex-ai"},
+			},
+			want: "vertex-ai",
+		},
+		{
+			name: "legacy agent with only broker-echoed HarnessAuth sends empty",
+			ac:   &store.AgentAppliedConfig{HarnessAuth: "api-key"},
+			want: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, explicitDispatchHarnessAuth(tt.ac, tt.projectDefault, tt.hubDefault))
+		})
+	}
+}
+
+// TestApplyAgentUpdate_EchoedHarnessAuthNotFrozenIntoInlineConfig proves that
+// a configure-page Save echoing the broker-detected AppliedConfig.HarnessAuth
+// does not write it into InlineConfig.AuthSelectedType, which would otherwise
+// pin auth on subsequent starts/resumes (ptone/scion#12337).
+func TestApplyAgentUpdate_EchoedHarnessAuthNotFrozenIntoInlineConfig(t *testing.T) {
+	disp := newReincarnateTestDispatcher()
+	srv, s, project, broker := setupReincarnateTestServer(t, disp)
+	ctx := context.Background()
+
+	agent := newReincarnateTestAgent(t, s, project, broker, func(a *store.Agent) {
+		a.Phase = string(state.PhaseCreated)
+		a.AppliedConfig.HarnessAuth = "api-key" // broker auto-detected
+		a.AppliedConfig.InlineConfig = nil
+		a.AppliedConfig.CreateInputs = &store.AgentCreateInputs{}
+	})
+
+	rec := patchAgentConfig(t, srv, agent.ID, map[string]interface{}{
+		"auth_selectedType": "api-key", // configure-page echo
+		"model":             "new-model",
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	updated, err := s.GetAgent(ctx, agent.ID)
+	require.NoError(t, err)
+	require.NotNil(t, updated.AppliedConfig.InlineConfig)
+	assert.Empty(t, updated.AppliedConfig.InlineConfig.AuthSelectedType,
+		"echoed broker-detected HarnessAuth must not land in InlineConfig.AuthSelectedType")
+	assert.Empty(t, updated.AppliedConfig.CreateInputs.HarnessAuth,
+		"echoed broker-detected HarnessAuth must not land in CreateInputs.HarnessAuth")
+	assert.Equal(t, "new-model", updated.AppliedConfig.InlineConfig.Model)
+
+	// A genuine edit to a different auth type DOES land in both InlineConfig and CreateInputs.
+	rec = patchAgentConfig(t, srv, agent.ID, map[string]interface{}{
+		"auth_selectedType": "vertex-ai",
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	updated, err = s.GetAgent(ctx, agent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "vertex-ai", updated.AppliedConfig.InlineConfig.AuthSelectedType)
+	assert.Equal(t, "vertex-ai", updated.AppliedConfig.CreateInputs.HarnessAuth)
+}

@@ -17,6 +17,7 @@ package hub
 import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -103,4 +104,64 @@ func dropEchoedInlineImage(cfg *api.ScionConfig, old *store.AgentAppliedConfig, 
 		prev = old.InlineConfig.Image
 	}
 	cfg.Image = prev
+}
+
+// explicitDispatchHarnessAuth returns the harness auth method that should be
+// sent as the broker's top-tier Config.HarnessAuth on create/provision/
+// reprovision dispatches, or "" when the broker should auto-detect live.
+//
+// It deliberately does NOT read bare AppliedConfig.HarnessAuth. That field
+// records whatever auth method the broker resolved, for display
+// (store.ApplyBrokerAgentConfig and heartbeat backfill). Sending it back as
+// Config.HarnessAuth pinned an auto-detected auth type (e.g. api-key) across
+// later dispatches even after credentials changed (ptone/scion#12337).
+//
+// Precedence: explicit user choice (CreateInputs.HarnessAuth /
+// CreateInputs.InlineConfig.AuthSelectedType, or legacy
+// InlineConfig.AuthSelectedType), then no-auth sentinel ("none" when
+// NoAuth && HarnessAuth=="none", or "" when NoAuth without "none"), then
+// project default, then hub operational default.
+func explicitDispatchHarnessAuth(ac *store.AgentAppliedConfig, projectDefault, hubDefault string) string {
+	if ac == nil {
+		return ""
+	}
+	if ac.CreateInputs != nil {
+		if ac.CreateInputs.HarnessAuth != "" {
+			return ac.CreateInputs.HarnessAuth
+		}
+		if ac.CreateInputs.InlineConfig != nil && ac.CreateInputs.InlineConfig.AuthSelectedType != "" {
+			return ac.CreateInputs.InlineConfig.AuthSelectedType
+		}
+	} else if ac.InlineConfig != nil && ac.InlineConfig.AuthSelectedType != "" {
+		return ac.InlineConfig.AuthSelectedType
+	}
+	if ac.NoAuth {
+		if harness.IsNoAuthType(ac.HarnessAuth) {
+			return harness.AuthTypeNone
+		}
+		return ""
+	}
+	if projectDefault != "" {
+		return projectDefault
+	}
+	return hubDefault
+}
+
+// dropEchoedInlineHarnessAuth keeps a configure-page echo of the live
+// (possibly broker-auto-detected) AppliedConfig.HarnessAuth out of the live
+// InlineConfig.AuthSelectedType. Without this, saving an unrelated field on
+// the configure page would write the echoed auth type into InlineConfig,
+// pinning it on every later start/resume (ptone/scion#12337).
+func dropEchoedInlineHarnessAuth(cfg *api.ScionConfig, old *store.AgentAppliedConfig) {
+	if cfg == nil || old == nil || cfg.AuthSelectedType == "" {
+		return
+	}
+	if cfg.AuthSelectedType != old.HarnessAuth {
+		return // a genuine edit
+	}
+	prev := ""
+	if old.InlineConfig != nil {
+		prev = old.InlineConfig.AuthSelectedType
+	}
+	cfg.AuthSelectedType = prev
 }
