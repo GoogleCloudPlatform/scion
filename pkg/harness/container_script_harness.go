@@ -398,7 +398,9 @@ func (c *ContainerScriptHarness) validateCommand(task string, resume bool, _ []s
 }
 
 func (c *ContainerScriptHarness) supportsModelFlag() bool {
-	return true
+	// OpenCode 2.x reads its model from opencode.json (written by provision.py
+	// from SCION_MODEL) and rejects a top-level --model flag on the TUI CLI.
+	return c.entry.Harness != "opencode"
 }
 
 // GetCommand builds the harness CLI invocation from the declarative

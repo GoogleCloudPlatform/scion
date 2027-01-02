@@ -20,7 +20,7 @@ RUN mkdir -p /home/scion/.local/share/opencode && \
   chown -R scion:scion /home/scion/.local
 
 # Install OpenCode 2.x
-ARG OPENCODE_VERSION=2.5.0
+ARG OPENCODE_VERSION=2.6.7
 RUN --mount=type=secret,id=npmrc,target=/root/.npmrc,required=false \
     npm install -g "@opencode/cli@${OPENCODE_VERSION}" \
   && npm cache clean --force

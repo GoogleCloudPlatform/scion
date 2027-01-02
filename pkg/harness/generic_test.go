@@ -185,6 +185,9 @@ func TestSupportsModelFlag(t *testing.T) {
 			Command: &config.HarnessCommandConfig{Base: []string{"custom-cli"}},
 		}), true},
 		{"container-script harness", &ContainerScriptHarness{}, true},
+		{"container-script opencode harness", &ContainerScriptHarness{
+			entry: config.HarnessConfigEntry{Harness: "opencode"},
+		}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

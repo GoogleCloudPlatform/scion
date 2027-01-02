@@ -113,7 +113,7 @@ When the level is unset or blank, the variable is not set, so Claude Code keeps 
 
 ## 3. OpenCode (`opencode`)
 
-The OpenCode 2.x CLI/TUI (`@opencode/cli` `2.5.0`, launched via `opencode --standalone`).
+The OpenCode 2.x CLI/TUI (`@opencode/cli` `2.6.7`, launched via `opencode --standalone`).
 
 ### Authentication
 OpenCode supports three authentication methods (auto-detected in this order):
