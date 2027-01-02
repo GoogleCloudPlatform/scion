@@ -2550,7 +2550,7 @@ func TestAntigravitySQLiteTailer_OutboxRetryBackoff(t *testing.T) {
 		var backoffArmed bool
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			if hubOutbox.Stats().Overflow > 0 {
+			if hubOutbox.MemoryStats().Overflow > 0 {
 				tailer.mu.Lock()
 				backoffArmed = !tailer.outboxRetryAfter.IsZero()
 				tailer.mu.Unlock()
@@ -2560,7 +2560,7 @@ func TestAntigravitySQLiteTailer_OutboxRetryBackoff(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		if got := hubOutbox.Stats().Overflow; got != 1 || !backoffArmed {
+		if got := hubOutbox.MemoryStats().Overflow; got != 1 || !backoffArmed {
 			_ = tailer.Stop(context.Background())
 			t.Fatalf("initial outbox overflow = %d (backoffArmed=%v), want 1 (backoffArmed=true)", got, backoffArmed)
 		}
@@ -2572,7 +2572,7 @@ func TestAntigravitySQLiteTailer_OutboxRetryBackoff(t *testing.T) {
 			time.Sleep(35 * time.Millisecond)
 		}
 
-		overflowsDuringBackoff := hubOutbox.Stats().Overflow
+		overflowsDuringBackoff := hubOutbox.MemoryStats().Overflow
 		if overflowsDuringBackoff != 1 {
 			_ = tailer.Stop(context.Background())
 			t.Fatalf("outbox overflow count during backoff = %d, want 1 (repeated retries burned producer_seq)", overflowsDuringBackoff)
