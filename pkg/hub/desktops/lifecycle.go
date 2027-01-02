@@ -54,20 +54,41 @@ func (h *Handlers) managementClient() (ManagementClient, error) {
 // managementOperationIdentitySelector is an optional package-private
 // BrokerAdapter capability selecting the management-only signed command shape
 // (OperationID populated on ExpectedAllocation and Delete) explicitly per
-// broker. ManagementClient alone, a nonempty desktop OperationID, and
-// SourceVerified=false are each insufficient to opt in; absence keeps legacy
-// command bytes unchanged with no automatic fallback on rejection.
+// broker. It takes precedence over the mode a pinning adapter derives.
+// ManagementClient alone, a nonempty desktop OperationID, and
+// SourceVerified=false are each insufficient to opt in; with neither this nor
+// managementRegistrationPinner, legacy command bytes are unchanged with no
+// automatic fallback on rejection.
 type managementOperationIdentitySelector interface {
 	UsesManagementOperationIdentity(brokerID string) bool
 }
 
-func (h *Handlers) usesManagementOperationIdentity(brokerID string) bool {
-	adapter := h.deps.BrokerAdapter()
-	if adapter == nil {
-		return false
+// managementRegistrationPinner is an optional package-private BrokerAdapter
+// capability deriving the command shape from the broker's registration and
+// binding the send to that same registration.
+type managementRegistrationPinner interface {
+	pinManagementRegistration(ctx context.Context, brokerID string) (managementDispatch, error)
+}
+
+// managementDispatch is how one mode-dependent command must be built and sent.
+type managementDispatch struct {
+	ctx         context.Context // pass to Manage for this command
+	includeOpID bool
+	current     func() bool // false once the reply is out of date
+}
+
+func dispatchFor(ctx context.Context, mc ManagementClient, brokerID string) (managementDispatch, error) {
+	d := managementDispatch{ctx: ctx, current: func() bool { return true }}
+	if p, ok := mc.(managementRegistrationPinner); ok {
+		var err error
+		if d, err = p.pinManagementRegistration(ctx, brokerID); err != nil {
+			return managementDispatch{}, err
+		}
 	}
-	sel, ok := adapter.(managementOperationIdentitySelector)
-	return ok && sel.UsesManagementOperationIdentity(brokerID)
+	if sel, ok := mc.(managementOperationIdentitySelector); ok {
+		d.includeOpID = sel.UsesManagementOperationIdentity(brokerID)
+	}
+	return d, nil
 }
 
 func writeAheadGuard(d *store.Desktop, statuses ...string) store.DesktopWriteGuard {
@@ -403,11 +424,14 @@ func (h *Handlers) ReconcileBroker(ctx context.Context, brokerID string) (*Recon
 	if err != nil {
 		return nil, err
 	}
+	dispatch, err := dispatchFor(ctx, mc, brokerID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := h.deps.Store().ListDesktopsByBroker(ctx, brokerID)
 	if err != nil {
 		return nil, err
 	}
-	includeOpID := h.usesManagementOperationIdentity(brokerID)
 	var expected []desktop.ExpectedAllocation
 	byAlloc := map[string]*store.Desktop{}
 	for _, d := range rows {
@@ -422,12 +446,12 @@ func (h *Handlers) ReconcileBroker(ctx context.Context, brokerID string) (*Recon
 			SessionGen: d.SessionGeneration, ControlGen: d.ControlGeneration,
 			Deleting: d.DeletedAt != nil,
 		}
-		if includeOpID {
+		if dispatch.includeOpID {
 			exp.OperationID = d.OperationID
 		}
 		expected = append(expected, exp)
 	}
-	res, err := mc.Manage(ctx, brokerID, desktop.ManagementCommand{Verb: desktop.VerbInventory, Expected: expected})
+	res, err := mc.Manage(dispatch.ctx, brokerID, desktop.ManagementCommand{Verb: desktop.VerbInventory, Expected: expected})
 	if err != nil {
 		return nil, err
 	}
@@ -447,6 +471,12 @@ func (h *Handlers) ReconcileBroker(ctx context.Context, brokerID string) (*Recon
 			cur, gerr := h.deps.Store().GetDesktop(ctx, d.ID)
 			if gerr != nil {
 				out.Err = gerr
+				return
+			}
+			// Waiting for the delete lock can outlast the registration that
+			// answered.
+			if !dispatch.current() {
+				out.Err = ErrReportStale
 				return
 			}
 			// Recheck full durable identity under the delete lock before
@@ -480,10 +510,14 @@ func (h *Handlers) teardownViaManagement(ctx context.Context, mc ManagementClien
 		Verb: desktop.VerbDelete, ProjectID: deleting.ProjectID, DesktopID: deleting.ID,
 		AllocationID: deleting.AllocationID, Incarnation: deleting.Incarnation, Revision: deleting.Revision,
 	}
-	if h.usesManagementOperationIdentity(deleting.BrokerID) {
-		cmd.OperationID = deleting.OperationID
+	var res desktop.ManagementResult
+	dispatch, err := dispatchFor(ctx, mc, deleting.BrokerID)
+	if err == nil {
+		if dispatch.includeOpID {
+			cmd.OperationID = deleting.OperationID
+		}
+		res, err = mc.Manage(dispatch.ctx, deleting.BrokerID, cmd)
 	}
-	res, err := mc.Manage(ctx, deleting.BrokerID, cmd)
 	if err != nil {
 		return false, &teardownError{503, "broker_teardown_failed", "runtime broker could not confirm teardown; retry delete to release capacity"}
 	}
