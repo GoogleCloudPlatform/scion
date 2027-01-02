@@ -61,7 +61,17 @@ func setConduitAndDesktopsExperiments(t *testing.T, srv *Server, desktopsOn bool
 
 func newDesktopGuestFixture(t *testing.T) *desktopGuestFixture {
 	t.Helper()
-	bf := newBrokerConduitFixture(t, nil, func(o *ConduitRelayOptions) { o.Clock = clock.Real() })
+	return newDesktopGuestFixtureWith(t, nil)
+}
+
+func newDesktopGuestFixtureWith(t *testing.T, mod func(*ConduitRelayOptions)) *desktopGuestFixture {
+	t.Helper()
+	bf := newBrokerConduitFixture(t, nil, func(o *ConduitRelayOptions) {
+		o.Clock = clock.Real()
+		if mod != nil {
+			mod(o)
+		}
+	})
 	setConduitAndDesktopsExperiments(t, bf.srv, true)
 	ctx := context.Background()
 	proj := &store.Project{ID: tid("guest-project"), Name: tid("guest"), Slug: tid("guest")}
@@ -166,6 +176,27 @@ func (f *desktopGuestFixture) guestRows(t *testing.T) []registry.SessionView {
 	ps, err := f.regStore.ListPrincipalSessions(context.Background(), registry.PrincipalDesktop, f.d.AllocationID)
 	require.NoError(t, err)
 	return ps.Sessions
+}
+
+// waitSoleRow waits until sessionID's row is the desktop's only row: a closed
+// predecessor's row is deleted asynchronously and may briefly remain. It polls
+// on the test goroutine, and its queries are bound by the deadline.
+func (f *desktopGuestFixture) waitSoleRow(t *testing.T, sessionID string) registry.SessionView {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		ps, err := f.regStore.ListPrincipalSessions(ctx, registry.PrincipalDesktop, f.d.AllocationID)
+		require.NoError(t, err)
+		if len(ps.Sessions) == 1 && ps.Sessions[0].Session.SessionID == sessionID {
+			return ps.Sessions[0]
+		}
+		select {
+		case <-ctx.Done():
+			require.FailNowf(t, "session rows did not settle", "want only %s, got %+v", sessionID, ps.Sessions)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func TestConduitDesktopGuest_AdmitBindsConnectionAndEpoch_BothOrders(t *testing.T) {

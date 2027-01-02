@@ -124,6 +124,9 @@ type ConduitRelayOptions struct {
 	// driver instead of Clock, so a test can move stream deadlines without
 	// moving the relay's session timers.
 	AuthzClock clock.Clock
+	// DesktopCheckin configures the owning-relay check-in of desktop guest
+	// sessions (zero: the defaults, on Clock).
+	DesktopCheckin desktops.CheckinConfig
 }
 
 // conduitRuntime is the running relay and what it was built from.
@@ -133,6 +136,8 @@ type conduitRuntime struct {
 	router   *router.Router
 	store    registry.Store
 	now      func() time.Time
+	// checkins tracks the desktop guest sessions this runtime serves.
+	checkins *desktops.CheckinTracker
 }
 
 // ConduitEnabled reports whether hub.conduit is on right now. The server
@@ -232,13 +237,32 @@ func (s *Server) StartConduitRelay(ctx context.Context, opts ConduitRelayOptions
 			return s.conduitWelcomeGrantKeys(ctx)
 		}
 	}
-	revalidate := s.conduitRevalidatePrincipal
+	checkinCfg := opts.DesktopCheckin
+	if checkinCfg.Clock == nil {
+		checkinCfg.Clock = opts.Clock
+	}
+	// The relay callbacks are closed over this runtime; relay and router
+	// are set below, before any session can be served.
+	rt := &conduitRuntime{registry: reg, store: st, now: now, checkins: desktops.NewCheckinTracker(checkinCfg)}
+	revalidate := func(ctx context.Context, p relay.Principal) error {
+		if p.Kind == registry.PrincipalDesktop {
+			return conduitRevalidateDesktop(ctx, s, rt, p)
+		}
+		return s.conduitRevalidatePrincipal(ctx, p)
+	}
 	if h := opts.testHookRevalidated; h != nil {
+		inner := revalidate
 		revalidate = func(ctx context.Context, p relay.Principal) error {
-			err := s.conduitRevalidatePrincipal(ctx, p)
+			err := inner(ctx, p)
 			h()
 			return err
 		}
+	}
+	refresh := func(ctx context.Context, p relay.Principal, sess relay.RefreshSession, ar *conduitv1.AuthRefresh) error {
+		if p.Kind == registry.PrincipalDesktop {
+			return conduitDesktopRefresh(ctx, s, rt, p, sess, ar)
+		}
+		return s.conduitAgentRefresh(ctx, p, sess, ar)
 	}
 	lifetimeCap := opts.LifetimeCap
 	if lifetimeCap == 0 {
@@ -264,7 +288,7 @@ func (s *Server) StartConduitRelay(ctx context.Context, opts ConduitRelayOptions
 		Store:            st,
 		GrantKeys:        grantKeys,
 		Revalidate:       revalidate,
-		Refresh:          s.conduitAgentRefresh,
+		Refresh:          refresh,
 		PeerAuth:         opts.PeerAuth,
 		HTTPClient:       relayHTTPClient,
 		WSDialer:         hopWS,
@@ -295,7 +319,7 @@ func (s *Server) StartConduitRelay(ctx context.Context, opts ConduitRelayOptions
 	if err != nil {
 		return fmt.Errorf("conduit router: %w", err)
 	}
-	rt := &conduitRuntime{relay: r, registry: reg, router: rtr, store: st, now: now}
+	rt.relay, rt.router = r, rtr
 	// The stream re-check starts before the relay is published, so every
 	// user stream opened through it is tracked.
 	interval := opts.AuthzRecheckInterval
@@ -644,7 +668,8 @@ func (s *Server) conduitRevalidatePrincipal(ctx context.Context, p relay.Princip
 		// authorized when opened and re-checked by the stream re-check.
 		return nil
 	case registry.PrincipalDesktop:
-		return conduitRevalidateDesktop(ctx, s, p)
+		// A guest is revalidated only by the runtime serving it.
+		return fmt.Errorf("%w: desktop guest without its runtime", errConduitPrincipalNotServed)
 	default:
 		// Desktop guests (and any kind added later) have no hub admission
 		// arm: fail closed instead of treating the principal as valid.
@@ -887,22 +912,39 @@ func decideConduitDesktop(s *Server, w http.ResponseWriter, r *http.Request, tok
 	return conduitAdmission{rt: rt, principal: p, desktopBindingID: b.ID}, true
 }
 
-// serveConduitDesktop serves an admitted desktop guest session and, when it
-// ends, releases only this connection from the binding: a delayed disconnect
-// of a replaced connection changes nothing, and a disconnect never alters the
-// launch's desired state, allocation or charge.
+// serveConduitDesktop serves an admitted desktop guest session under the
+// owning-relay check-in and, when it ends, releases only this connection from
+// the binding: a delayed disconnect of a replaced connection changes nothing,
+// and a disconnect never alters the launch's desired state, allocation or
+// charge.
 func serveConduitDesktop(s *Server, w http.ResponseWriter, r *http.Request, a conduitAdmission) {
-	conn, err := ws.Upgrade(w, r, nil, ws.Options{})
-	if err != nil {
+	rt, p := a.rt, a.principal
+	if rt == nil {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Desktop guest session has no serving relay", nil)
 		return
 	}
-	ctx := context.WithoutCancel(r.Context())
-	p := a.principal
-	if err := a.rt.relay.Serve(ctx, conn, p); err != nil && !errors.Is(err, relay.ErrNotServing) {
-		slog.Debug("Conduit desktop session ended", "allocation_id", p.ID, "error", err)
+	release := func() {
+		// The helper logs an unresolved release; there is nothing to retry.
+		_ = desktops.ReleaseGuestConnection(r.Context(), desktops.NewGuestCredentials(s.store),
+			a.desktopBindingID, p.SessionID, p.ID, rt.checkins.ReleaseTimeout())
 	}
-	if _, err := desktops.NewGuestCredentials(s.store).Release(ctx, a.desktopBindingID, p.SessionID); err != nil {
-		slog.Warn("Conduit: releasing a desktop guest connection failed", "allocation_id", p.ID, "error", err)
+	conn, err := ws.Upgrade(w, r, nil, ws.Options{})
+	if err != nil {
+		release()
+		return
+	}
+	record, err := rt.checkins.Reserve(p.SessionID)
+	if err != nil {
+		// The session id is already served here; its connection keeps
+		// the binding.
+		slog.Warn("Conduit: refusing a duplicate desktop guest session", "allocation_id", p.ID, "session_id", p.SessionID)
+		_ = conn.Close()
+		return
+	}
+	defer release()
+	defer rt.checkins.Disarm(record)
+	if err := rt.relay.Serve(context.WithoutCancel(r.Context()), conn, p); err != nil && !errors.Is(err, relay.ErrNotServing) {
+		slog.Debug("Conduit desktop session ended", "allocation_id", p.ID, "error", err)
 	}
 }
 
@@ -916,19 +958,23 @@ func desktopGuestBinding(ctx context.Context, s *Server, p relay.Principal) (*st
 }
 
 // conduitRevalidateDesktop runs once a guest session is admitted and
-// registered: it binds the relay-assigned epoch to this connection. A
-// connection already replaced or revoked is closed, and so is any session
-// whose binding cannot be evaluated (a guest holds no authority on doubt).
-func conduitRevalidateDesktop(ctx context.Context, s *Server, p relay.Principal) error {
+// registered on rt: it binds the relay-assigned epoch to this connection and
+// arms its check-in. A connection already replaced or revoked is closed, and
+// so is any session whose binding cannot be evaluated (a guest holds no
+// authority on doubt).
+func conduitRevalidateDesktop(ctx context.Context, s *Server, rt *conduitRuntime, p relay.Principal) error {
+	if rt == nil || rt.relay == nil || rt.store == nil {
+		return errConduitPrincipalNotServed
+	}
+	record, ok := rt.checkins.Pending(p.SessionID)
+	if !ok {
+		return desktops.ErrCheckinNotPending
+	}
 	b, err := desktopGuestBinding(ctx, s, p)
 	if err != nil {
 		return fmt.Errorf("desktop guest binding: %w", err)
 	}
-	_, st, _ := s.conduitRegistry()
-	if st == nil {
-		return errConduitPrincipalNotServed
-	}
-	ps, err := st.ListPrincipalSessions(ctx, registry.PrincipalDesktop, p.ID)
+	ps, err := rt.store.ListPrincipalSessions(ctx, registry.PrincipalDesktop, p.ID)
 	if err != nil {
 		return fmt.Errorf("desktop guest session: %w", err)
 	}
@@ -939,25 +985,43 @@ func conduitRevalidateDesktop(ctx context.Context, s *Server, p relay.Principal)
 		if !registry.EpochCurrent(ps, v.Session) {
 			return errors.New("desktop guest connection epoch is obsolete")
 		}
-		return desktops.NewGuestCredentials(s.store).BindEpoch(ctx, b.ID, p.SessionID, v.Session.ConnectionEpoch)
+		epoch := v.Session.ConnectionEpoch
+		if err := desktops.NewGuestCredentials(s.store).BindEpoch(ctx, b.ID, p.SessionID, epoch); err != nil {
+			return err
+		}
+		handle, rec, ok := rt.relay.Local(ctx, p.SessionID)
+		if !ok {
+			return errors.New("desktop guest session is not local")
+		}
+		id, err := desktops.NewCheckinIdentity(p, b, rec, epoch)
+		if err != nil {
+			return err
+		}
+		return rt.checkins.Arm(ctx, record, id, handle)
 	}
 	return errors.New("desktop guest session row is gone")
 }
 
-// conduitDesktopRefresh is the in-band renewal of a guest session: the token
-// must be the binding's live token and this session its bound connection, so a
-// replaced, revoked or expired guest cannot renew. A check that cannot be
+// conduitDesktopRefresh is the check-in of a guest session with its owning
+// runtime: the token must be the binding's live token, this session its bound
+// connection and its epoch the allocation's current one. A replaced, revoked,
+// expired or superseded guest cannot renew, and a check that cannot be
 // evaluated closes the session as well.
-func conduitDesktopRefresh(ctx context.Context, s *Server, p relay.Principal, sess relay.RefreshSession, ar *conduitv1.AuthRefresh) error {
-	b, err := desktopGuestBinding(ctx, s, p)
+func conduitDesktopRefresh(ctx context.Context, s *Server, rt *conduitRuntime, p relay.Principal, sess relay.RefreshSession, ar *conduitv1.AuthRefresh) error {
+	err := errConduitPrincipalNotServed
+	if rt != nil && rt.store != nil {
+		err = rt.checkins.Refresh(ctx, p, sess, string(ar.GetCredential()), desktops.NewGuestCredentials(s.store), rt.store)
+	}
 	if err == nil {
-		_, err = desktops.NewGuestCredentials(s.store).CheckSession(ctx, b.ID, sess.SessionID, string(ar.GetCredential()))
+		return nil
 	}
-	if err != nil {
-		slog.Warn("Conduit desktop guest renewal refused", "allocation_id", p.ID, "session_id", sess.SessionID, "cause", string(desktops.GuestCause(err)))
-		return conduit.Reject(conduit.CloseUnauthenticated, relay.ReasonUnauthenticated)
+	var refusal *desktops.CheckinRefusal
+	if !errors.As(err, &refusal) {
+		refusal = &desktops.CheckinRefusal{}
 	}
-	return nil
+	slog.Warn("Conduit desktop guest renewal refused", "allocation_id", p.ID, "session_id", sess.SessionID,
+		"cause", string(refusal.Cause), "denial", string(refusal.Denial))
+	return conduit.Reject(conduit.CloseUnauthenticated, relay.ReasonUnauthenticated)
 }
 
 // serveConduitAgent serves an admitted agent session.
