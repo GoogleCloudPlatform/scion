@@ -17,6 +17,7 @@ package desktops
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -30,20 +31,45 @@ import (
 // brokers fail closed.
 type LocalBrokerAdapter struct {
 	mu           sync.RWMutex
-	brokers      map[string]*desktop.BrokerDesktopManager
-	endpoints    map[string]*desktop.ManagementEndpoint
-	keys         map[string][]byte
+	brokers      map[string]*brokerRegistration
 	unreachable  map[string]bool
 	onHostPause  func(desktopID string, ack desktop.ControlAck)
 	onSessionGen func(desktopID, allocationID string, sessionGen int64)
 }
 
+// brokerRegistration is one RegisterBroker call. It is never modified, so
+// its pointer identifies that registration: registering again, even with the
+// same manager, is a different registration.
+type brokerRegistration struct {
+	mgr      *desktop.BrokerDesktopManager
+	endpoint *desktop.ManagementEndpoint
+	key      []byte
+}
+
+// usesOperationIdentity reports the command shape this registration's manager
+// requires. A registration that cannot answer is refused, not treated as
+// legacy.
+func (r *brokerRegistration) usesOperationIdentity(brokerID string) (bool, error) {
+	if r == nil || r.mgr == nil {
+		return false, fmt.Errorf("runtime broker %q has no registered desktop provider", brokerID)
+	}
+	return r.mgr.UsesManagementOperationIdentity()
+}
+
+var errBrokerRegistrationChanged = errors.New("runtime broker desktop registration changed")
+
+type managementPinKey struct{}
+
+// managementPin is the registration a command was built for.
+type managementPin struct {
+	brokerID string
+	reg      *brokerRegistration
+}
+
 // NewLocalBrokerAdapter creates an empty fail-closed LocalBrokerAdapter.
 func NewLocalBrokerAdapter() *LocalBrokerAdapter {
 	return &LocalBrokerAdapter{
-		brokers:     make(map[string]*desktop.BrokerDesktopManager),
-		endpoints:   make(map[string]*desktop.ManagementEndpoint),
-		keys:        make(map[string][]byte),
+		brokers:     make(map[string]*brokerRegistration),
 		unreachable: make(map[string]bool),
 	}
 }
@@ -52,53 +78,92 @@ func NewLocalBrokerAdapter() *LocalBrokerAdapter {
 func (a *LocalBrokerAdapter) RegisterBroker(brokerID string, mgr *desktop.BrokerDesktopManager) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.brokers[brokerID] = mgr
 	// Every command to a broker is signed by the Hub and verified by the
 	// broker's endpoint, even in process.
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		panic(err)
 	}
-	a.keys[brokerID] = key
-	a.endpoints[brokerID] = desktop.NewManagementEndpoint(mgr, brokerID, key)
+	a.brokers[brokerID] = &brokerRegistration{
+		mgr: mgr, key: key, endpoint: desktop.NewManagementEndpoint(mgr, brokerID, key),
+	}
+}
+
+func (a *LocalBrokerAdapter) registration(brokerID string) *brokerRegistration {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.brokers[brokerID]
+}
+
+// manager returns brokerID's currently registered desktop manager.
+func (a *LocalBrokerAdapter) manager(brokerID string) (*desktop.BrokerDesktopManager, bool) {
+	reg := a.registration(brokerID)
+	if reg == nil || reg.mgr == nil {
+		return nil, false
+	}
+	return reg.mgr, true
+}
+
+// pinManagementRegistration binds the command shape and the later Manage call
+// to the registration current now (managementRegistrationPinner).
+func (a *LocalBrokerAdapter) pinManagementRegistration(ctx context.Context, brokerID string) (managementDispatch, error) {
+	reg := a.registration(brokerID)
+	includeOpID, err := reg.usesOperationIdentity(brokerID)
+	if err != nil {
+		return managementDispatch{}, err
+	}
+	return managementDispatch{
+		ctx:         context.WithValue(ctx, managementPinKey{}, managementPin{brokerID, reg}),
+		includeOpID: includeOpID,
+		current:     func() bool { return a.registration(brokerID) == reg },
+	}, nil
 }
 
 // Manage signs cmd with the Hub's key for brokerID and runs it through that
-// broker's authenticated management endpoint. A successful start or restart
+// broker's authenticated management endpoint. A command pinned to a
+// registration that has since been replaced is not sent. A reply that arrives
+// after its registration was replaced is discarded as an error, so it can
+// neither release capacity nor adopt a workload. A successful start or restart
 // re-wires the host callbacks onto the new run.
 func (a *LocalBrokerAdapter) Manage(ctx context.Context, brokerID string, cmd desktop.ManagementCommand) (desktop.ManagementResult, error) {
 	a.mu.RLock()
 	unreachable := a.unreachable[brokerID]
-	ep, ok := a.endpoints[brokerID]
-	key := a.keys[brokerID]
+	reg := a.brokers[brokerID]
 	a.mu.RUnlock()
 	if unreachable {
 		return desktop.ManagementResult{}, fmt.Errorf("runtime broker %q unreachable", brokerID)
 	}
-	if !ok {
-		return desktop.ManagementResult{}, fmt.Errorf("runtime broker %q has no registered desktop provider", brokerID)
+	if pin, ok := ctx.Value(managementPinKey{}).(managementPin); ok && pin.brokerID == brokerID && pin.reg != reg {
+		return desktop.ManagementResult{}, fmt.Errorf("%w: command for broker %q not sent", errBrokerRegistrationChanged, brokerID)
+	}
+	if _, err := reg.usesOperationIdentity(brokerID); err != nil {
+		return desktop.ManagementResult{}, err
 	}
 	cmd.BrokerID = brokerID
 	cmd.IssuedAt = time.Now()
-	res, err := ep.Execute(ctx, desktop.SignManagementCommand(key, cmd))
+	res, err := reg.endpoint.Execute(ctx, desktop.SignManagementCommand(reg.key, cmd))
+	if a.registration(brokerID) != reg {
+		// The old error is not wrapped: a replaced registration's refusal is
+		// no more authoritative than its success.
+		return desktop.ManagementResult{}, fmt.Errorf("%w: discarded reply for broker %q", errBrokerRegistrationChanged, brokerID)
+	}
 	if err == nil && (cmd.Verb == desktop.VerbCreate || cmd.Verb == desktop.VerbStart || cmd.Verb == desktop.VerbRestart) {
-		a.wireHostCallbacks(brokerID, cmd.DesktopID)
+		a.wireHostCallbacks(brokerID, reg.mgr, cmd.DesktopID)
 	}
 	return res, err
 }
 
-func (a *LocalBrokerAdapter) wireHostCallbacks(brokerID, desktopID string) {
-	a.mu.RLock()
-	mgr := a.brokers[brokerID]
-	a.mu.RUnlock()
-	if mgr == nil {
-		return
-	}
+// wireHostCallbacks wires the run on mgr, the manager that executed the
+// command. Callbacks are dropped while mgr is not brokerID's registered manager.
+func (a *LocalBrokerAdapter) wireHostCallbacks(brokerID string, mgr *desktop.BrokerDesktopManager, desktopID string) {
 	alloc, ok := mgr.GetByDesktopID(desktopID)
 	if !ok || alloc.Mux == nil {
 		return
 	}
 	alloc.Mux.Gate().SetOnHostPause(func(ack desktop.ControlAck) {
+		if current, ok := a.manager(brokerID); !ok || current != mgr {
+			return
+		}
 		a.mu.RLock()
 		cb := a.onHostPause
 		a.mu.RUnlock()
@@ -108,6 +173,9 @@ func (a *LocalBrokerAdapter) wireHostCallbacks(brokerID, desktopID string) {
 	})
 	allocationID := alloc.AllocationID
 	alloc.Mux.Gate().SetOnSessionGeneration(func(sessionGen int64) {
+		if current, ok := a.manager(brokerID); !ok || current != mgr {
+			return
+		}
 		a.mu.RLock()
 		cb := a.onSessionGen
 		a.mu.RUnlock()
@@ -122,9 +190,7 @@ func (a *LocalBrokerAdapter) wireHostCallbacks(brokerID, desktopID string) {
 // example a remote broker with no dispatch path, or a co-located broker with
 // no isolated provider) is not ready, so placement refuses it early.
 func (a *LocalBrokerAdapter) PlacementReady(brokerID string) error {
-	a.mu.RLock()
-	mgr, ok := a.brokers[brokerID]
-	a.mu.RUnlock()
+	mgr, ok := a.manager(brokerID)
 	if ok && mgr.SourceUnverified() {
 		return desktop.ErrUnverifiedSource
 	}
@@ -168,9 +234,7 @@ func (a *LocalBrokerAdapter) SetBrokerUnreachable(brokerID string, unreachable b
 // desktop manager. An unregistered broker is a no-op: it has no gate to set
 // and placement on it fails closed anyway.
 func (a *LocalBrokerAdapter) SetBrokerDraining(brokerID string, draining bool) {
-	a.mu.RLock()
-	mgr, ok := a.brokers[brokerID]
-	a.mu.RUnlock()
+	mgr, ok := a.manager(brokerID)
 	if ok {
 		mgr.SetDraining(draining)
 	}
@@ -179,19 +243,18 @@ func (a *LocalBrokerAdapter) SetBrokerDraining(brokerID string, draining bool) {
 // BrokerDraining reports brokerID's local drain gate (false when the broker
 // is not registered).
 func (a *LocalBrokerAdapter) BrokerDraining(brokerID string) bool {
-	a.mu.RLock()
-	mgr, ok := a.brokers[brokerID]
-	a.mu.RUnlock()
+	mgr, ok := a.manager(brokerID)
 	return ok && mgr.Draining()
 }
 
 func (a *LocalBrokerAdapter) lookup(brokerID string) (*desktop.BrokerDesktopManager, error) {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.unreachable[brokerID] {
+	unreachable := a.unreachable[brokerID]
+	a.mu.RUnlock()
+	if unreachable {
 		return nil, fmt.Errorf("runtime broker %q unreachable", brokerID)
 	}
-	mgr, ok := a.brokers[brokerID]
+	mgr, ok := a.manager(brokerID)
 	if !ok {
 		return nil, fmt.Errorf("runtime broker %q has no registered desktop provider", brokerID)
 	}
@@ -418,11 +481,11 @@ func (a *LocalBrokerAdapter) DisconnectPrincipalBefore(ctx context.Context, brok
 func (a *LocalBrokerAdapter) PauseAndCloseAllLiveDesktops(ctx context.Context) error {
 	a.mu.RLock()
 	mgrs := make([]*desktop.BrokerDesktopManager, 0, len(a.brokers))
-	for id, mgr := range a.brokers {
-		if a.unreachable[id] || mgr == nil {
+	for id, reg := range a.brokers {
+		if a.unreachable[id] || reg.mgr == nil {
 			continue
 		}
-		mgrs = append(mgrs, mgr)
+		mgrs = append(mgrs, reg.mgr)
 	}
 	a.mu.RUnlock()
 	for _, mgr := range mgrs {
@@ -479,18 +542,14 @@ func (a *LocalBrokerAdapter) ServeStreamAuthorized(
 // bound to a single project (fixed console) and must be skipped by generic
 // placement. Unknown brokers are not excluded.
 func (a *LocalBrokerAdapter) ExcludedFromAutoPlacement(brokerID string) bool {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	mgr, ok := a.brokers[brokerID]
+	mgr, ok := a.manager(brokerID)
 	return ok && mgr.ExcludedFromAutoPlacement()
 }
 
 // DesktopSourceUnverified reports whether brokerID's desktop source is an
 // unverified fixed console.
 func (a *LocalBrokerAdapter) DesktopSourceUnverified(brokerID string) bool {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	mgr, ok := a.brokers[brokerID]
+	mgr, ok := a.manager(brokerID)
 	return ok && mgr.SourceUnverified()
 }
 

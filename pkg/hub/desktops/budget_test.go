@@ -200,9 +200,9 @@ func mgrOf(t *testing.T, env *testEnv, brokerID string) *desktop.BrokerDesktopMa
 	t.Helper()
 	env.adapter.mu.RLock()
 	defer env.adapter.mu.RUnlock()
-	mgr, ok := env.adapter.brokers[brokerID]
+	reg, ok := env.adapter.brokers[brokerID]
 	require.True(t, ok)
-	return mgr
+	return reg.mgr
 }
 
 func TestComponent_Budget_ChargesReleasesAndDuplicateDeleteReleasesOnce(t *testing.T) {

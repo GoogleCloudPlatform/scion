@@ -326,6 +326,17 @@ func (m *BrokerDesktopManager) managementOnly() bool {
 	return m.configErr == nil && m.cfg.ManagementProvider != nil
 }
 
+// UsesManagementOperationIdentity reports whether commands to this manager
+// must carry the Hub operation ID (exclusive management-only mode). The
+// answer comes from the configuration fixed at construction. An invalid
+// configuration is an error, never a legacy answer.
+func (m *BrokerDesktopManager) UsesManagementOperationIdentity() (bool, error) {
+	if m.configErr != nil {
+		return false, m.configErr
+	}
+	return m.managementOnly(), nil
+}
+
 // maxSettledDesktops bounds the settled set; beyond it the oldest entries
 // are forgotten (their desktops become "not known" again).
 const maxSettledDesktops = 4096
