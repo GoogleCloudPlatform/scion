@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/livediag"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
@@ -389,6 +390,14 @@ func (s *ProactiveScheduler) clearActiveDigest() (digestID, attemptID string) {
 	return s.clearActiveDigestLocked()
 }
 
+// recordCandidateListFailure reports a failed candidate read to live
+// diagnostics. A cancelled evaluation is not a failure.
+func (s *ProactiveScheduler) recordCandidateListFailure(ctx context.Context) {
+	if ctx.Err() == nil {
+		livediag.Record(livediag.SignalGate, "candidate_list_failed")
+	}
+}
+
 // Metrics returns the content-free ProactiveMetrics collector attached to this
 // scheduler.
 func (s *ProactiveScheduler) Metrics() *ProactiveMetrics {
@@ -525,6 +534,7 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 
 	digestRows, err := s.store.ListUpdatesForDigest(ctx, s.userID, 100)
 	if err != nil {
+		s.recordCandidateListFailure(ctx)
 		return false
 	}
 	if len(digestRows) == 0 {
@@ -563,6 +573,7 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 
 	candidates, err := s.store.ListPendingUpdatesForSpeech(ctx, s.userID, 10)
 	if err != nil {
+		s.recordCandidateListFailure(ctx)
 		return false
 	}
 	// Preserve every candidate exclusion observed during BuildDigestPlan once,
