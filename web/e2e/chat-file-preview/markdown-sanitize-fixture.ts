@@ -71,3 +71,92 @@ export async function runDisallowedCases(): Promise<CaseResult[]> {
     marked.parse = parseMarkdown;
   }
 }
+
+export interface ScionAttrCaseResult {
+  desc: string;
+  attrPresent: boolean;
+  attrValue: string | null;
+}
+
+export async function runStrictScionArtifactCases(): Promise<ScionAttrCaseResult[]> {
+  const renderer = await getMarkdownRenderer();
+  const parseMarkdown = marked.parse;
+  marked.parse = ((source: string) => source) as typeof marked.parse;
+  const id = '00000000-0000-4000-8000-000000000000';
+  const validUri = `scion://artifact/${id}`;
+  const cases: Array<{ desc: string; html: string; selector: string; attr: string }> = [
+    {
+      desc: 'valid canonical <a href>',
+      html: `<a href="${validUri}">ok</a>`,
+      selector: 'a',
+      attr: 'href',
+    },
+    {
+      desc: 'img[src] with U+FEFF',
+      html: `<img src="\uFEFF${validUri}" alt="x">`,
+      selector: 'img',
+      attr: 'src',
+    },
+    {
+      desc: 'img[src] with U+202F',
+      html: `<img src="\u202F${validUri}" alt="x">`,
+      selector: 'img',
+      attr: 'src',
+    },
+    {
+      desc: 'form[action] with U+FEFF',
+      html: `<form action="\uFEFF${validUri}"><button>go</button></form>`,
+      selector: 'form',
+      attr: 'action',
+    },
+    {
+      desc: 'svg a[href] with U+FEFF',
+      html: `<svg><a href="\uFEFF${validUri}"><text>x</text></a></svg>`,
+      selector: 'svg a',
+      attr: 'href',
+    },
+    {
+      desc: 'svg a[xlink:href] with U+FEFF',
+      html: `<svg><a xlink:href="\uFEFF${validUri}"><text>x</text></a></svg>`,
+      selector: 'svg a',
+      attr: 'xlink:href',
+    },
+    {
+      desc: 'a[href] with U+FEFF uppercase',
+      html: `<a href="\uFEFFSCION://artifact/${id}">x</a>`,
+      selector: 'a',
+      attr: 'href',
+    },
+    {
+      desc: 'a[href] with U+202F uppercase host',
+      html: `<a href="\u202Fscion://ARTIFACT/${id}">x</a>`,
+      selector: 'a',
+      attr: 'href',
+    },
+    {
+      desc: 'a[href] with U+200B format char',
+      html: `<a href="\u200B${validUri}">x</a>`,
+      selector: 'a',
+      attr: 'href',
+    },
+    {
+      desc: 'a[href] with tab in scheme',
+      html: `<a href="sci\ton://artifact/${id}">x</a>`,
+      selector: 'a',
+      attr: 'href',
+    },
+  ];
+  try {
+    return cases.map(({ desc, html, selector, attr }) => {
+      const rendered = renderer.renderInertFragment(html, { allowScionArtifactLinks: true });
+      const el = rendered.querySelector(selector);
+      return {
+        desc,
+        attrPresent: el?.hasAttribute(attr) ?? false,
+        attrValue: el?.getAttribute(attr) ?? null,
+      };
+    });
+  } finally {
+    marked.parse = parseMarkdown;
+  }
+}

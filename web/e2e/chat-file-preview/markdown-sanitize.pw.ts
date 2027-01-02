@@ -22,7 +22,7 @@
  */
 
 import { test, expect } from '@playwright/test';
-import type { CaseResult } from './markdown-sanitize-fixture.js';
+import type { CaseResult, ScionAttrCaseResult } from './markdown-sanitize-fixture.js';
 import { DISALLOWED_CASES } from '../../src/utils/__fixtures__/disallowed-markup.js';
 
 test('renderFragment removes disallowed markup in a real browser', async ({ page }) => {
@@ -43,5 +43,24 @@ test('renderFragment removes disallowed markup in a real browser', async ({ page
     // Nothing disallowed is left, even if the nodes are serialized and parsed again.
     expect(r.rendered, `${r.name}: rendered`).toEqual([]);
     expect(r.renderedRoundTrip, `${r.name}: rendered, round trip`).toEqual([]);
+  }
+});
+
+test('allowScionArtifactLinks strips Unicode-padded, mixed-case, and non-<a href> scion:// URIs in a real browser', async ({
+  page,
+}) => {
+  await page.route('**/api/**', (route) => route.abort());
+  await page.goto('/e2e/chat-file-preview/fixture.html');
+  const results: ScionAttrCaseResult[] = await page.evaluate(async () => {
+    const url = '/e2e/chat-file-preview/markdown-sanitize-fixture.ts';
+    const mod = (await import(url)) as typeof import('./markdown-sanitize-fixture.js');
+    return mod.runStrictScionArtifactCases();
+  });
+
+  const [valid, ...blocked] = results;
+  expect(valid?.attrPresent).toBe(true);
+  expect(valid?.attrValue).toBe('scion://artifact/00000000-0000-4000-8000-000000000000');
+  for (const r of blocked) {
+    expect(r.attrPresent, `${r.desc} should have attribute stripped`).toBe(false);
   }
 });

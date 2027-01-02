@@ -2534,7 +2534,7 @@ describe('scion-chat-message hub-only images', () => {
     await mount('Hello ![ext](https://elsewhere.example/a.png)');
     expect(renderFragmentSpy).toHaveBeenCalledWith(
       'Hello ![ext](https://elsewhere.example/a.png)',
-      { sameOriginImagesOnly: true, breaks: false }
+      { sameOriginImagesOnly: true, breaks: false, allowScionArtifactLinks: true }
     );
   });
 
@@ -2550,6 +2550,7 @@ describe('scion-chat-message hub-only images', () => {
     expect(renderFragmentSpy).toHaveBeenCalledWith('- Status: done\n**Next:** open PR', {
       sameOriginImagesOnly: true,
       breaks: true,
+      allowScionArtifactLinks: true,
     });
 
     renderFragmentSpy.mockReset();
@@ -2561,6 +2562,7 @@ describe('scion-chat-message hub-only images', () => {
     expect(renderFragmentSpy).toHaveBeenCalledWith('- Status: done\n**Next:** open PR', {
       sameOriginImagesOnly: true,
       breaks: false,
+      allowScionArtifactLinks: true,
     });
   });
 

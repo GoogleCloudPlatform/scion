@@ -1077,6 +1077,17 @@ export function parseArtifactRef(ref: string): ArtifactRefTarget | null {
 }
 
 /**
+ * Strictly parses an HTML `href` attribute value as a `scion://artifact/`
+ * reference via {@link parseArtifactRef}. Unlike plain-text parsing, any
+ * leading/trailing/embedded whitespace or ASCII control character is rejected.
+ */
+export function parseStrictArtifactHref(raw: string): ArtifactRefTarget | null {
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u0020\s]/.test(raw)) return null;
+  return parseArtifactRef(raw);
+}
+
+/**
  * Build the `<a class="entity-link artifact-link">` element for a matched
  * artifact reference. The text stays exactly as written; the data
  * attributes carry the parsed id and seq the click handler opens. Built
