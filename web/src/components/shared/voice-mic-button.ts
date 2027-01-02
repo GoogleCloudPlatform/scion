@@ -477,6 +477,14 @@ export class ScionVoiceMicButton extends LitElement {
       }
     }
 
+    /* Mute is changed on the Live page; this only reports it. */
+    .voice-muted-indicator {
+      display: inline-flex;
+      flex-shrink: 0;
+      font-size: 0.875rem;
+      color: var(--scion-warning-600);
+    }
+
     .voice-status-dot {
       display: inline-block;
       width: 0.5rem;
@@ -540,11 +548,6 @@ export class ScionVoiceMicButton extends LitElement {
     .voice-stop-btn:hover,
     .voice-retry-sync-btn:hover {
       background: var(--scion-bg-subtle);
-    }
-
-    .voice-proactive-btn[aria-pressed='true'] {
-      border-color: var(--scion-warning-500);
-      color: var(--scion-warning-600);
     }
 
     .voice-retry-sync-btn {
@@ -1010,11 +1013,6 @@ export class ScionVoiceMicButton extends LitElement {
     `;
   }
 
-  private readonly handleMuteUpdatesClick = (): void => {
-    if (!this.canInteract()) return;
-    void this.activeProactiveStore().toggleLocalMute();
-  };
-
   private readonly handleRetryMuteSyncClick = (): void => {
     if (!this.canInteract()) return;
     void this.activeProactiveStore().retryMuteSync();
@@ -1053,8 +1051,20 @@ export class ScionVoiceMicButton extends LitElement {
       proactive.allowAnnouncements &&
       !proactive.muted &&
       proactive.playbackOwnerElsewhere;
+    const showStrip =
+      showProactiveStrip && (proactive.muteSyncFailed || showListenHere || showStop);
     return html`
       <span class="voice-toolbar-control" data-voice-dot=${p.dotState}>
+        ${voiceModeEnabled() && proactive.muted
+          ? html`<span
+              class="voice-muted-indicator"
+              data-voice-muted-indicator
+              role="img"
+              aria-label="Updates muted on this device"
+              title="Updates muted on this device"
+              ><sl-icon name="volume-mute" aria-hidden="true"></sl-icon
+            ></span>`
+          : nothing}
         <button
           type="button"
           class="voice-mic-btn"
@@ -1096,25 +1106,9 @@ export class ScionVoiceMicButton extends LitElement {
             : nothing}
         <span class="voice-status-dot" data-dot-state=${p.dotState} aria-hidden="true"></span>
 
-        ${showProactiveStrip
+        ${showStrip
           ? html`
               <span class="voice-proactive-controls" data-voice-proactive-toolbar>
-                <button
-                  type="button"
-                  class="voice-proactive-btn"
-                  data-voice-mute-updates
-                  aria-pressed=${proactive.muted ? 'true' : 'false'}
-                  aria-label="Mute updates on this device"
-                  title=${proactive.muted
-                    ? 'Updates muted on this device. Click to unmute.'
-                    : 'Mute updates on this device'}
-                  @click=${this.handleMuteUpdatesClick}
-                >
-                  <sl-icon
-                    name=${proactive.muted ? 'volume-mute' : 'volume-up'}
-                    aria-hidden="true"
-                  ></sl-icon>
-                </button>
                 ${proactive.muteSyncFailed
                   ? html`
                       <button

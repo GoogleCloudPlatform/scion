@@ -93,21 +93,39 @@ describe('<scion-voice-mic-button> proactive toolbar controls', () => {
     return el;
   }
 
-  it('renders no standalone updates pill and keeps a separate Mute updates button', async () => {
+  it('offers no mute control and no updates pill in the toolbar', async () => {
     await mount();
     store.setUnreadPendingCount(3, false);
     await el.updateComplete;
 
     expect(el.shadowRoot!.querySelector('[data-voice-updates-badge]')).toBeNull();
-    expect(el.shadowRoot!.querySelector('.voice-updates-badge')).toBeNull();
-
-    const muteBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('[data-voice-mute-updates]')!;
-    expect(muteBtn.tagName).toBe('BUTTON');
-    expect(muteBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(muteBtn).not.toBe(el.shadowRoot!.querySelector('.voice-mic-btn'));
+    expect(el.shadowRoot!.querySelector('[data-voice-mute-updates]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-voice-muted-indicator]')).toBeNull();
+    // Nothing to hold, so no empty strip with its separator line.
+    expect(el.shadowRoot!.querySelector('[data-voice-proactive-toolbar]')).toBeNull();
   });
 
-  it('shows Muted here · Retry sync on HTTP 500 without activating microphone', async () => {
+  it('shows a named, non-interactive indicator while updates are muted, hands-free included', async () => {
+    await mount();
+    await store.toggleLocalMute();
+    await el.updateComplete;
+
+    const indicator = (): HTMLElement | null =>
+      el.shadowRoot!.querySelector<HTMLElement>('[data-voice-muted-indicator]');
+    expect(indicator()?.getAttribute('role')).toBe('img');
+    expect(indicator()?.getAttribute('aria-label')).toBe('Updates muted on this device');
+    expect(indicator()?.closest('a, button, [tabindex]')).toBeNull();
+
+    publishVoiceChromeSnapshot(snap({ micState: 'on_device', turnPhase: 'listening' }));
+    await el.updateComplete;
+    expect(indicator()).not.toBeNull();
+
+    await store.toggleLocalMute();
+    await el.updateComplete;
+    expect(indicator()).toBeNull();
+  });
+
+  it('shows Muted here · Retry sync when the mute sync fails, without activating the microphone', async () => {
     const getUserMedia = vi.fn();
     Object.defineProperty(navigator, 'mediaDevices', {
       value: { getUserMedia },
@@ -116,7 +134,7 @@ describe('<scion-voice-mic-button> proactive toolbar controls', () => {
     await mount();
 
     fetchMock.mockResolvedValueOnce(new Response('{}', { status: 500 }));
-    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-voice-mute-updates]')!.click();
+    await store.toggleLocalMute();
 
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('[data-voice-mute-retry-sync]')).toBeTruthy();
