@@ -26,7 +26,7 @@ stop_wrapper() {
 
 cleanup() {
   local pid pf
-  for pid in "${BG_PIDS[@]}"; do
+  for pid in ${BG_PIDS[@]+"${BG_PIDS[@]}"}; do
     pkill -TERM -P "$pid" 2>/dev/null || true
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -568,6 +568,103 @@ test_unsafe_pane_id_rejected() {
   pass_test "$tname"
 }
 
+# ---------------------------------------------------------------------------
+# Test 12: pick-agent and start-agent open fresh panes when none exist
+#          (no-stale-panes path under set -euo pipefail)
+# ---------------------------------------------------------------------------
+test_pick_and_start_open_fresh_pane_when_none_exists() {
+  local tname="pick-agent and start-agent open fresh pane when none exists without closing anything"
+  local dir
+  dir="$(new_fixture "t12")"
+
+  # Subcase A: scion-pick-agent.sh with no existing panes.
+  : >"${dir}/herdr.log"
+  if ! printf '1\n' | env \
+    "PATH=${dir}/bin:${PATH}" \
+    "HERDR_BIN_PATH=${dir}/bin/herdr" \
+    "HERDR_PLUGIN_STATE_DIR=${dir}/state" \
+    "HERDR_PLUGIN_CONTEXT_JSON={\"workspace_cwd\":\"${dir}/proj\"}" \
+    "FAKE_HERDR_LOG=${dir}/herdr.log" \
+    "FAKE_PROJECT_PATH=${dir}/proj" \
+    "FAKE_NEW_PANE_ID=p-new-12a" \
+    'FAKE_PANES_JSON={"result":{"panes":[]}}' \
+    bash "${SCRIPT_DIR}/scion-pick-agent.sh" >/dev/null 2>&1; then
+    fail_test "$tname (pick)" "scion-pick-agent.sh exited non-zero on fresh pane open"
+    return
+  fi
+
+  if ! grep -q '^pane run p-new-12a ' "${dir}/herdr.log"; then
+    fail_test "$tname (pick)" "expected pane run p-new-12a; log: $(cat "${dir}/herdr.log")"
+    return
+  fi
+  if grep -q '^pane close ' "${dir}/herdr.log"; then
+    fail_test "$tname (pick)" "should not close any pane when none existed; log: $(cat "${dir}/herdr.log")"
+    return
+  fi
+
+  # Subcase B: scion-start-agent.sh with no existing panes.
+  : >"${dir}/herdr.log"
+  if ! printf 'agent-a\n' | env \
+    "PATH=${dir}/bin:${PATH}" \
+    "HERDR_BIN_PATH=${dir}/bin/herdr" \
+    "HERDR_PLUGIN_STATE_DIR=${dir}/state" \
+    "HERDR_PLUGIN_CONTEXT_JSON={\"workspace_cwd\":\"${dir}/proj\"}" \
+    "FAKE_HERDR_LOG=${dir}/herdr.log" \
+    "FAKE_PROJECT_PATH=${dir}/proj" \
+    "FAKE_NEW_PANE_ID=p-new-12b" \
+    'FAKE_PANES_JSON={"result":{"panes":[]}}' \
+    bash "${SCRIPT_DIR}/scion-start-agent.sh" >/dev/null 2>&1; then
+    fail_test "$tname (start)" "scion-start-agent.sh exited non-zero on fresh pane open"
+    return
+  fi
+
+  if ! grep -q '^pane run p-new-12b ' "${dir}/herdr.log"; then
+    fail_test "$tname (start)" "expected pane run p-new-12b; log: $(cat "${dir}/herdr.log")"
+    return
+  fi
+  if grep -q '^pane close ' "${dir}/herdr.log"; then
+    fail_test "$tname (start)" "should not close any pane when none existed; log: $(cat "${dir}/herdr.log")"
+    return
+  fi
+
+  pass_test "$tname"
+}
+
+# ---------------------------------------------------------------------------
+# Test 13: stale_ids loops use Bash 3.2-safe empty-array expansion under set -u
+# ---------------------------------------------------------------------------
+test_stale_ids_guarded_for_bash32() {
+  local tname="stale_ids loops guard empty-array expansion for Bash 3.2 under set -u"
+  local script
+  for script in scion-discover.sh scion-pick-agent.sh scion-start-agent.sh; do
+    if grep -qE 'for old_id in "\$\{stale_ids\[@\]\}"' "${SCRIPT_DIR}/${script}"; then
+      fail_test "$tname" "${script} has unguarded \"\${stale_ids[@]}\" expansion (fails on Bash 3.2 with set -u)"
+      return
+    fi
+    # shellcheck disable=SC2016
+    if ! grep -qF 'for old_id in ${stale_ids[@]+"${stale_ids[@]}"}; do' "${SCRIPT_DIR}/${script}"; then
+      fail_test "$tname" "${script} missing Bash 3.2-safe \${stale_ids[@]+\"\${stale_ids[@]}\"} loop"
+      return
+    fi
+  done
+
+  if ! bash -euo pipefail -c '
+    f() {
+      local -a stale_ids=()
+      local old_id
+      for old_id in ${stale_ids[@]+"${stale_ids[@]}"}; do
+        return 1
+      done
+    }
+    f
+  '; then
+    fail_test "$tname" "guarded empty-array expansion failed under set -euo pipefail"
+    return
+  fi
+
+  pass_test "$tname"
+}
+
 main() {
   test_wrapper_records_and_cleans_pid
   test_discover_skips_live_pane
@@ -580,6 +677,8 @@ main() {
   test_discover_replaces_mismatched_lstart_pane
   test_discover_opens_fresh_pane_when_none_exists
   test_unsafe_pane_id_rejected
+  test_pick_and_start_open_fresh_pane_when_none_exists
+  test_stale_ids_guarded_for_bash32
 
   echo ""
   echo "Results: ${PASS} passed, ${FAIL} failed"

@@ -274,7 +274,7 @@ main() {
     || fail "Could not open a pane for $identifier."
 
   local old_id
-  for old_id in "${stale_ids[@]}"; do
+  for old_id in ${stale_ids[@]+"${stale_ids[@]}"}; do
     if ! close_stale_pane "$old_id"; then
       log "Warning: could not close stale pane ${old_id} for ${identifier}."
     fi
