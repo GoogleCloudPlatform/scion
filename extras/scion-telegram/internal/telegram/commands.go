@@ -87,6 +87,9 @@ type CommandHandler struct {
 	// ("template=broker,..."); empty falls back to the environment.
 	templateBrokers string
 
+	// templateChoices is the parsed template_choices plugin config value.
+	templateChoices templateChoices
+
 	// memberCache remembers successful group-membership checks for /status,
 	// keyed by "userID:chatID".
 	memberCache   map[string]memberCacheEntry

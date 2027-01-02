@@ -456,6 +456,11 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 			"statuses", strings.Join(unknown, ","))
 	}
 
+	choices, err := parseTemplateChoices(config[configKeyTemplateChoices])
+	if err != nil {
+		return nil, err
+	}
+
 	// disable_outbound_attachments guards host files, so a value that is not
 	// a boolean fails Configure instead of silently leaving it off.
 	disableOutboundAttachments := false
@@ -716,6 +721,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		return gen.active.Done
 	}
 	b.gen.commands.templateBrokers = config["template_brokers"]
+	b.gen.commands.templateChoices = choices
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
 	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.registerBaseURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
 	b.gen.registration.onLinkChange = func(telegramUserID string) {
@@ -3170,6 +3176,10 @@ func (b *TelegramBrokerV2) resolveUserMentions(ctx context.Context, store Store,
 // handleCallbackQuery handles a callback query with the callback handler of
 // configuration g.
 func (b *TelegramBrokerV2) handleCallbackQuery(ctx context.Context, g *configGen, cb *CallbackQuery) {
+	if cb != nil && strings.HasPrefix(cb.Data, newChoicePrefix) {
+		g.commands.handleNewChoice(ctx, cb)
+		return
+	}
 	resp, err := g.callbacks.HandleCallback(ctx, cb)
 	if err != nil {
 		b.log.Error("Callback handling failed", "error", err, "data", cb.Data)

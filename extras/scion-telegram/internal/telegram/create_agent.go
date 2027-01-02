@@ -138,6 +138,12 @@ func parseNewArgs(text string) (name, template, task string) {
 }
 
 func (h *CommandHandler) handleNew(msg *TGMessage) {
+	h.createFromCommand(msg, "")
+}
+
+// createFromCommand runs a /new message. chosen is the template picked from
+// the buttons of askTemplate; empty for the command itself.
+func (h *CommandHandler) createFromCommand(msg *TGMessage, chosen string) {
 	chatID := msg.Chat.ID
 	creator, ok := h.hubClient.(AgentCreator)
 	if !ok {
@@ -207,9 +213,27 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		return
 	}
 
+	if chosen != "" && template != "" { // template= was added to the message after the question
+		h.reply(chatID, newChoiceGone)
+		return
+	}
 	defTemplate, broker := projectDefaults(os.Getenv(newAgentDefaultsEnv), projectSlug)
 	if template == "" {
 		template = defTemplate
+		if set := h.templateChoices.forTemplate(defTemplate); set != nil {
+			if chosen == "" {
+				h.askTemplate(msg, set)
+				return
+			}
+			if templateChoices([][]templateChoice{set}).forTemplate(chosen) == nil {
+				h.reply(chatID, newChoiceGone) // the project default changed
+				return
+			}
+			template = chosen
+		} else if chosen != "" {
+			h.reply(chatID, newChoiceGone)
+			return
+		}
 	}
 
 	agentRole := templateRole(os.Getenv(templateRolesEnv), template)
