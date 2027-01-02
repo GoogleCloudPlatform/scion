@@ -35,9 +35,14 @@ import (
 )
 
 type closeRecorder struct {
+	done   chan struct{}
 	closes atomic.Int32
 	code   atomic.Uint32
 }
+
+func newCloseRecorder() *closeRecorder { return &closeRecorder{done: make(chan struct{})} }
+
+func (c *closeRecorder) Done() <-chan struct{} { return c.done }
 
 func (c *closeRecorder) CloseWithCode(code uint32, _ string) error {
 	c.closes.Add(1)
@@ -105,7 +110,7 @@ func (w *checkinWorld) arm(t *testing.T) {
 	require.NoError(t, err)
 	id, err := NewCheckinIdentity(w.p, &w.b, w.row, w.row.ConnectionEpoch)
 	require.NoError(t, err)
-	w.record, w.handle = r, &closeRecorder{}
+	w.record, w.handle = r, newCloseRecorder()
 	require.NoError(t, w.tr.Arm(context.Background(), r, id, w.handle))
 }
 
@@ -225,6 +230,58 @@ func TestCheckinReservationAndArmGuards(t *testing.T) {
 	w.assertEnded(t, 0)
 }
 
+// countingClock counts the timers created on it.
+type countingClock struct {
+	*clock.Fake
+	timers atomic.Int32
+}
+
+func (c *countingClock) AfterFunc(d time.Duration, f func()) clock.Timer {
+	c.timers.Add(1)
+	return c.Fake.AfterFunc(d, f)
+}
+
+// A session that has already ended, or cannot say, is never armed.
+func TestCheckinArmRefusesEndedSession(t *testing.T) {
+	ended := newCloseRecorder()
+	close(ended.done)
+	for name, handle := range map[string]*closeRecorder{"closed done": ended, "nil done": {}} {
+		t.Run(name, func(t *testing.T) {
+			w := newCheckinWorld(t)
+			id := w.record.id
+			w.tr.Disarm(w.record)
+			clk := &countingClock{Fake: w.clk}
+			w.tr.cfg.Clock = clk
+
+			old, err := w.tr.Reserve("s1")
+			require.NoError(t, err)
+			require.ErrorIs(t, w.tr.Arm(context.Background(), old, id, handle), ErrCheckinNotPending)
+			require.ErrorIs(t, w.tr.Arm(context.Background(), old, id, newCloseRecorder()), ErrCheckinNotPending,
+				"the refused record stays unarmable")
+			_, ok := w.tr.Pending("s1")
+			assert.False(t, ok)
+			_, err = w.tr.Reserve("s1")
+			require.ErrorIs(t, err, ErrCheckinNotPending, "reserved until its Disarm")
+			assert.Equal(t, CheckinNotTracked, refusalCause(t, w.refresh(context.Background())))
+			_, err = w.tr.Reserve("s1")
+			require.ErrorIs(t, err, ErrCheckinNotPending, "a check-in does not free the id")
+			assert.Zero(t, clk.timers.Load())
+			assert.Zero(t, handle.closes.Load(), "the tracker does not close an ended session")
+
+			w.tr.Disarm(old)
+			next, err := w.tr.Reserve("s1")
+			require.NoError(t, err)
+			live := newCloseRecorder()
+			require.NoError(t, w.tr.Arm(context.Background(), next, id, live))
+			w.tr.Disarm(old)
+			assert.Equal(t, 1, w.tracked(), "a stale Disarm keeps the successor")
+			w.clk.Advance(35 * time.Second)
+			assert.Equal(t, int32(1), live.closes.Load())
+			assert.Zero(t, w.tracked())
+		})
+	}
+}
+
 // A stale disconnect and stale timers of a retired connection never disturb a
 // successor, on the same tracker or on another runtime's.
 func TestCheckinReplacementIsolated(t *testing.T) {
@@ -243,7 +300,7 @@ func TestCheckinReplacementIsolated(t *testing.T) {
 	other := NewCheckinTracker(CheckinConfig{Clock: w.clk})
 	r2, err := other.Reserve("s1")
 	require.NoError(t, err)
-	h2 := &closeRecorder{}
+	h2 := newCloseRecorder()
 	require.NoError(t, other.Arm(context.Background(), r2, w.record.id, h2))
 	other.Disarm(w.record) // a foreign record is not in this tracker
 	w.tr.Disarm(w.record)

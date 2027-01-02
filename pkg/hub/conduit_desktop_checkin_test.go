@@ -18,9 +18,11 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -260,4 +262,253 @@ func TestConduitDesktopCheckin_AgentAndBrokerSessionsUnaffected(t *testing.T) {
 	ps, err := f.regStore.ListPrincipalSessions(ctx, registry.PrincipalAgent, agent.ID)
 	require.NoError(t, err)
 	assert.Len(t, ps.Sessions, 1)
+}
+
+// gatedCheckStore holds every CheckDesktopGuestSession, ignoring ctx.
+type gatedCheckStore struct {
+	store.Store
+	entered, release, returned chan struct{}
+	calls                      atomic.Int32
+}
+
+func (g *gatedCheckStore) CheckDesktopGuestSession(ctx context.Context, bindingID, sessionID, hash string, l store.DesktopGuestLaunch, now time.Time) (*store.DesktopGuestBinding, error) {
+	g.calls.Add(1)
+	g.entered <- struct{}{}
+	<-g.release
+	b, err := g.Store.CheckDesktopGuestSession(context.WithoutCancel(ctx), bindingID, sessionID, hash, l, now)
+	g.returned <- struct{}{}
+	return b, err
+}
+
+func gate(f *desktopGuestFixture) *gatedCheckStore {
+	g := &gatedCheckStore{Store: f.srv.store, entered: make(chan struct{}, 16), release: make(chan struct{}), returned: make(chan struct{}, 16)}
+	f.srv.store = g
+	return g
+}
+
+// trafficGuest is a guest session whose Ping traffic is driven and observed.
+type trafficGuest struct {
+	ls       conduit.LocalSession
+	welcome  *conduitv1.Welcome
+	clk      *clock.Fake
+	interval time.Duration
+	pongs    chan struct{}
+	seen     atomic.Int32
+}
+
+func dialTrafficGuest(t *testing.T, f *desktopGuestFixture, tok string) *trafficGuest {
+	t.Helper()
+	g := &trafficGuest{clk: clock.NewFake(time.Now()), pongs: make(chan struct{}, 64)}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	d := &ws.Dialer{URL: f.wsURL("/api/v1/conduit"), Header: func(context.Context) (http.Header, error) {
+		return http.Header{"Authorization": {"Bearer " + tok}}, nil
+	}}
+	s, w, err := conduit.Dial(ctx, d, conduit.Config{Clock: g.clk, Interceptor: func(dir conduit.Direction, fr *conduitv1.Frame) []*conduitv1.Frame {
+		if dir == conduit.Inbound && fr.GetPong() != nil {
+			g.seen.Add(1)
+			g.pongs <- struct{}{}
+		}
+		return []*conduitv1.Frame{fr}
+	}}, f.hello())
+	require.NoError(t, err)
+	g.ls, g.welcome = s.(conduit.LocalSession), w
+	g.interval = time.Duration(w.GetPingIntervalMs()) * time.Millisecond
+	require.Positive(t, g.interval)
+	t.Cleanup(func() { _ = g.ls.Close() })
+	return g
+}
+
+// ping sends one Ping and waits for the relay's Pong.
+func (g *trafficGuest) ping(t *testing.T) {
+	t.Helper()
+	g.clk.Advance(g.interval)
+	relaytest.Wait(t, g.pongs, "pong from the relay")
+}
+
+// Real Ping traffic during a blocked evaluation neither credits nor delays
+// the deadline, and the late success arms nothing.
+func TestConduitDesktopCheckin_TrafficDuringBlockedEvaluationGivesNoCredit(t *testing.T) {
+	f, ck, tok := newCheckinFixture(t)
+	gated := gate(f)
+	g := dialTrafficGuest(t, f, tok)
+	waitArmed(t, ck)
+	ck.Advance(30 * time.Second)
+	require.NoError(t, g.ls.RefreshAuth([]byte(tok), 0))
+	relaytest.Wait(t, gated.entered, "evaluation blocked")
+	for range 3 {
+		g.ping(t)
+	}
+	ck.Advance(5*time.Second - time.Nanosecond)
+	for range 3 {
+		g.ping(t)
+	}
+	assertSessionOpen(t, g.ls)
+	t.Logf("pongs observed while evaluation blocked, before the deadline: %d", g.seen.Load())
+	ck.Advance(time.Nanosecond)
+	assert.Equal(t, uint32(conduit.CloseUnauthenticated), waitSessionClosed(t, g.ls), "closed at the original deadline, evaluator still blocked")
+	assert.Zero(t, ck.Pending())
+
+	close(gated.release) // late success
+	relaytest.Wait(t, gated.returned, "late check result")
+	f.waitBound(t, "")
+	assert.Zero(t, ck.Pending(), "late success armed nothing")
+	assert.Equal(t, int32(1), gated.calls.Load())
+}
+
+// Refreshes coalesced behind a blocked one earn no deadline of their own.
+func TestConduitDesktopCheckin_CoalescedRefreshesGiveNoCredit(t *testing.T) {
+	f, ck, tok := newCheckinFixture(t)
+	gated := gate(f)
+	g := dialTrafficGuest(t, f, tok)
+	waitArmed(t, ck)
+	ck.Advance(10 * time.Second)
+	require.NoError(t, g.ls.RefreshAuth([]byte(tok), 0))
+	relaytest.Wait(t, gated.entered, "first evaluation blocked")
+	for range 5 {
+		require.NoError(t, g.ls.RefreshAuth([]byte(tok), 0))
+	}
+	g.ping(t)
+	assert.Equal(t, int32(1), gated.calls.Load(), "later frames wait behind the first")
+	ck.Advance(3 * time.Second)
+	gated.release <- struct{}{} // only this one commits
+	relaytest.Wait(t, gated.entered, "the coalesced evaluation")
+	waitArmed(t, ck)
+	ck.Advance(35*time.Second - time.Nanosecond)
+	g.ping(t)
+	assertSessionOpen(t, g.ls)
+	ck.Advance(time.Nanosecond)
+	waitSessionClosed(t, g.ls)
+	close(gated.release)
+	assert.Equal(t, int32(2), gated.calls.Load(), "six frames, two evaluations")
+	f.waitBound(t, "")
+	assert.Zero(t, ck.Pending())
+}
+
+// A check-in entered after the arm reads current state.
+func TestConduitDesktopCheckin_PostArmEntryChecksCurrentState(t *testing.T) {
+	f, ck, tok := newCheckinFixture(t)
+	ls, wel, err := f.dialGuest(t, tok, f.hello())
+	require.NoError(t, err)
+	waitArmed(t, ck)
+	f.waitBound(t, wel.GetSessionId())
+	rt := f.srv.conduit.Load()
+	other := f.guestRows(t)[0].Session
+	other.SessionID, other.RelayGeneration = tid("other"), rt.relay.Generation()
+	ctx := context.Background()
+	_, err = rt.registry.InsertSessionWithNextEpoch(ctx, other)
+	require.NoError(t, err)
+	_, err = rt.registry.DeleteSessionCAS(ctx, other.SessionID, other.RelayInstanceID, other.RelayGeneration)
+	require.NoError(t, err)
+	assertSessionOpen(t, ls)
+	require.NoError(t, ls.RefreshAuth([]byte(tok), 0))
+	assert.Equal(t, uint32(conduit.CloseUnauthenticated), waitSessionClosed(t, ls))
+	assert.Zero(t, ck.Pending())
+}
+
+// armCounter counts initial/renewed deadline timers.
+type armCounter struct {
+	*clock.Fake
+	arms atomic.Int32
+}
+
+func (a *armCounter) AfterFunc(d time.Duration, f func()) clock.Timer {
+	if d == desktops.DefaultInitialCheckinDeadline {
+		a.arms.Add(1)
+	}
+	return a.Fake.AfterFunc(d, f)
+}
+
+type bindFailStore struct{ store.Store }
+
+func (bindFailStore) BindDesktopGuestEpoch(context.Context, string, string, int64, store.DesktopGuestLaunch) (*store.DesktopGuestBinding, error) {
+	return nil, errors.New("bind unavailable")
+}
+
+func newArmCountingFixture(t *testing.T) (*desktopGuestFixture, *armCounter, chan struct{}, string) {
+	t.Helper()
+	ck := &armCounter{Fake: clock.NewFake(time.Now())}
+	revalidated := make(chan struct{}, 4)
+	f := newDesktopGuestFixtureWith(t, func(o *ConduitRelayOptions) {
+		o.DesktopCheckin = desktops.CheckinConfig{Clock: ck}
+		o.testHookRevalidated = func() { revalidated <- struct{}{} }
+	})
+	tok, _ := f.redeem(t)
+	return f, ck, revalidated, tok
+}
+
+// assertRecordRemoved proves no record remains: the id can be reserved again.
+func assertRecordRemoved(t *testing.T, f *desktopGuestFixture, sessionID string) {
+	t.Helper()
+	tr := f.srv.conduit.Load().checkins
+	require.Eventually(t, func() bool {
+		r, err := tr.Reserve(sessionID)
+		if err == nil {
+			tr.Disarm(r)
+		}
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond, "record removed")
+}
+
+// A refused bind leaves a never-armed reservation that is removed.
+func TestConduitDesktopCheckin_NeverArmedBindFailureIsCleanedUp(t *testing.T) {
+	f, ck, revalidated, tok := newArmCountingFixture(t)
+	f.srv.store = bindFailStore{f.srv.store}
+	ls, wel, err := f.dialGuest(t, tok, f.hello())
+	require.NoError(t, err)
+	relaytest.Wait(t, revalidated, "revalidation")
+	waitSessionClosed(t, ls)
+	assertRecordRemoved(t, f, wel.GetSessionId())
+	assert.Zero(t, ck.arms.Load(), "never armed")
+	assert.Zero(t, ck.Pending())
+}
+
+// A disconnect the relay has seen while the bind is in flight creates no
+// deadline timer, and nothing closes the session a second time.
+func TestConduitDesktopCheckin_DisconnectDuringPausedBind(t *testing.T) {
+	f, ck, revalidated, tok := newArmCountingFixture(t)
+	paused := &bindPausingStore{Store: f.srv.store, entered: make(chan struct{}), release: make(chan struct{})}
+	f.srv.store = paused
+	ls, wel, err := f.dialGuest(t, tok, f.hello())
+	require.NoError(t, err)
+	relaytest.Wait(t, paused.entered, "bind in flight")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	relaySide, _, ok := f.srv.conduit.Load().relay.Local(ctx, wel.GetSessionId())
+	require.True(t, ok)
+	require.NoError(t, ls.Close())
+	relaytest.Wait(t, relaySide.Done(), "relay saw the disconnect")
+	ended := relaySide.Err()
+	close(paused.release)
+	relaytest.Wait(t, revalidated, "bind returned")
+	assertRecordRemoved(t, f, wel.GetSessionId())
+	assert.Zero(t, ck.arms.Load(), "a disconnected session is never armed")
+	assert.Zero(t, ck.Pending())
+	assert.Equal(t, ended, relaySide.Err(), "the session end is unchanged")
+	f.waitBound(t, "")
+}
+
+// A disconnect right after the arm stops the one timer, releases only that
+// connection and frees the record for a successor.
+func TestConduitDesktopCheckin_DisconnectAfterArmReleasesAndFrees(t *testing.T) {
+	f, ck, revalidated, tok := newArmCountingFixture(t)
+	ls, wel, err := f.dialGuest(t, tok, f.hello())
+	require.NoError(t, err)
+	relaytest.Wait(t, revalidated, "armed")
+	assert.Equal(t, int32(1), ck.arms.Load(), "healthy admission arms once")
+	assert.Equal(t, 1, ck.Pending())
+	require.NoError(t, ls.Close())
+	assertRecordRemoved(t, f, wel.GetSessionId())
+	f.waitBound(t, "")
+	assert.Zero(t, ck.Pending())
+
+	next, welNext, err := f.dialGuest(t, tok, f.hello())
+	require.NoError(t, err)
+	relaytest.Wait(t, revalidated, "successor armed")
+	f.waitBound(t, welNext.GetSessionId())
+	assert.Equal(t, int32(2), ck.arms.Load())
+	released, err := f.creds.Release(context.Background(), f.binding(t).ID, wel.GetSessionId())
+	require.NoError(t, err)
+	assert.False(t, released, "the predecessor's release touches nothing")
+	assertSessionOpen(t, next)
 }

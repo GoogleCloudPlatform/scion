@@ -72,10 +72,12 @@ func (c CheckinConfig) withDefaults() CheckinConfig {
 	return c
 }
 
-// CheckinHandle closes a tracked guest session. conduit.LocalSession
-// satisfies it.
+// CheckinHandle is a tracked guest session: it can be closed, and Done
+// returns one channel that is closed when the session has ended.
+// conduit.LocalSession satisfies it.
 type CheckinHandle interface {
 	CloseWithCode(code uint32, reason string) error
+	Done() <-chan struct{}
 }
 
 // CheckinIdentity is the immutable identity of one armed guest connection.
@@ -187,8 +189,10 @@ func (t *CheckinTracker) Pending(sessionID string) (*CheckinRecord, bool) {
 }
 
 // Arm moves the pending record r to armed and starts its initial deadline. It
-// fails, and can never revive r, once r was refused, disarmed or replaced, or
-// ctx ended.
+// fails, and can never revive r, once r was refused, disarmed or replaced, ctx
+// ended, or the session of handle has already ended. In the last case r stays
+// reserved, unarmable, until its Disarm. A session ending after Arm is left to
+// Disarm.
 func (t *CheckinTracker) Arm(ctx context.Context, r *CheckinRecord, id CheckinIdentity, handle CheckinHandle) error {
 	if t == nil || r == nil || handle == nil {
 		return ErrCheckinNotPending
@@ -196,6 +200,13 @@ func (t *CheckinTracker) Arm(ctx context.Context, r *CheckinRecord, id CheckinId
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if ctx.Err() != nil || t.records[r.sessionID] != r || r.state != checkinPending || id.SessionID != r.sessionID {
+		return ErrCheckinNotPending
+	}
+	done := handle.Done()
+	if done == nil || isClosed(done) {
+		// Not dropLocked: the reservation still fences its session id while
+		// the connection unwinds.
+		r.state = checkinTerminal
 		return ErrCheckinNotPending
 	}
 	r.state, r.id, r.handle = checkinArmed, id, handle
@@ -215,6 +226,16 @@ func (t *CheckinTracker) Disarm(r *CheckinRecord) {
 		r.state = checkinDisarmed
 	}
 	t.dropLocked(r)
+}
+
+// isClosed reports, without waiting, whether done is closed.
+func isClosed(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 // armTimerLocked replaces r's deadline and timer.
