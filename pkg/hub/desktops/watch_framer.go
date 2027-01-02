@@ -34,8 +34,15 @@ import (
 // The Hub is the only RFB client of one guest capture source. The framer
 // delimits every message by its validated protocol lengths, never by where
 // transport reads end, and publishes only complete framebuffers. It logs
-// nothing and its errors carry no guest-supplied bytes. Nothing routes to it
-// yet.
+// nothing and its errors carry no guest strings or payloads (numeric message
+// types, encodings and geometry do appear). Nothing routes to it yet.
+//
+// Invalidation and caches: every snapshot carries the generation it was
+// painted in. WatchFramer.Invalidate advances the generation and tells the
+// sink to retire older ones before it returns, so the sink, which admits
+// snapshots and retires generations under one lock of its own, can never keep
+// or hand out a pre-invalidation snapshot afterwards. This is a source
+// resync, not viewer revocation: which viewers may watch is not decided here.
 
 var (
 	// ErrWatchProtocol reports guest bytes outside the pinned RFB profile.
@@ -46,16 +53,27 @@ var (
 	// ErrWatchStalled reports a handshake, message or write that did not
 	// finish within the configured stall timeout.
 	ErrWatchStalled = errors.New("desktop watch: capture stream stalled")
+	// ErrWatchAlreadyRun reports a second call to Run.
+	ErrWatchAlreadyRun = errors.New("desktop watch: framer already run")
 )
 
-// WatchFrameSink receives the framer's output. Both methods are called from
-// the Run goroutine and must not block on network I/O.
+// WatchFrameSink receives the framer's output. No method may block on network
+// I/O, and the framer holds no lock while calling any of them.
 type WatchFrameSink interface {
-	// Publish hands over one complete snapshot. The sink owns ref and must
-	// Release it.
-	Publish(ref *WatchFrameRef)
-	// Invalidate reports that earlier snapshots no longer describe the
-	// source (resize or end of stream), so none should start a new viewer.
+	// Publish offers one complete snapshot, from the Run goroutine. The sink
+	// must refuse it, returning false and keeping no reference, if
+	// ref.Generation() is older than one already retired; that check and the
+	// admission must be atomic with Retire. On true the sink owns ref and must
+	// Release it; on false the framer releases it.
+	Publish(ref *WatchFrameRef) bool
+	// Retire makes every snapshot of a generation older than generation
+	// unusable for new viewers, including cached ones. It is called from the
+	// goroutine that calls WatchFramer.Invalidate, possibly concurrently and
+	// out of order, so the sink keeps the highest value seen.
+	Retire(generation uint64)
+	// Invalidate reports, from the Run goroutine, that no earlier snapshot
+	// describes the source any more (resize or end of stream), so none should
+	// start a new viewer.
 	Invalidate()
 }
 
@@ -84,7 +102,7 @@ type WatchFramer struct {
 	started  atomic.Bool
 	stalled  atomic.Bool
 	geometry atomic.Uint32 // width<<16 | height; 0 before ServerInit
-	epoch    atomic.Uint64 // advanced by Invalidate
+	epoch    atomic.Uint64 // generation, advanced by Invalidate
 	writeMu  sync.Mutex
 
 	// Owned by the Run goroutine.
@@ -113,11 +131,12 @@ func NewWatchFramer(cfg WatchFramerConfig) (*WatchFramer, error) {
 
 // Run performs the handshake and frames updates until the stream fails, the
 // source misbehaves or ctx ends. It always returns a non-nil error, closes the
-// stream, releases the working surface and invalidates the sink. A second call
-// fails.
+// stream, releases the working surface and invalidates the sink.
+// ErrWatchSourceUnqualified is reported even if the stream also stalled or ctx
+// ended. A second call returns ErrWatchAlreadyRun and does nothing.
 func (f *WatchFramer) Run(ctx context.Context) (err error) {
 	if !f.started.CompareAndSwap(false, true) {
-		return errors.New("desktop watch: framer already run")
+		return ErrWatchAlreadyRun
 	}
 	stopCancel := context.AfterFunc(ctx, func() { _ = f.cfg.Stream.Close() })
 	defer func() {
@@ -126,6 +145,8 @@ func (f *WatchFramer) Run(ctx context.Context) (err error) {
 		f.freeSurface()
 		f.cfg.Sink.Invalidate()
 		switch {
+		case errors.Is(err, ErrWatchSourceUnqualified):
+			// A disqualified source must stay visible to the caller.
 		case ctx.Err() != nil:
 			err = ctx.Err()
 		case f.stalled.Load():
@@ -164,12 +185,15 @@ func (f *WatchFramer) Run(ctx context.Context) (err error) {
 	}
 }
 
-// Invalidate discards the baseline: nothing more is published until a new
-// full-coverage surface has arrived. It asks the source for one at once,
-// since an outstanding incremental request may never be answered on an idle
-// desktop. It is safe for concurrent use and may block on the write.
+// Invalidate discards the baseline: it advances the generation and retires
+// older ones on the sink, so that once it returns no earlier snapshot can be
+// admitted, and nothing more is published until a new full-coverage surface
+// has arrived. It asks the source for one at once, since an outstanding
+// incremental request may never be answered on an idle desktop. It is safe for
+// concurrent use and may block on the write. The caller must not hold a lock
+// that the sink's Retire takes.
 func (f *WatchFramer) Invalidate() {
-	f.epoch.Add(1)
+	f.cfg.Sink.Retire(f.epoch.Add(1))
 	g := f.geometry.Load()
 	if g == 0 {
 		return // the initial request is already non-incremental
@@ -352,15 +376,20 @@ func (f *WatchFramer) update() error {
 	if !painted || !f.coverage.complete() || f.epoch.Load() != f.seen {
 		return nil
 	}
-	ref, ok := newWatchSnapshot(f.budgets, uint16(f.width), uint16(f.height), f.seq+1, f.surface)
+	ref, ok := newWatchSnapshot(f.budgets, uint16(f.width), uint16(f.height), f.seq+1, f.seen, f.surface)
 	f.declined = !ok
 	if !ok {
 		// Older snapshots are still pinned. Drop this one, keep the stream,
 		// and ask for the whole surface again.
 		return nil
 	}
+	// Invalidate may have run while the snapshot was reserved and encoded.
+	// The sink's generation check closes the window after this one.
+	if f.epoch.Load() != f.seen || !f.cfg.Sink.Publish(ref) {
+		ref.Release()
+		return nil
+	}
 	f.seq++
-	f.cfg.Sink.Publish(ref)
 	return nil
 }
 

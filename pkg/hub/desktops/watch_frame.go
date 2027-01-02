@@ -36,6 +36,7 @@ type watchSnapshot struct {
 	budgets       watchBudgets
 	width, height uint16
 	sequence      uint64
+	generation    uint64
 
 	mu     sync.Mutex
 	refs   int
@@ -59,6 +60,11 @@ func (r *WatchFrameRef) Height() uint16 { return r.s.height }
 
 // Sequence numbers the published snapshots of one framer, starting at 1.
 func (r *WatchFrameRef) Sequence() uint64 { return r.s.sequence }
+
+// Generation is the framer's invalidation generation the pixels belong to. A
+// sink that has been told to retire a newer generation must not use them to
+// start a viewer.
+func (r *WatchFrameRef) Generation() uint64 { return r.s.generation }
 
 // Update returns the complete Raw FramebufferUpdate message. The bytes are
 // shared and read-only. It returns nil once this reference is released.
@@ -118,23 +124,28 @@ func (r *WatchFrameRef) Release() {
 	if s.refs > 0 {
 		return
 	}
-	n := len(s.update) + len(s.resize)
+	// One release per reservation, as WatchByteBudget requires.
+	updateBytes, resizeBytes := len(s.update), len(s.resize)
 	s.update, s.resize = nil, nil
-	s.budgets.release(uint64(n))
+	s.budgets.release(uint64(updateBytes))
+	if resizeBytes > 0 {
+		s.budgets.release(uint64(resizeBytes))
+	}
 }
 
 // newWatchSnapshot encodes pixels into a snapshot holding one reference. It
 // returns false, having allocated nothing, if the budgets decline it.
-func newWatchSnapshot(budgets watchBudgets, width, height uint16, sequence uint64, pixels []byte) (*WatchFrameRef, bool) {
+func newWatchSnapshot(budgets watchBudgets, width, height uint16, sequence, generation uint64, pixels []byte) (*WatchFrameRef, bool) {
 	if !budgets.reserve(uint64(watchUpdateHeaderBytes + len(pixels))) {
 		return nil, false
 	}
 	s := &watchSnapshot{
-		budgets:  budgets,
-		width:    width,
-		height:   height,
-		sequence: sequence,
-		refs:     1,
+		budgets:    budgets,
+		width:      width,
+		height:     height,
+		sequence:   sequence,
+		generation: generation,
+		refs:       1,
 		update: desktop.EncodeRFBFramebufferUpdateRaw(&desktop.Framebuffer{
 			Width: width, Height: height, Pixels: pixels,
 		}),

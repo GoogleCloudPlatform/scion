@@ -175,15 +175,27 @@ type watchPublished struct {
 type watchSink struct {
 	keep      bool // hold references instead of releasing them
 	onPublish func(*WatchFrameRef)
+	// beforeAdmit runs inside Publish before the generation check.
+	beforeAdmit func(*WatchFrameRef)
 
 	mu            sync.Mutex
+	retired       uint64
+	rejected      int
 	frames        []watchPublished
 	refs          []*WatchFrameRef
 	invalidations int
 }
 
-func (s *watchSink) Publish(ref *WatchFrameRef) {
+func (s *watchSink) Publish(ref *WatchFrameRef) bool {
+	if s.beforeAdmit != nil {
+		s.beforeAdmit(ref)
+	}
 	s.mu.Lock()
+	if ref.Generation() < s.retired {
+		s.rejected++
+		s.mu.Unlock()
+		return false
+	}
 	s.frames = append(s.frames, watchPublished{ref.Width(), ref.Height(), ref.Sequence(), bytes.Clone(ref.Update())})
 	if s.keep {
 		s.refs = append(s.refs, ref)
@@ -195,6 +207,13 @@ func (s *watchSink) Publish(ref *WatchFrameRef) {
 	if !s.keep {
 		ref.Release()
 	}
+	return true
+}
+
+func (s *watchSink) Retire(generation uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retired = max(s.retired, generation)
 }
 
 func (s *watchSink) Invalidate() {
@@ -435,7 +454,7 @@ func TestWatchFramerResizeSharedVariantAndAccounting(t *testing.T) {
 
 func TestWatchFramerConcurrentRelease(t *testing.T) {
 	ledger := NewWatchByteLedger(watchTestLimit)
-	ref, ok := newWatchSnapshot(watchBudgets{ledger, NewWatchByteLedger(watchTestLimit)}, 2, 2, 1, make([]byte, 16))
+	ref, ok := newWatchSnapshot(watchBudgets{ledger, NewWatchByteLedger(watchTestLimit)}, 2, 2, 1, 0, make([]byte, 16))
 	require.True(t, ok)
 	var wg sync.WaitGroup
 	for range 16 {
@@ -700,7 +719,9 @@ func TestWatchFramerInvalidateOnIdleDesktop(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, <-p.done, context.Canceled)
 	p.h.requireEmptyLedgers(t)
-	assert.Error(t, p.h.framer.Run(context.Background()), "second run")
+	invalidations := p.h.sink.invalidations
+	require.ErrorIs(t, p.h.framer.Run(context.Background()), ErrWatchAlreadyRun)
+	assert.Equal(t, invalidations, p.h.sink.invalidations, "a refused run must not touch the sink")
 }
 
 func TestWatchFramerStall(t *testing.T) {
@@ -710,7 +731,19 @@ func TestWatchFramerStall(t *testing.T) {
 			p.handshake(4, 4)
 			p.send(watchUpdate(watchRaw(0, 0, 4, 4, 1))[:20])
 		},
-		"write": func(p *watchPipe) { p.send([]byte("RFB 003.008\n")) }, // never read the reply
+		"handshake write": func(p *watchPipe) { p.send([]byte("RFB 003.008\n")) }, // never read the reply
+		"update request write": func(p *watchPipe) {
+			p.handshake(4, 4)
+			p.send(watchUpdate(watchRaw(0, 0, 4, 4, 1)))
+			<-p.frames // the next request is never read
+		},
+		"invalidate write": func(p *watchPipe) {
+			p.handshake(4, 4)
+			p.send(watchUpdate(watchRaw(0, 0, 4, 4, 1)))
+			<-p.frames
+			p.expect(10)
+			go p.h.framer.Invalidate() // its request is never read
+		},
 	}
 	for name, stall := range stalls {
 		t.Run(name, func(t *testing.T) {
@@ -724,6 +757,206 @@ func TestWatchFramerStall(t *testing.T) {
 			}
 			assert.Empty(t, p.frames)
 			p.h.requireEmptyLedgers(t)
+		})
+	}
+}
+
+// watchTestBudget is a ledger that checks each Release matches an outstanding
+// reservation, and can pause one Reserve of a given size.
+type watchTestBudget struct {
+	ledger *WatchByteLedger
+
+	mu          sync.Mutex
+	outstanding map[uint64]int
+	released    map[uint64]int
+	unmatched   []uint64
+	pauseSize   uint64
+	entered     chan struct{}
+	resume      chan struct{}
+}
+
+func newWatchTestBudget() *watchTestBudget {
+	return &watchTestBudget{
+		ledger:      NewWatchByteLedger(watchTestLimit),
+		outstanding: map[uint64]int{},
+		released:    map[uint64]int{},
+		entered:     make(chan struct{}),
+		resume:      make(chan struct{}),
+	}
+}
+
+func (b *watchTestBudget) Reserve(n uint64) bool {
+	b.mu.Lock()
+	pause := n == b.pauseSize
+	if pause {
+		b.pauseSize = 0
+	}
+	b.mu.Unlock()
+	if pause {
+		close(b.entered)
+		<-b.resume
+	}
+	if !b.ledger.Reserve(n) {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.outstanding[n]++
+	return true
+}
+
+func (b *watchTestBudget) Release(n uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.outstanding[n] == 0 {
+		b.unmatched = append(b.unmatched, n)
+		return
+	}
+	b.outstanding[n]--
+	b.released[n]++
+	b.ledger.Release(n)
+}
+
+func (b *watchTestBudget) releases(n uint64) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.released[n]
+}
+
+func TestWatchFramerReleasesEachReservationSeparately(t *testing.T) {
+	budget := newWatchTestBudget()
+	ref, ok := newWatchSnapshot(watchBudgets{budget, NewWatchByteLedger(watchTestLimit)}, 2, 2, 1, 0, make([]byte, 16))
+	require.True(t, ok)
+	_, ok = ref.ResizeUpdate()
+	require.True(t, ok)
+	ref.Release()
+	assert.Empty(t, budget.unmatched)
+	assert.Equal(t, 1, budget.releases(32))
+	assert.Equal(t, 1, budget.releases(44))
+	assert.Zero(t, budget.ledger.Used())
+}
+
+// TestWatchFramerInvalidateRacingPublication holds a complete post-handshake
+// snapshot at each step on its way to the sink, invalidates, and lets it go.
+func TestWatchFramerInvalidateRacingPublication(t *testing.T) {
+	// 4x4: surface 64 + coverage 2, snapshot 80.
+	const work, snap = uint64(66), uint64(80)
+	for _, stage := range []string{"during reservation", "at sink admission"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			p := startWatchPipe(t, ctx, 30*time.Second)
+			budget := newWatchTestBudget()
+			// Run is blocked on the guest's version, so these are not yet read.
+			p.h.framer.budgets.desktop = budget
+			entered, resume := budget.entered, budget.resume
+			p.handshake(4, 4)
+			p.send(watchUpdate(watchRaw(0, 0, 4, 4, 1)))
+			<-p.frames
+			assert.Equal(t, watchRequest(true, 4, 4), p.expect(10))
+
+			if stage == "during reservation" {
+				budget.mu.Lock()
+				budget.pauseSize = snap
+				budget.mu.Unlock()
+			} else {
+				var once sync.Once
+				p.h.sink.beforeAdmit = func(*WatchFrameRef) {
+					once.Do(func() { close(entered); <-resume })
+				}
+			}
+			p.send(watchUpdate(watchRaw(0, 0, 4, 4, 2)))
+			<-entered
+
+			invalidated := make(chan struct{})
+			go func() { p.h.framer.Invalidate(); close(invalidated) }()
+			assert.Equal(t, watchRequest(false, 4, 4), p.expect(10))
+			<-invalidated // returns while the snapshot is still held
+			close(resume)
+
+			// The stale snapshot is dropped and a full surface requested.
+			assert.Equal(t, watchRequest(false, 4, 4), p.expect(10))
+			assert.Empty(t, p.frames, "stale snapshot admitted")
+			assert.Equal(t, 2, budget.releases(snap), "first and stale snapshot, once each")
+			assert.Equal(t, work, budget.ledger.Used())
+			assert.Equal(t, work, p.h.hub.Used())
+
+			p.send(watchUpdate(watchRaw(0, 0, 4, 4, 3)))
+			assert.Equal(t, watchSnapshotWire(4, 4, watchPattern(4, 4, 3)), <-p.frames)
+			assert.Equal(t, watchRequest(true, 4, 4), p.expect(10))
+
+			cancel()
+			require.ErrorIs(t, <-p.done, context.Canceled)
+			frames := p.h.sink.published()
+			require.Len(t, frames, 2)
+			assert.EqualValues(t, 2, frames[1].seq)
+			wantRejected := 0 // the framer's own re-check catches it first
+			if stage == "at sink admission" {
+				wantRejected = 1
+			}
+			assert.Equal(t, wantRejected, p.h.sink.rejected)
+			assert.Empty(t, budget.unmatched)
+			assert.Zero(t, budget.ledger.Used())
+			p.h.requireEmptyLedgers(t)
+		})
+	}
+}
+
+func TestWatchFramerInvalidateBetweenRectangles(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := startWatchPipe(t, ctx, 30*time.Second)
+	p.handshake(4, 4)
+	p.send(watchUpdate(watchRaw(0, 0, 4, 4, 1)))
+	<-p.frames
+	p.expect(10)
+
+	update := watchUpdate(watchRaw(0, 0, 4, 4, 2), watchRaw(0, 0, 1, 1, 3))
+	second := 4 + 12 + 4*4*4
+	p.send(update[:second])
+	// Accepted only once the framer has used up the first chunk, so it is now
+	// inside this update.
+	p.send(update[second : second+1])
+	invalidated := make(chan struct{})
+	go func() { p.h.framer.Invalidate(); close(invalidated) }()
+	assert.Equal(t, watchRequest(false, 4, 4), p.expect(10))
+	<-invalidated
+	p.send(update[second+1:])
+
+	assert.Equal(t, watchRequest(false, 4, 4), p.expect(10))
+	assert.Empty(t, p.frames)
+	cancel()
+	require.ErrorIs(t, <-p.done, context.Canceled)
+	assert.Len(t, p.h.sink.published(), 1)
+	p.h.requireEmptyLedgers(t)
+}
+
+// watchHookReader runs hook once, just before its first Read.
+type watchHookReader struct {
+	r    io.Reader
+	once sync.Once
+	hook func()
+}
+
+func (h *watchHookReader) Read(p []byte) (int, error) {
+	h.once.Do(h.hook)
+	return h.r.Read(p)
+}
+
+func TestWatchFramerUnqualifiedSourceIsNotOverwritten(t *testing.T) {
+	for _, name := range []string{"cancelled", "stalled"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			cut := &watchHookReader{r: bytes.NewReader([]byte{3})}
+			s := &watchScript{chunks: []io.Reader{bytes.NewReader(watchInit(2, 2, "")), cut}}
+			h := newWatchHarness(t, s, watchTestLimit, watchTestLimit)
+			cut.hook = cancel
+			if name == "stalled" {
+				cut.hook = func() { h.framer.stalled.Store(true) }
+			}
+			require.ErrorIs(t, h.framer.Run(ctx), ErrWatchSourceUnqualified)
+			h.requireEmptyLedgers(t)
 		})
 	}
 }
