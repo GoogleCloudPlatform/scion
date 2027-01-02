@@ -130,6 +130,7 @@ export default defineConfig({
 							label: 'Release Notes',
 							items: [
 								{ label: 'Overview', slug: 'release-notes' },
+								{ label: 'v0.6.0-preview.3', slug: 'release-notes/v0-6-0-preview-3' },
 								{ label: 'v0.6.0-preview.2', slug: 'release-notes/v0-6-0-preview-2' },
 								{ label: 'v0.6.0-preview.1', slug: 'release-notes/v0-6-0-preview-1' },
 								{ label: 'v0.5.0', slug: 'release-notes/v0-5-0' },
